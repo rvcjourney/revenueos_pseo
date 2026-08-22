@@ -1,0 +1,449 @@
+import { supabase } from '../lib/supabase.js';
+import { generatePlan } from './plannerAgent.js';
+import { readSiteProfile } from './readSite.js';
+import { analyzeContentGaps } from './contentGapAnalysis.js';
+import { getContentForEntry, publishEntry } from './publishEntry.js';
+
+// The PSEO Agent workflow: "Analyze -> plan -> Page 1 (generate -> publish ->
+// verify live/committed) -> ONLY THEN Page 2 -> Page 3 -> ...". Strictly
+// sequential — one page is fully generated AND published (and independently
+// live-verified) before the next page is even generated. This used to be two
+// distinct batch phases ("generate every page, THEN publish every page") —
+// that shape was removed: it meant a late page's failure only surfaced after
+// every earlier page had already been generated (spending real Claude/SerpAPI
+// calls for nothing), and it made "stop the run the moment a page fails"
+// impossible to express cleanly. The run now stops immediately the first time
+// ANY page fails (at generation or at publish) — later pages are never
+// generated or published, and every already-completed page is left exactly
+// as it is. `processEntriesSequentially()` below is the one shared engine
+// both a fresh run (startAutoRun) and a resumed run (startResumeRun) drive —
+// see that function's own comment for exactly how resume avoids ever
+// restarting from page 1 or regenerating an already-saved page.
+// Deliberately NOT a new stage-tracked table like the main pipeline's STAGES
+// (CLAUDE.md §7) — this reuses lpb_pseo_entries.generation_status
+// (schema.sql) as the single source of per-page progress, and an in-memory
+// `activeRuns` Set (same "in-memory Map of in-flight work" pattern as
+// buildPoller.js's activePolls) as the single source of "is a run currently
+// in progress for this project" — good enough for a fire-and-forget,
+// single-server-instance background job, same convention as every other
+// async pipeline stage in this codebase (CLAUDE.md §7's build poller, §14's
+// PSEO scheduler).
+
+const activeRuns = new Set(); // project ids with a run currently in progress
+
+export function isAutoRunActive(projectId) {
+  return activeRuns.has(projectId);
+}
+
+async function setEntryStatus(entryId, generation_status, generation_error = null) {
+  const { error } = await supabase.from('lpb_pseo_entries').update({ generation_status, generation_error }).eq('id', entryId);
+  if (error) console.error(`[pseo:auto-run] failed to update entry ${entryId} status to "${generation_status}":`, error);
+}
+
+// Restart recovery — the counterpart to buildPoller.js's
+// resumeInterruptedPolls() (CLAUDE.md §7), for the exact same reason: the
+// `activeRuns` Set above is in-memory only, so a server crash or restart
+// (including a plain `node --watch` reload during development) mid-run
+// silently abandons whatever page was mid-flight, stranding its row at
+// 'queued'/'generating'/'publishing' forever — no code path ever revisits it
+// once the process that owned it is gone. Called once at boot (server/
+// index.js, right alongside resumeInterruptedPolls()), before `activeRuns`
+// has ever had anything added to it: on a freshly-started process, ANY entry
+// still sitting in one of these non-terminal statuses necessarily belongs to
+// a run this process was never tracking, so there's no ambiguity to resolve
+// (unlike buildPoller.js's version, which has to check whether a poll's
+// original deadline has actually passed — there's no equivalent "maybe still
+// legitimately in progress" case here). Marks each one `failed` with a clear,
+// specific reason so it surfaces in the UI exactly like any other failure —
+// retriable via the existing "Retry Page" button (PseoAgentRun.jsx), which
+// already handles both "failed at generation" (regenerates from scratch) and
+// "failed at publish" (reuses saved content) correctly.
+export async function resumeInterruptedAutoRuns() {
+  const STUCK_STATUSES = ['queued', 'generating', 'publishing'];
+  const { data: stuckEntries, error } = await supabase
+    .from('lpb_pseo_entries')
+    .select('id, project_id, keyword, generation_status')
+    .in('generation_status', STUCK_STATUSES);
+  if (error) {
+    console.error('[pseo:auto-run] resumeInterruptedAutoRuns() lookup failed:', error);
+    return;
+  }
+  if (!stuckEntries?.length) return;
+
+  console.log(
+    `[pseo:auto-run] found ${stuckEntries.length} page(s) stranded by a server restart mid-run — marking failed so they're retriable`
+  );
+  for (const entry of stuckEntries) {
+    console.log(`[pseo:auto-run] resuming — entryId=${entry.id} projectId=${entry.project_id} keyword="${entry.keyword}" wasAt="${entry.generation_status}"`);
+    await setEntryStatus(
+      entry.id,
+      'failed',
+      `Interrupted by a server restart while this page was "${entry.generation_status}" — click Retry Page to try again.`
+    );
+  }
+}
+
+// A page is done-for-good once it reaches either of these — never
+// regenerated or republished again by any run (fresh or resumed).
+// 'committed' counts as a completed, non-failure outcome (CLAUDE.md §16: a
+// GitHub commit landing but not being independently confirmed live within
+// the timeout is a normal, honest outcome for a target with no visible
+// CI/CD, not a pipeline failure) — only 'failed' stops a run.
+const SUCCESS_STATUSES = new Set(['live', 'committed']);
+
+async function defaultFetchEntry(id) {
+  const { data, error } = await supabase.from('lpb_pseo_entries').select('*').eq('id', id).single();
+  if (error) {
+    console.error(`[pseo:auto-run] failed to fetch entry ${id}:`, error);
+    return null;
+  }
+  return data;
+}
+
+async function defaultFetchLatestPlan(projectId) {
+  const { data, error } = await supabase
+    .from('lpb_pseo_plans')
+    .select('*')
+    .eq('project_id', projectId)
+    .order('month_index', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) {
+    console.error(`[pseo:auto-run] failed to fetch latest plan for project ${projectId}:`, error);
+    return null;
+  }
+  return data;
+}
+
+async function defaultFetchPlanEntries(planId) {
+  const { data, error } = await supabase.from('lpb_pseo_entries').select('*').eq('plan_id', planId).order('created_at', { ascending: true });
+  if (error) {
+    console.error(`[pseo:auto-run] failed to fetch entries for plan ${planId}:`, error);
+    return [];
+  }
+  return data || [];
+}
+
+// Dependencies are injectable (defaulting to the real Supabase-backed
+// implementations) so the sequential/stop-on-failure/resume CONTROL FLOW
+// itself is directly unit-testable without any Supabase/Claude/SerpAPI/
+// network I/O — the same "injectable deps, real implementation by default"
+// convention already used throughout this codebase's adapters (fetchImpl/
+// pollImpl/sshClientFactory, server/pseo/publishers/*.js). Every production
+// call site uses these defaults unchanged.
+const defaultDeps = {
+  fetchEntry: defaultFetchEntry,
+  fetchLatestPlan: defaultFetchLatestPlan,
+  fetchPlanEntries: defaultFetchPlanEntries,
+  setEntryStatus,
+  getContentForEntry,
+  publishEntry,
+};
+
+// THE single shared engine — strictly sequential, stop-on-first-failure.
+// Used identically by a fresh run (every newly-inserted entry starts
+// 'queued', so nothing is pre-filtered) and a resumed run (only the
+// not-yet-successful entries are passed in, in their original order — see
+// runResumeAutoRun() below). For each entry, in order:
+//   generating -> getContentForEntry() -> generated -> publishing ->
+//   publishEntry() -> live/committed (success, continue) or failed (STOP).
+// The run stops the INSTANT any entry ends up 'failed' — every entry after
+// it in the array is left completely untouched (not generated, not
+// published, status unchanged). Already-'live'/'committed' entries are
+// skipped without any Claude/publish spend, so calling this with a resumed
+// entries array that still happens to include an already-finished page is
+// harmless, not just theoretically safe.
+//
+// Never regenerates unnecessarily: getContentForEntry() is always called
+// with regenerate:false, and its OWN existing behavior (unchanged here) is
+// to reuse entry.generated_content when present — a page that failed AFTER
+// reaching 'generated' costs zero further Claude/SerpAPI calls on retry or
+// resume.
+export async function processEntriesSequentially({ project, entries, logTag, deps = defaultDeps }) {
+  // Tallied as the loop runs (not re-derived from `entries`, which is stale
+  // the moment any status changes) so the final summary line can honestly
+  // distinguish "confirmed live" from "committed but never confirmed live" —
+  // see the FIX note on the final log line below for why this matters.
+  let liveCount = 0;
+  let committedCount = 0;
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const progress = `${i + 1}/${entries.length}`;
+
+    const freshEntry = await deps.fetchEntry(entry.id);
+    if (!freshEntry) {
+      console.error(`${logTag} [${progress}] could not re-fetch entry — stopping run`);
+      return { stopped: true, stoppedAt: i, reason: 'fetch-error' };
+    }
+    if (SUCCESS_STATUSES.has(freshEntry.generation_status)) {
+      console.log(`${logTag} [${progress}] already "${freshEntry.generation_status}" — skipping, never regenerated/republished`);
+      continue;
+    }
+
+    console.log(`${logTag} [${progress}] generating — keyword="${freshEntry.keyword}"`);
+    await deps.setEntryStatus(freshEntry.id, 'generating');
+    try {
+      // Writes generated_content/page_blueprint onto the entry row (unless
+      // it's already there, in which case this is a no-Claude-spend cache
+      // hit) — this is exactly the checkpoint the "optional Preview" action
+      // reads from (GET /api/pseo/preview/:entryId).
+      await deps.getContentForEntry({ project, entry: freshEntry, regenerate: false, logTag });
+      await deps.setEntryStatus(freshEntry.id, 'generated');
+    } catch (err) {
+      console.error(`${logTag} [${progress}] generation failed — stopping run, later pages will not be generated:`, err);
+      await deps.setEntryStatus(freshEntry.id, 'failed', String(err.message || err));
+      return { stopped: true, stoppedAt: i, reason: 'generation-failed' };
+    }
+
+    // Re-fetch so publishEntry() sees the generated_content/page_blueprint
+    // getContentForEntry() just wrote (the in-memory `freshEntry` predates
+    // that write).
+    const entryForPublish = await deps.fetchEntry(freshEntry.id);
+    if (!entryForPublish) {
+      console.error(`${logTag} [${progress}] could not re-fetch entry after generation — stopping run`);
+      await deps.setEntryStatus(freshEntry.id, 'failed', 'Could not re-fetch entry after generation');
+      return { stopped: true, stoppedAt: i, reason: 'fetch-error-after-generate' };
+    }
+
+    console.log(`${logTag} [${progress}] publishing — keyword="${entryForPublish.keyword}"`);
+    await deps.setEntryStatus(entryForPublish.id, 'publishing');
+    try {
+      const result = await deps.publishEntry({ project, entry: entryForPublish, regenerate: false, logTag });
+      // result.live/result.committed are genuinely verified (see
+      // publishEntry.js's publishToVerifiedTarget(), which independently
+      // polls the real public URL before ever reporting `live: true`) — no
+      // guess made here. A GitHub commit landing is NOT deployment success
+      // (CLAUDE.md §16): `committed` (not `live`) is the correct, honest
+      // terminal state whenever the commit succeeded but the page never
+      // became reachable within the live-check's bounded timeout, and it
+      // does NOT stop the run — only a genuine 'failed' does.
+      let finalStatus;
+      let finalError = null;
+      if (result.published === false) {
+        // publishEntry()'s own "no connected integration at all" branch —
+        // content was generated but there was truly nowhere to publish it.
+        finalStatus = 'failed';
+        finalError = result.message || 'No publishing integration connected';
+      } else if (result.live) {
+        finalStatus = 'live';
+        liveCount++;
+      } else if (result.committed) {
+        finalStatus = 'committed';
+        finalError = result.verify?.detail || result.message || 'Committed, but live verification did not succeed within the timeout.';
+        committedCount++;
+      } else {
+        // The internal publishPage.js path (normal LPB-generated projects) —
+        // that function already independently verifies liveness itself
+        // before ever returning ok, so a successful, non-target result here
+        // is already fully live, matching its existing guarantee.
+        finalStatus = 'live';
+        liveCount++;
+      }
+      await deps.setEntryStatus(entryForPublish.id, finalStatus, finalError);
+      console.log(`${logTag} [${progress}] result — status=${finalStatus} liveUrl=${result.liveUrl || '(none)'}`);
+
+      if (finalStatus === 'failed') {
+        console.log(`${logTag} [${progress}] page failed — stopping run, later pages will not be generated or published`);
+        return { stopped: true, stoppedAt: i, reason: 'publish-failed' };
+      }
+    } catch (err) {
+      console.error(`${logTag} [${progress}] publish threw — stopping run, later pages will not be generated or published:`, err);
+      await deps.setEntryStatus(entryForPublish.id, 'failed', String(err.message || err));
+      return { stopped: true, stoppedAt: i, reason: 'publish-threw' };
+    }
+  }
+
+  // FIX (live-testing finding): this used to unconditionally log "every page
+  // reached a SUCCESSFUL terminal state" even when some pages only reached
+  // 'committed' (publish succeeded, live verification never confirmed it —
+  // publishEntry.js's decidePublishVerificationOutcome()) rather than 'live'.
+  // 'committed' IS a legitimate terminal state (the run correctly did not
+  // treat it as a failure or retry it), but "successful" overstated what
+  // actually happened for those pages specifically — a page reported this
+  // way is NOT necessarily reachable at its public URL. The summary now says
+  // exactly what happened, never a blanket "successful".
+  if (committedCount > 0) {
+    console.log(
+      `${logTag} complete — ${liveCount} page(s) confirmed live, ${committedCount} page(s) committed (publish succeeded, live verification did not confirm within the timeout) — see each entry's generation_error for the specific reason`
+    );
+  } else {
+    console.log(`${logTag} complete — all ${liveCount} page(s) confirmed live`);
+  }
+  return { stopped: false, stoppedAt: -1, reason: 'complete', liveCount, committedCount };
+}
+
+// Starts a FRESH sequential workflow for a project, fire-and-forget — NOT
+// awaited by its caller (the POST /api/pseo/analyze-and-run route), same
+// "register work and return immediately" pattern as startBuildPoll()
+// (CLAUDE.md §7): the HTTP response goes back to the user right after this
+// is called, and the actual generate/publish loop (which can take many
+// minutes across several pages) runs independently afterward. Progress is
+// polled via GET /api/pseo/auto-run-status/:projectId.
+//
+// Idempotency: if a run is already active for this project, this is a
+// silent no-op — guards against a duplicate trigger (e.g. a double-submit)
+// ever running two overlapping sequential publishes against the same
+// project/repo at once.
+export function startAutoRun({ project, userId, pagesToGenerate }) {
+  if (activeRuns.has(project.id)) {
+    console.log(`[pseo:auto-run] projectId=${project.id} — a run is already active, ignoring duplicate start`);
+    return;
+  }
+  activeRuns.add(project.id);
+  runFreshAutoRun({ project, userId, pagesToGenerate })
+    .catch((err) => {
+      console.error(`[pseo:auto-run] projectId=${project.id} — unhandled error in run:`, err);
+    })
+    .finally(() => {
+      activeRuns.delete(project.id);
+    });
+}
+
+async function runFreshAutoRun({ project, userId, pagesToGenerate }) {
+  const LOG = `[pseo:auto-run:${project.id}]`;
+  console.log(`${LOG} starting — pagesToGenerate=${pagesToGenerate}`);
+
+  // --- Determine PSEO strategy/pages: generate ONE plan, capped to the
+  // requested page count, reusing the exact same planning pipeline
+  // (readSiteProfile -> Content Gap Analysis -> generatePlan) that
+  // POST /api/pseo/plans already uses (CLAUDE.md §14) — no duplicated logic.
+  const { data: latestPlan } = await supabase
+    .from('lpb_pseo_plans')
+    .select('month_index')
+    .eq('project_id', project.id)
+    .order('month_index', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const monthIndex = (latestPlan?.month_index || 0) + 1;
+
+  const { data: priorEntries } = await supabase.from('lpb_pseo_entries').select('keyword, topic').eq('project_id', project.id);
+  const existingKeywords = (priorEntries || []).map((e) => e.keyword).filter(Boolean);
+
+  let siteProfile = null;
+  let gapAnalysis = null;
+  try {
+    siteProfile = await readSiteProfile(project);
+    gapAnalysis = await analyzeContentGaps({ project, siteProfile, existingEntries: priorEntries || [] });
+  } catch (err) {
+    console.error(`${LOG} site read / gap analysis failed unexpectedly — continuing without it:`, err);
+  }
+
+  let planEntries;
+  try {
+    console.log(`${LOG} generating plan — monthIndex=${monthIndex}`);
+    planEntries = await generatePlan(
+      {
+        company_name: project.company_name,
+        live_url: project.live_url,
+        company_data: null,
+        scraped_text: siteProfile?.externalContentText || null,
+      },
+      monthIndex,
+      existingKeywords,
+      gapAnalysis
+    );
+  } catch (err) {
+    console.error(`${LOG} generatePlan failed — aborting run:`, err);
+    return;
+  }
+
+  // pagesToGenerate is already clamped to [1, 20] by the route
+  // (pseoRoutes.js's POST /analyze-and-run) before it ever reaches here —
+  // Math.max(1, ...) below is just a second, defensive floor, not a second
+  // place the cap is enforced.
+  planEntries = (planEntries || []).slice(0, Math.max(1, pagesToGenerate));
+  if (!planEntries.length) {
+    console.error(`${LOG} planner returned zero entries — nothing to generate, aborting run`);
+    return;
+  }
+
+  const { data: plan, error: planError } = await supabase
+    .from('lpb_pseo_plans')
+    .insert({ project_id: project.id, user_id: userId, month_index: monthIndex, status: 'active' })
+    .select()
+    .single();
+  if (planError) {
+    console.error(`${LOG} failed to insert plan — aborting run:`, planError);
+    return;
+  }
+
+  const { data: insertedEntries, error: entriesError } = await supabase
+    .from('lpb_pseo_entries')
+    .insert(
+      planEntries.map((entry) => ({
+        plan_id: plan.id,
+        project_id: project.id,
+        user_id: userId,
+        keyword: entry.keyword,
+        topic: entry.topic,
+        page_type: entry.page_type,
+        seo_notes: entry.seo_notes,
+        geo_notes: entry.geo_notes,
+        aeo_notes: entry.aeo_notes,
+        status: 'approved',
+        generation_status: 'queued',
+      }))
+    )
+    .select();
+  if (entriesError) {
+    console.error(`${LOG} failed to insert entries — aborting run:`, entriesError);
+    return;
+  }
+  console.log(`${LOG} plan+entries created — planId=${plan.id} pages=${insertedEntries.length}`);
+
+  await processEntriesSequentially({ project, entries: insertedEntries, logTag: LOG });
+}
+
+// Starts a RESUMED run — for continuing an INTERRUPTED sequential run (most
+// commonly a whole-process restart mid-run; a single page's own failure
+// already stops the run cleanly on its own via processEntriesSequentially()
+// above, so resume is never needed just because one page failed — the user
+// fixes/retries that one page, e.g. via POST /publish, and the run stays
+// stopped there until Resume is explicitly clicked). Same fire-and-forget +
+// activeRuns guard shape as startAutoRun() — returns synchronously so the
+// route can tell the caller whether a run was actually (re)started.
+export function startResumeRun({ project, deps = defaultDeps }) {
+  if (activeRuns.has(project.id)) {
+    console.log(`[pseo:auto-run] projectId=${project.id} — a run is already active, ignoring duplicate resume`);
+    return { started: false, reason: 'already-running' };
+  }
+  activeRuns.add(project.id);
+  runResumeAutoRun({ project, deps })
+    .catch((err) => {
+      console.error(`[pseo:auto-run] projectId=${project.id} — unhandled error in resumed run:`, err);
+    })
+    .finally(() => {
+      activeRuns.delete(project.id);
+    });
+  return { started: true };
+}
+
+// Resumes from the FIRST entry (in original creation order) that has not
+// already reached a successful terminal state — never restarts from page 1,
+// never regenerates or republishes an already-'live'/'committed' page.
+// Reuses the exact same sequential/stop-on-failure engine a fresh run uses,
+// so a page that resumes and then fails still stops the run in exactly the
+// same way. Only ever looks at the project's LATEST plan — the same plan
+// scope GET /auto-run-status/:projectId and a fresh run both already use.
+export async function runResumeAutoRun({ project, deps = defaultDeps }) {
+  const LOG = `[pseo:auto-run:${project.id}]`;
+  console.log(`${LOG} resuming`);
+
+  const latestPlan = await deps.fetchLatestPlan(project.id);
+  if (!latestPlan) {
+    console.log(`${LOG} resume: no plan found for this project — nothing to resume`);
+    return { resumed: false, reason: 'no-plan' };
+  }
+
+  const allEntries = await deps.fetchPlanEntries(latestPlan.id);
+  const pending = allEntries.filter((e) => !SUCCESS_STATUSES.has(e.generation_status));
+  if (!pending.length) {
+    console.log(`${LOG} resume: nothing to do — every page already reached a successful terminal state`);
+    return { resumed: false, reason: 'nothing-pending' };
+  }
+
+  console.log(`${LOG} resume: processing ${pending.length} pending page(s) of ${allEntries.length} total`);
+  const result = await processEntriesSequentially({ project, entries: pending, logTag: LOG, deps });
+  return { resumed: true, ...result };
+}

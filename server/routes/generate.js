@@ -1,0 +1,621 @@
+import multer from 'multer';
+import Anthropic from '@anthropic-ai/sdk';
+import * as cheerio from 'cheerio';
+import { PDFParse } from 'pdf-parse';
+import mammoth from 'mammoth';
+import { supabase } from '../lib/supabase.js';
+import { callBridgeTool, findReplId } from '../lib/mcpBridge.js';
+import { makeProjectId } from '../lib/slug.js';
+import { setStage } from '../lib/stages.js';
+import { startBuildPoll } from '../lib/buildPoller.js';
+import { fill, CREATE_PROMPT } from '../prompts/masterPrompt.js';
+import { createRouter } from '../lib/asyncHandler.js';
+
+const router = createRouter();
+// Two distinct file fields in one multipart request — 'files' (company
+// documents, any count) and 'logo' (at most one). This changes req.files
+// from a flat array to { files: [...], logo: [...] }, both optional/
+// possibly-empty; every reader below reflects that shape.
+const upload = multer({ storage: multer.memoryStorage() });
+const uploadFields = upload.fields([{ name: 'files' }, { name: 'logo', maxCount: 1 }]);
+const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+
+// Caps the TOTAL combined extracted document text so a large upload can't
+// bloat the Claude compile input unbounded.
+const MAX_UPLOADED_TEXT_CHARS = 40000;
+
+async function callClaude(prompt) {
+  const response = await anthropic.messages.create({
+    model: 'claude-sonnet-4-6',
+    max_tokens: 8192,
+    messages: [{ role: 'user', content: prompt }],
+  });
+  const textBlock = response.content.find((b) => b.type === 'text');
+  return textBlock ? textBlock.text : '';
+}
+
+const MAX_DETECTED_FONTS = 5;
+
+// CSS-generic fallback keywords — not real brand font names, so they're
+// filtered out rather than surfaced as a "detected font".
+const GENERIC_FONT_KEYWORDS = new Set([
+  'sans-serif',
+  'serif',
+  'monospace',
+  'cursive',
+  'fantasy',
+  'system-ui',
+  'ui-sans-serif',
+  'ui-serif',
+  'ui-monospace',
+  'ui-rounded',
+  '-apple-system',
+  'blinkmacsystemfont',
+  'inherit',
+  'initial',
+  'unset',
+]);
+
+// Google Fonts family names live in the <link>'s own query string (e.g.
+// fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk)
+// — read directly off the URL rather than the CSS it serves, since that CSS
+// is fetched client-side and never appears in the scraped HTML at all.
+function extractGoogleFontFamilies($) {
+  const families = new Set();
+  $('link[href*="fonts.googleapis.com"]').each((_, el) => {
+    const href = $(el).attr('href') || '';
+    try {
+      const url = new URL(href, 'https://fonts.googleapis.com');
+      for (const value of url.searchParams.getAll('family')) {
+        for (const part of value.split('|')) {
+          const name = part.split(':')[0].trim().replace(/\+/g, ' ');
+          if (name) families.add(name);
+        }
+      }
+    } catch {
+      // malformed href — skip this one link, not the whole scrape
+    }
+  });
+  return families;
+}
+
+// font-family declarations written directly in the page's own <style>
+// blocks or inline style="" attributes — a custom/self-hosted font, or a
+// Google Font whose <link> wasn't found for some reason. Not necessarily a
+// Google Font itself, but still a real signal of the brand's intended
+// typography.
+function extractInlineCssFontFamilies($) {
+  const families = new Set();
+  const blobs = [];
+  $('style').each((_, el) => blobs.push($(el).html() || ''));
+  $('[style]').each((_, el) => blobs.push($(el).attr('style') || ''));
+  const fontFamilyRe = /font-family\s*:\s*([^;}]+)/gi;
+  for (const blob of blobs) {
+    let match;
+    while ((match = fontFamilyRe.exec(blob))) {
+      const firstFont = match[1].split(',')[0].trim().replace(/^["']|["']$/g, '');
+      if (firstFont && !GENERIC_FONT_KEYWORDS.has(firstFont.toLowerCase())) {
+        families.add(firstFont);
+      }
+    }
+  }
+  return families;
+}
+
+function extractFontSignals($) {
+  const families = new Set([...extractGoogleFontFamilies($), ...extractInlineCssFontFamilies($)]);
+  return [...families].slice(0, MAX_DETECTED_FONTS);
+}
+
+const MAX_DETECTED_COLORS = 3;
+
+// CSS custom properties whose NAME says they're a brand/theme color
+// (--primary/--accent/--brand/--theme*) — highest-priority color signal,
+// since the property name is an explicit declaration of intent, not an
+// incidental use of color. Declared in <style> blocks or inline style=""
+// attributes, same two sources extractInlineCssFontFamilies() reads above.
+const BRAND_COLOR_VAR_RE = /--(?:[\w-]*-)?(?:primary|accent|brand|theme)[\w-]*\s*:\s*([^;}]+)/gi;
+
+// background-color/color/border-color declarations in <style> blocks —
+// the lowest-priority, noisiest signal (also catches plain structural
+// chrome colors), so it's only checked after the two sources above.
+const COLOR_DECLARATION_RE = /(?:background-color|(?<![\w-])color|border-color)\s*:\s*([^;}]+)/gi;
+
+// Normalizes a CSS color literal (#rgb, #rrggbb, rgb(...)/rgba(...)) to a
+// lowercase 6-digit hex string, or null if it isn't a recognizable literal
+// color (a var() reference, a keyword like "inherit", an unparseable value)
+// — mirrors GENERIC_FONT_KEYWORDS' role above: filtering non-signal noise.
+function normalizeColorToHex(raw) {
+  const value = (raw || '').trim();
+  const hexMatch = value.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (hexMatch) {
+    const hex = hexMatch[1];
+    const full = hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex;
+    return `#${full.toLowerCase()}`;
+  }
+  const rgbMatch = value.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i);
+  if (rgbMatch) {
+    const [r, g, b] = rgbMatch.slice(1, 4).map(Number);
+    if ([r, g, b].some((n) => n > 255)) return null;
+    return `#${[r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+  }
+  return null;
+}
+
+// Filters out grays and near-black/near-white values — we only want an
+// actual brand hue, not structural chrome colors that happen to be
+// expressed as hex/rgb rather than a keyword.
+function isQualifyingBrandColor(hex) {
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const lightness = (max + min) / 2;
+  const saturation = max === min ? 0 : (max - min) / (1 - Math.abs(2 * lightness - 1));
+  if (lightness < 0.08 || lightness > 0.92) return false;
+  if (saturation < 0.15) return false;
+  return true;
+}
+
+function extractCustomPropertyColors($) {
+  const hexes = [];
+  const blobs = [];
+  $('style').each((_, el) => blobs.push($(el).html() || ''));
+  $('[style]').each((_, el) => blobs.push($(el).attr('style') || ''));
+  for (const blob of blobs) {
+    let match;
+    BRAND_COLOR_VAR_RE.lastIndex = 0;
+    while ((match = BRAND_COLOR_VAR_RE.exec(blob))) {
+      const hex = normalizeColorToHex(match[1]);
+      if (hex) hexes.push(hex);
+    }
+  }
+  return hexes;
+}
+
+function extractMetaThemeColor($) {
+  const hex = normalizeColorToHex($('meta[name="theme-color"]').attr('content'));
+  return hex ? [hex] : [];
+}
+
+function extractDeclarationColors($) {
+  const hexes = [];
+  $('style').each((_, el) => {
+    const blob = $(el).html() || '';
+    let match;
+    COLOR_DECLARATION_RE.lastIndex = 0;
+    while ((match = COLOR_DECLARATION_RE.exec(blob))) {
+      const hex = normalizeColorToHex(match[1]);
+      if (hex) hexes.push(hex);
+    }
+  });
+  return hexes;
+}
+
+// Combines all three sources in priority order (custom properties > meta
+// theme-color > plain declarations), filters to qualifying brand hues, then
+// returns the top 2-3 most-frequent hex values — ties keep the earlier
+// (higher-priority) source's position, since it was inserted into the
+// frequency count first.
+function extractColorSignals($) {
+  const allHexes = [
+    ...extractCustomPropertyColors($),
+    ...extractMetaThemeColor($),
+    ...extractDeclarationColors($),
+  ];
+  const counts = new Map();
+  for (const hex of allHexes) {
+    if (!isQualifyingBrandColor(hex)) continue;
+    counts.set(hex, (counts.get(hex) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_DETECTED_COLORS)
+    .map(([hex]) => hex);
+}
+
+async function scrapeWebsite(url) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(url, { signal: controller.signal, headers: { 'User-Agent': 'Mozilla/5.0' } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const html = await res.text();
+    const $ = cheerio.load(html);
+    // Font and color signals are read BEFORE style/link content is stripped
+    // below — <style> blocks are gone once that removal runs.
+    const fonts = extractFontSignals($);
+    const colors = extractColorSignals($);
+    $('script, style, nav, noscript, svg, iframe').remove();
+    const title = $('title').first().text().trim();
+    const description = $('meta[name="description"]').attr('content') || '';
+    const headings = $('h1, h2, h3')
+      .map((_, el) => $(el).text().trim())
+      .get()
+      .filter(Boolean)
+      .join('\n');
+    const paragraphs = $('p')
+      .map((_, el) => $(el).text().trim())
+      .get()
+      .filter(Boolean)
+      .join('\n');
+    const text = [
+      title && `Title: ${title}`,
+      description && `Description: ${description}`,
+      headings && `Headings:\n${headings}`,
+      paragraphs && `Paragraphs:\n${paragraphs}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    return { text, fonts, colors };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText }) {
+  return `Compile this into a COMPANY_DATA block: company name, positioning, what they do, services, target customers, pain points, differentiators, stats, clients, industries, contact details, CTA wording, tone. Only use provided facts, never invent. Output only the block.
+
+Company name: ${companyName || 'Not provided'}
+
+User request:
+${prompt}
+
+Company data provided by user:
+${companyData || 'None provided'}
+
+Scraped website content:
+${scrapedText || 'None provided'}
+
+Extracted content from uploaded company files:
+${uploadedFilesText || 'None provided'}`;
+}
+
+// Extracts plain text from one uploaded file (PDF/DOCX/TXT) by extension.
+// Throws on failure — the caller (extractUploadedFilesText) turns that into
+// a per-file warning rather than failing the whole request, same convention
+// as scrapeWebsite()'s failure handling below.
+async function extractFileText(file) {
+  const ext = (file.originalname.split('.').pop() || '').toLowerCase();
+  if (ext === 'pdf') {
+    const parser = new PDFParse({ data: file.buffer });
+    try {
+      const result = await parser.getText();
+      return result.text;
+    } finally {
+      await parser.destroy();
+    }
+  }
+  if (ext === 'docx') {
+    const result = await mammoth.extractRawText({ buffer: file.buffer });
+    return result.value;
+  }
+  if (ext === 'txt') {
+    return file.buffer.toString('utf-8');
+  }
+  throw new Error('unsupported file type');
+}
+
+// Extracts every uploaded file's text, sequentially (these are typically a
+// handful of small documents, not worth parallelizing). Never throws — a
+// single bad/corrupt file is skipped and reported in `warnings`, matching
+// scrapeWebsite()'s "a failure never fails the whole request" convention.
+async function extractUploadedFilesText(files, warnings) {
+  if (!files || !files.length) return '';
+  const blocks = [];
+  for (const file of files) {
+    try {
+      const text = await extractFileText(file);
+      if (text && text.trim()) {
+        blocks.push(`--- ${file.originalname} ---\n${text.trim()}`);
+      }
+    } catch (err) {
+      warnings.push(`Could not read uploaded file "${file.originalname}": ${err.message}`);
+    }
+  }
+  const joined = blocks.join('\n\n');
+  if (joined.length > MAX_UPLOADED_TEXT_CHARS) {
+    warnings.push(`Uploaded document text was long (${joined.length} chars) and was truncated to ${MAX_UPLOADED_TEXT_CHARS} chars for processing.`);
+    return joined.slice(0, MAX_UPLOADED_TEXT_CHARS) + '\n\n[...truncated for length...]';
+  }
+  return joined;
+}
+
+// PNG/SVG only — never trusts the frontend's <input accept> alone. Keyed by
+// the actual uploaded mimetype (not the original filename's extension,
+// which could be spoofed) so the derived storage path always gets a real,
+// matching extension.
+const ALLOWED_LOGO_MIME_TYPES = { 'image/png': 'png', 'image/svg+xml': 'svg' };
+
+// Uploads an optional logo to the same public Storage bucket the Gemini
+// image pipeline already uses (lpb-images, see CLAUDE.md §7/§9), under a
+// logos/ prefix so it never collides with a generation's own per-id image
+// paths — reusing the existing bucket instead of provisioning a new one.
+// upsert: true makes this idempotent for a project id that somehow already
+// has a logo (shouldn't happen today, since a project id is only ever
+// created once, but costs nothing to keep safe). Never throws — an invalid
+// file type or a Storage failure is recorded in `warnings` and the caller
+// falls back to logo_url: null (the site falls back to a text wordmark),
+// same "one failure never fails the whole request" convention as
+// extractUploadedFilesText/scrapeWebsite above.
+async function uploadLogo(file, projectId, warnings) {
+  if (!file) return null;
+  const ext = ALLOWED_LOGO_MIME_TYPES[file.mimetype];
+  if (!ext) {
+    warnings.push(`Logo upload skipped: unsupported file type "${file.mimetype}" — only PNG or SVG is accepted.`);
+    return null;
+  }
+  const storagePath = `logos/${projectId}.${ext}`;
+  // SVG-only hardening: an SVG can carry <script>/event-handler content that
+  // executes if someone navigates directly to this public Storage URL
+  // (rendered inline, in the storage domain's own security context) — the
+  // same class of risk GitHub's raw-content hosting guards against for
+  // user-uploaded SVGs. Content-Disposition: attachment is only honored by
+  // browsers for a top-level navigation to the URL itself; it has no effect
+  // on a subresource fetch like <img src="...">, so the generated site's own
+  // usage (an <img> tag, per CREATE_PROMPT's BRAND LOGO section) is
+  // completely unaffected — only opening the raw URL directly now downloads
+  // the file instead of rendering/executing it. Not needed for PNG (a raster
+  // image has no script-execution vector when opened directly), so scoped to
+  // ext === 'svg' only rather than forcing an unnecessary download prompt on
+  // an otherwise-harmless PNG.
+  const uploadOptions = { contentType: file.mimetype, upsert: true };
+  if (ext === 'svg') {
+    uploadOptions.headers = { 'content-disposition': `attachment; filename="logo.svg"` };
+  }
+  const { error } = await supabase.storage.from('lpb-images').upload(storagePath, file.buffer, uploadOptions);
+  if (error) {
+    console.error('Supabase Storage logo upload failed:', error);
+    warnings.push(`Logo upload failed: ${error.message}`);
+    return null;
+  }
+  const { data } = supabase.storage.from('lpb-images').getPublicUrl(storagePath);
+  return data.publicUrl;
+}
+
+const THEME_INSTRUCTIONS = {
+  dark: 'Use a dark theme: dark backgrounds, light text, high-contrast accent colors.',
+  warm: 'Use a warm theme: warm color palette (terracotta, amber, cream tones), inviting and human mood.',
+  light:
+    'Use a LIGHT theme: white / near-white page backgrounds throughout, dark ink text, clean minimal aesthetic. The entire site must read as light-themed — do NOT use dark or near-black section backgrounds anywhere except optional intentional contrast bands (e.g. footer or one closing CTA). Keep the accent color for highlights and CTAs.',
+  default:
+    'Match the visual style of my website — derive the color palette, typography mood, and overall tone from the scraped website content in COMPANY_DATA rather than using a preset theme.',
+};
+
+// detectedFonts (from scrapeWebsite()'s font signals, see above) is appended
+// as a guided — not strict — instruction: scraped fonts may be paid/custom
+// and unavailable on Google Fonts, so the Agent is told to prefer them where
+// it can and fall back to its own DESIGN PERSONALITY pairing otherwise,
+// never told they're mandatory. Emits nothing extra when none were detected
+// (no website given, the scrape failed, or the site just used no detectable
+// fonts) — the no-website path is unaffected either way.
+//
+// detectedColors (from scrapeWebsite()'s color signals) is appended as a
+// literal `scraped_colors: [...]` field, not prose — CREATE_PROMPT's
+// PALETTE ENGINE step (1) looks for exactly that field name/shape and, when
+// present, must use those exact hex values unmodified, so this is
+// deliberately NOT phrased as a soft "prefer these" suggestion the way fonts
+// are. Same "emit nothing extra when none were detected" convention as
+// fonts otherwise.
+function buildUserPreferences(theme, detectedFonts = [], detectedColors = []) {
+  const themeInstruction = THEME_INSTRUCTIONS[theme] || THEME_INSTRUCTIONS.default;
+  const parts = [themeInstruction];
+  if (detectedFonts.length) {
+    parts.push(
+      `BRAND SIGNALS — detected fonts on the company's existing site: ${detectedFonts.join(', ')}. Prefer these fonts (load via Google Fonts) for the site's typography when available; if any isn't available on Google Fonts, choose the closest match fitting the design personality. When no fonts were detected, ignore this and use the DESIGN PERSONALITY typography pairing.`
+    );
+  }
+  if (detectedColors.length) {
+    parts.push(`scraped_colors: ${JSON.stringify(detectedColors)}`);
+  }
+  return parts.join('\n\n');
+}
+
+function buildUpdateInstructionPrompt({ prompt, companyData }) {
+  return `You are updating an existing landing page.
+
+User request:
+${prompt}
+
+Company data:
+${companyData || 'None provided'}`;
+}
+
+router.post('/', uploadFields, async (req, res) => {
+  const { prompt, companyData, mode, projectId, companyName, leadEmail, websiteUrl, theme } = req.body;
+
+  if (!prompt) return res.status(400).json({ error: 'prompt is required' });
+  if (mode === 'update' && !projectId) {
+    return res.status(400).json({ error: 'projectId is required for update mode' });
+  }
+  // Required only for new projects — update mode reuses the existing
+  // project's already-stored lead_email, nothing to collect again. Never
+  // trust the frontend's <input required> alone; re-validated here.
+  if (mode !== 'update' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(leadEmail || '')) {
+    return res.status(400).json({ error: 'A valid leadEmail is required' });
+  }
+
+  let existingProject = null;
+  if (mode === 'update') {
+    // Scoped to the caller's own project — an id belonging to another user
+    // 404s exactly like a nonexistent one, rather than leaking whether it
+    // exists.
+    const { data, error } = await supabase
+      .from('lpb_projects')
+      .select('*')
+      .eq('id', projectId)
+      .eq('user_id', req.user.id)
+      .single();
+    if (error) console.error('Supabase select from lpb_projects failed:', error);
+    if (error || !data) {
+      return res
+        .status(404)
+        .json({ error: 'project not found', ...(error && { supabaseError: error.message }) });
+    }
+    existingProject = data;
+  }
+
+  const supabaseErrors = [];
+
+  // Inserted early — before any Claude/scrape/bridge work — so every stage
+  // update below has a row to attach to, and the row is never thrown away on
+  // failure (only ever updated in place), so a failed generation can be
+  // inspected/retried from the exact stage it died on.
+  let generationId = null;
+  {
+    const { data, error } = await supabase
+      .from('lpb_generations')
+      .insert({
+        project_id: existingProject?.id || null,
+        user_id: req.user.id,
+        user_prompt: prompt,
+        company_data: companyData || null,
+        mode: mode === 'update' ? 'update' : 'create',
+      })
+      .select('id')
+      .single();
+    if (error) {
+      console.error('Supabase insert into lpb_generations failed:', error);
+      supabaseErrors.push(`lpb_generations insert: ${error.message}`);
+    } else {
+      generationId = data.id;
+    }
+  }
+
+  const warnings = [];
+  let scrapedText = '';
+  let detectedFonts = [];
+  let detectedColors = [];
+  let instruction;
+  // Computed once, below, before the prompt is filled — never recomputed
+  // later — so the slug baked into the generated site's own lead-capture
+  // forms (CREATE_PROMPT's {{PROJECT_ID}}) is guaranteed to match the row
+  // actually inserted into lpb_projects afterward. New-project mode only.
+  let newProjectId = null;
+
+  try {
+    if (mode === 'update') {
+      await setStage(generationId, 'prompt_compilation', 'running');
+      instruction = await callClaude(buildUpdateInstructionPrompt({ prompt, companyData }));
+      await setStage(generationId, 'prompt_compilation', 'done');
+    } else {
+      if (websiteUrl) {
+        await setStage(generationId, 'scraping', 'running');
+        try {
+          const scraped = await scrapeWebsite(websiteUrl);
+          scrapedText = scraped.text;
+          detectedFonts = scraped.fonts;
+          detectedColors = scraped.colors;
+          await setStage(generationId, 'scraping', 'done');
+        } catch (err) {
+          warnings.push(`Website scrape failed: ${err.message}`);
+          await setStage(generationId, 'scraping', 'failed', err.message);
+        }
+      }
+      const uploadedFilesText = await extractUploadedFilesText(req.files?.files, warnings);
+      await setStage(generationId, 'prompt_compilation', 'running');
+      const companyDataBlock = await callClaude(
+        buildCompanyDataPrompt({ companyName, prompt, companyData, scrapedText, uploadedFilesText })
+      );
+      const userPreferences = buildUserPreferences(theme, detectedFonts, detectedColors);
+      // Computed here, BEFORE the fill() call, specifically so {{PROJECT_ID}}
+      // resolves to the real slug in the instruction sent to Replit — the
+      // exact same value is reused verbatim for the lpb_projects insert below
+      // (never recomputed), so the slug the site's own forms POST as
+      // `projectId` can never diverge from lpb_projects.id.
+      newProjectId = await makeProjectId(companyName);
+      instruction = fill(CREATE_PROMPT, {
+        COMPANY: companyName || 'the company',
+        COMPANY_DATA: companyDataBlock,
+        USER_PREFERENCES: userPreferences,
+        PROJECT_ID: newProjectId,
+      });
+      await setStage(generationId, 'prompt_compilation', 'done');
+    }
+  } catch (err) {
+    await setStage(generationId, 'prompt_compilation', 'failed', err.message);
+    if (generationId) {
+      await supabase.from('lpb_generations').update({ status: 'error' }).eq('id', generationId);
+    }
+    return res.status(502).json({ error: `Anthropic call failed: ${err.message}`, generationId });
+  }
+
+  const toolName = mode === 'update' ? 'update_app_using_prompt' : 'create_app_from_prompt';
+  const toolArgs =
+    mode === 'update'
+      ? { replId: existingProject.repl_id, changeDescription: instruction }
+      : { appDescription: instruction, app_stack: 'react_website', userSpecifiedAppName: companyName || 'Untitled' };
+
+  await setStage(generationId, 'replit_building', 'running');
+  const bridgeResult = await callBridgeTool(toolName, toolArgs);
+  const status = bridgeResult.ok ? 'success' : 'error';
+  const replId = mode === 'update' ? existingProject.repl_id : findReplId(bridgeResult.data);
+
+  // Project insert happens here, right after a successful "new project" bridge
+  // call. If it fails, `project` falls back to a not-persisted object built
+  // from the bridge result so replId/replUrl still reach the UI.
+  let project = existingProject;
+  if (mode !== 'update' && bridgeResult.ok) {
+    // Reuses the exact slug already computed (and baked into the site's own
+    // forms via {{PROJECT_ID}}) before the bridge call above — never
+    // recomputed here, so the two can never diverge.
+    const id = newProjectId;
+    // Optional — no logo is a completely valid, unremarkable case (the site
+    // falls back to a text wordmark); uploadLogo() returns null for that
+    // case, for an unsupported file type, or for a Storage failure, never
+    // throwing, so this can't fail the project insert below.
+    const logoFile = req.files?.logo?.[0];
+    const logoUrl = await uploadLogo(logoFile, id, warnings);
+    const { data, error } = await supabase
+      .from('lpb_projects')
+      .insert({ id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id })
+      .select()
+      .single();
+    if (error) {
+      console.error('Supabase insert into lpb_projects failed:', error);
+      supabaseErrors.push(`lpb_projects insert: ${error.message}`);
+      project = { id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id };
+    } else {
+      project = data;
+    }
+  }
+
+  if (generationId) {
+    const { error: generationError } = await supabase
+      .from('lpb_generations')
+      .update({
+        project_id: project?.id || null,
+        final_instruction: instruction,
+        bridge_response: bridgeResult.data,
+        status,
+        scraped_text: scrapedText || null,
+        theme: mode === 'update' ? null : theme || null,
+      })
+      .eq('id', generationId);
+    if (generationError) {
+      console.error('Supabase update to lpb_generations failed:', generationError);
+      supabaseErrors.push(`lpb_generations update: ${generationError.message}`);
+    }
+  }
+
+  // The build itself is async on Replit's side — `replit_building` is left
+  // running and only flips to done/failed via the background poller (or the
+  // "Mark as complete" manual fallback), never synchronously here.
+  if (bridgeResult.ok && generationId && replId) {
+    startBuildPoll(generationId, replId, undefined, mode === 'update');
+  } else if (!bridgeResult.ok) {
+    await setStage(generationId, 'replit_building', 'failed', bridgeResult.data?.error || 'Bridge call failed');
+  }
+
+  res.json({
+    status,
+    project,
+    generationId,
+    bridgeResponse: bridgeResult.data,
+    ...(warnings.length && { warnings }),
+    ...(supabaseErrors.length && { supabaseError: supabaseErrors.join('; ') }),
+  });
+});
+
+export default router;

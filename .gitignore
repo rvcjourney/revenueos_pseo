@@ -1,0 +1,12 @@
+node_modules/
+.env
+dist/
+*.log
+.vscode/
+.idea/
+
+temp_upload/
+*.tar.gz
+
+# Local Claude Code settings
+.claude/

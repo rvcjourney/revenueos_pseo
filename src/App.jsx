@@ -1,0 +1,82 @@
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { Loader2 } from 'lucide-react';
+import { useAuth } from './hooks/useAuth.js';
+import Login from './pages/Login.jsx';
+import Dashboard from './pages/Dashboard.jsx';
+import PseoAgentSetup from './pages/PseoAgentSetup.jsx';
+import PseoAgentReview from './pages/PseoAgentReview.jsx';
+import PseoAgentRun from './pages/PseoAgentRun.jsx';
+import PseoAgentConnections from './pages/PseoAgentConnections.jsx';
+
+function RequireAuth({ children }) {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <Loader2 className="w-6 h-6 text-slate-400 animate-spin" />
+      </div>
+    );
+  }
+  return user ? children : <Navigate to="/login" replace />;
+}
+
+// The entire router for this standalone, multi-project product — five PSEO
+// Agent routes plus /login. "/" is now the multi-project Dashboard (list +
+// switch between the user's own websites; PseoAgentHome.jsx's old pitch
+// content is folded into Dashboard's own empty state for a brand-new
+// account, so that file is no longer routed to but is left in place, not
+// deleted). No old Landing Page Builder route of any kind.
+// /projects/:id/review is the mandatory keyword-review gate
+// PseoAgentSetup.jsx navigates to instead of straight to /projects/:id —
+// nothing generates/publishes until the user finalizes their keyword
+// selection there.
+export default function App() {
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route
+          path="/"
+          element={
+            <RequireAuth>
+              <Dashboard />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/setup"
+          element={
+            <RequireAuth>
+              <PseoAgentSetup />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/projects/:id/review"
+          element={
+            <RequireAuth>
+              <PseoAgentReview />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/projects/:id"
+          element={
+            <RequireAuth>
+              <PseoAgentRun />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/projects/:id/connections"
+          element={
+            <RequireAuth>
+              <PseoAgentConnections />
+            </RequireAuth>
+          }
+        />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </BrowserRouter>
+  );
+}

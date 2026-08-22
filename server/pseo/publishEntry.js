@@ -1,0 +1,541 @@
+import { supabase } from '../lib/supabase.js';
+import { readSiteProfile } from './readSite.js';
+import { researchCompetitors } from './competitorResearch.js';
+import { planPage } from './pagePlanner.js';
+import { writePageContent } from './contentWriter.js';
+import { renderPageTsx } from './renderPage.js';
+import { publishPage } from './publishPage.js';
+import { extractKnowledgeBase } from './knowledgeExtraction.js';
+import { mergeAndDedupeResearch } from './contentMergeDedupe.js';
+import { validatePage } from './seoValidation.js';
+import { getVerifiedSourceTarget, getVerifiedDeploymentTarget, publishViaTarget } from './publishTargets.js';
+import { deriveExpectedLiveUrl, verifyPageLive } from './liveCheck.js';
+
+// Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
+// server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
+// per CLAUDE.md §10's "own file only if shared across multiple files" rule.
+// Everything below is unchanged from its original pseoRoutes.js form, just
+// relocated.
+
+// Loads company_data the same way every route that needs it already did
+// (pulled from the project's most recent generation). Exported once the page
+// editor's POST /regenerate-section (pseoRoutes.js) needed it too, alongside
+// getContentForEntry() below — same §10 "export once shared" rule.
+export async function loadCompanyData(projectId) {
+  const { data: latestGeneration } = await supabase
+    .from('lpb_generations')
+    .select('company_data')
+    .eq('project_id', projectId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return latestGeneration?.company_data || null;
+}
+
+// The core of an earlier task: steps 3 (planPage) and 4 (writePageContent)
+// are the expensive ones (Claude calls, plus step 2's SerpAPI call) —
+// previously every render/publish re-ran them from scratch, even when only
+// iterating on template styling with content that hadn't changed at all. If
+// the entry already has saved generated_content (lpb_pseo_entries.
+// generated_content/page_blueprint — CLAUDE.md §14) and the caller didn't
+// explicitly ask to regenerate, this reuses it: zero Claude calls, zero
+// SerpAPI calls. Otherwise it runs the full steps 1→4 chain and PERSISTS the
+// result onto the entry row so the NEXT render/publish can reuse it.
+// siteProfile (step 1) is always read fresh either way — it's cheap (no
+// Claude/SerpAPI) and renderPageTsx/publishPage both need an up-to-date
+// blogStructure/theme-token snapshot regardless of whether the written
+// content itself is being reused. `logTag` lets each caller's log lines read
+// naturally under its own existing tag rather than a generic new one.
+// `revisionNotes` (optional array of strings) — only ever passed by
+// publishEntry()'s hard validation gate below, when a previous attempt's
+// content failed validation and `regenerate` is being forced true for a
+// second attempt. Threaded into both planPage() and writePageContent() so
+// the forced re-plan/re-write actually addresses what failed. Never passed
+// on a normal first attempt or the free cached-content path.
+export async function getContentForEntry({ project, entry, regenerate, logTag, revisionNotes }) {
+  const siteProfile = await readSiteProfile(project);
+
+  if (!regenerate && entry.generated_content) {
+    console.log(`${logTag} using saved content (no Claude calls) — entryId=${entry.id}`);
+    // A plain, cheap Supabase read (no Claude) — added so the SEO Validation
+    // stage (seoValidation.js) still has a real factual-claims corpus to
+    // check against even on this free/cached fast path, not just when
+    // content is freshly regenerated below. `knowledgeBase` (the typed
+    // object) is NOT recomputed here — that would mean a Claude call on
+    // what's meant to be a free, cached path — so it's null in this branch;
+    // seoValidation.js's entity-level checks that depend on it simply don't
+    // run, same "where applicable" degradation as everywhere else.
+    const companyData = await loadCompanyData(project.id);
+    return {
+      siteProfile,
+      blueprint: entry.page_blueprint,
+      content: entry.generated_content,
+      usedSavedContent: true,
+      companyDataText: companyData,
+      knowledgeBase: null,
+    };
+  }
+
+  console.log(
+    `${logTag} regenerating — entryId=${entry.id} regenerate=${Boolean(regenerate)} hadSavedContent=${Boolean(entry.generated_content)}`
+  );
+  const companyData = await loadCompanyData(project.id);
+
+  // --- Knowledge Extraction stage (additive, CLAUDE.md §14) ---
+  // Runs after the site is read (siteProfile, above) and before competitor
+  // research (below): turns the plain companyData string into a validated
+  // structured Knowledge Base object. The merge back into a companyData
+  // STRING happens in the Content Merge & Dedupe stage below (which also
+  // needs the raw Knowledge Base to dedupe competitor research against), so
+  // that merge only ever happens once. Wrapped in its own try/catch as a
+  // second safety net on top of extractKnowledgeBase()'s own "never throws"
+  // design: a bug in this new stage must never break an existing, working
+  // publish.
+  // scrapedText: siteProfile.externalContentText is only ever set by
+  // readSite.js's external-website branch (CLAUDE.md §14) — for a normal
+  // LPB project's siteProfile this key simply doesn't exist, so this
+  // evaluates to `undefined`, functionally identical to the `null` this line
+  // hardcoded before external-project support existed. Zero behavior change
+  // for the existing GitHub-based path.
+  let knowledgeBase = null;
+  try {
+    knowledgeBase = await extractKnowledgeBase({ companyData, scrapedText: siteProfile.externalContentText, siteProfile });
+  } catch (err) {
+    console.error(`${logTag} Knowledge Extraction failed unexpectedly — continuing without a Knowledge Base:`, err);
+  }
+
+  const rawCompetitorInsights = await researchCompetitors(entry.keyword);
+
+  // --- Content Merge & Dedupe stage (additive, CLAUDE.md §14) ---
+  // Combines the Knowledge Base + Competitor Research into the exact shapes
+  // planPage()/writePageContent() below already accept (a companyData
+  // STRING, a competitorInsights OBJECT with the same field names
+  // researchCompetitors() already produces) — see contentMergeDedupe.js.
+  // Deterministic, no Claude call. Never throws; degrades to the KB-merged
+  // companyData string with competitor insights left unmodified on any
+  // internal error.
+  const { companyDataText, competitorInsights } = mergeAndDedupeResearch({
+    companyData,
+    knowledgeBase,
+    competitorInsights: rawCompetitorInsights,
+  });
+
+  const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes });
+  const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes });
+
+  const { error: saveError } = await supabase
+    .from('lpb_pseo_entries')
+    .update({ page_blueprint: blueprint, generated_content: content })
+    .eq('id', entry.id);
+  if (saveError) {
+    // The content was generated successfully — a Supabase write failure here
+    // is a bookkeeping problem (the next render/publish will just regenerate
+    // again), not a reason to fail this request, so it's logged, not thrown.
+    console.error(`${logTag} Supabase save of generated_content/page_blueprint failed:`, saveError);
+  } else {
+    console.log(`${logTag} saved generated_content/page_blueprint — entryId=${entry.id}`);
+  }
+
+  return { siteProfile, blueprint, content, usedSavedContent: false, companyDataText, knowledgeBase };
+}
+
+// Fetches every OTHER published/scheduled entry for this project, shaped for
+// validatePage()'s duplicate-check (seoValidation.js) — a plain Supabase
+// read, kept here rather than in seoValidation.js so that module stays a
+// pure function with no Supabase dependency, same separation-of-concerns
+// convention as every other PSEO stage (readSiteProfile()/
+// researchCompetitors() are called by this orchestrating layer, not by
+// sibling logic modules). Never throws — a failed read degrades to an empty
+// list (duplicate-checking simply has nothing to compare against that run),
+// same graceful-degradation convention as every other PSEO read in this file.
+async function fetchExistingPublishedPages(projectId, excludeEntryId) {
+  const { data, error } = await supabase
+    .from('lpb_pseo_entries')
+    .select('id, keyword, generated_content')
+    .eq('project_id', projectId)
+    .in('status', ['published', 'scheduled']);
+  if (error) {
+    console.error('[pseo:seo-validation] Supabase select of existing published pages failed:', error);
+    return [];
+  }
+  return (data || [])
+    .filter((e) => e.id !== excludeEntryId)
+    .map((e) => ({
+      id: e.id,
+      keyword: e.keyword,
+      title: e.generated_content?.meta?.title || null,
+      leadText: e.generated_content?.answerFirst || null,
+      headings: Array.isArray(e.generated_content?.sections) ? e.generated_content.sections.map((s) => s.heading).filter(Boolean) : [],
+      // FAQ questions only (never answers) — enough for seoValidation.js's
+      // cross-page FAQ-uniqueness check (validateFaqUniqueness()), without
+      // pulling full answer HTML across every published page on every
+      // single-page validation call.
+      faq: Array.isArray(e.generated_content?.faq) ? e.generated_content.faq.map((f) => ({ question: f?.question })).filter((f) => f.question) : [],
+    }));
+}
+
+// Commits a page to a verified external publishing target AND independently
+// confirms it's actually live before ever calling it "published" (CLAUDE.md
+// §16's deployment requirement: "The GitHub commit is NOT considered
+// deployment success"). Shared by publishEntry() below and POST /rerender
+// (pseoRoutes.js) — the fix for the real bug where /rerender used to call
+// publishPage() directly and crash on external projects (no github_repo) —
+// so both paths get the exact same commit -> live-check -> bookkeeping
+// sequence, never two hand-copied versions of it.
+//
+// The live-check itself never fails the caller — a commit that lands but
+// never becomes reachable within the timeout is a normal, expected outcome
+// for an unconfigured/slow host, not an error (this codebase has no
+// visibility into an arbitrary connected repo's own CI/CD, see
+// liveCheck.js's own module comment). Only on a CONFIRMED live response are
+// `status`/`live_url`/`page_path`/`published_at`/`verified_at` written —
+// otherwise those columns are left exactly as they were, so a manual caller
+// (POST /publish, the editor's "Publish changes") never sees an entry
+// silently flip to "published" without a real, independently-verified URL
+// behind it.
+//
+// `generation_status`/`generation_error` ARE written here too (a change
+// from this function's original design, which left them to the
+// auto-runner's own state machine only) — a real gap found in practice:
+// calling this function directly (a manual "Publish" click, POST /publish,
+// POST /rerender) never goes through autoRunner.js at all, so those columns
+// would otherwise never reflect a manual publish's real outcome. This is
+// now the SINGLE place that decides live/committed for a target-based
+// publish, for every caller — autoRunner.js no longer computes its own
+// separate guess from `result.live`/`result.committed`, it just trusts what
+// got written here (CLAUDE.md §16).
+// Pure decision logic for "given a deploy/publish result and its
+// independent live-check, what should be written to lpb_pseo_entries, and
+// is this page actually LIVE?" — extracted specifically so this exact
+// decision (the real "mark LIVE" logic, CLAUDE.md's Final Stage deployment
+// integration, step 6) can be unit-tested without any network/Supabase I/O,
+// matching this codebase's own established convention for testing
+// route/orchestration logic (see pseoRoutes.test.js's
+// deriveExternalProjectName() extraction — "what IS pulled out and tested
+// directly is the one piece of logic with real, worth-pinning-down
+// edge-case behavior"). verifyPageLive() itself is never re-implemented or
+// duplicated here — this only decides what its RESULT means; `verify` is
+// always that function's own return value, passed straight through.
+export function decidePublishVerificationOutcome({ verify, expectedUrl, publishResult }) {
+  const nowIso = new Date().toISOString();
+  if (verify.live) {
+    return {
+      live: true,
+      fields: {
+        status: 'published',
+        live_url: expectedUrl,
+        page_path: publishResult.filePath || null,
+        published_at: nowIso,
+        verified_at: nowIso,
+        generation_status: 'live',
+        generation_error: null,
+      },
+    };
+  }
+  const context = publishResult.message || `Publish via ${publishResult.provider || 'the connected target'} reported success`;
+  const errMsg = `${context} — but live verification ${verify.timedOut ? 'timed out' : 'failed'} at ${expectedUrl || '(no URL)'}: ${verify.detail || 'unknown reason'}`;
+  return { live: false, fields: { generation_status: 'committed', generation_error: errMsg } };
+}
+
+export async function publishToVerifiedTarget({ target, project, entry, content, blueprint, logTag }) {
+  console.log(`${logTag} publishing via connected target — method=${target.method} projectId=${project.id}`);
+  const publishResult = await publishViaTarget({ target, project, entry, content, blueprint });
+
+  // Adapters added for "Final Stage: Deployment Integration"
+  // (vercel/vps/wordpress, server/pseo/publishers/) never throw on a failed
+  // deploy — they return { success: false, message }, same convention as
+  // liveCheck.js/hostingDetection.js — unlike publishToGithubTarget(),
+  // which still throws on a hard failure (unchanged, existing behavior: a
+  // thrown error propagates straight out of this function exactly as
+  // before). This is the one new gate: if the underlying deploy/commit
+  // operation itself never succeeded, there is nothing to live-check —
+  // polling a page that was never published would just waste the full
+  // live-check timeout for no reason.
+  const operationSucceeded = Boolean(publishResult.ok ?? publishResult.success);
+  if (!operationSucceeded) {
+    const errMsg = publishResult.message || publishResult.error || `Publish via ${target.method} failed`;
+    console.warn(`${logTag} deploy operation itself failed — entryId=${entry.id} — ${errMsg}`);
+    const { error: updateError } = await supabase.from('lpb_pseo_entries').update({ generation_status: 'failed', generation_error: errMsg }).eq('id', entry.id);
+    if (updateError) console.error(`${logTag} Supabase update of generation_status='failed' failed:`, updateError);
+    return { ...publishResult, committed: false, live: false, liveUrl: null, expectedUrl: null, verify: null };
+  }
+
+  const sourceUrl = project?.source_url || null;
+  // Prefer the adapter's OWN reported URL (Vercel's deployment URL, a
+  // WordPress post's real permalink, or a configured pageUrlTemplate) —
+  // deriveExpectedLiveUrl()'s source_url+filePath convention is specific to
+  // the GitHub external-target publisher's own pseo-pages/ file layout, and
+  // is only used as a fallback for that method.
+  const expectedUrl = publishResult.url || deriveExpectedLiveUrl(sourceUrl, publishResult.filePath);
+
+  let verify;
+  if (expectedUrl) {
+    verify = await verifyPageLive({
+      url: expectedUrl,
+      entryId: entry.id,
+      homepageUrl: sourceUrl,
+      expectedMarkers: [entry?.keyword, content?.meta?.title, publishResult.filePath].filter(Boolean),
+      logTag: '[pseo:live-check]',
+    });
+  } else {
+    console.warn(
+      `${logTag} skipping live-check — could not derive a public URL (target=${target.method}, project.source_url=${sourceUrl || '(none)'}, adapter url=${publishResult.url || '(none)'}, publishedPath=${publishResult.filePath || '(none)'})`
+    );
+    verify = {
+      live: false,
+      timedOut: false,
+      attempts: 0,
+      elapsedMs: 0,
+      lastStatus: null,
+      detail: "Could not derive a public URL to check (the connected target did not report one, and no source_url/published path was available to construct one)",
+    };
+  }
+
+  const decision = decidePublishVerificationOutcome({ verify, expectedUrl, publishResult });
+
+  if (decision.live) {
+    // `verified_at` requires a schema migration (supabase/schema.sql) that
+    // may not have been applied yet in a given environment — and Supabase
+    // fails the ENTIRE update if even one column doesn't exist (a known,
+    // previously-hit gotcha in this codebase, CLAUDE.md §9). Rather than let
+    // that silently drop status/live_url/page_path/published_at too (a real
+    // bug this fix closes — those genuinely-earned fields were being lost
+    // over one missing optional column), try the full update first, and
+    // only on THAT specific failure mode retry without verified_at, so the
+    // fields that matter most always land even in an environment that
+    // hasn't run the migration yet.
+    let { error: updateError } = await supabase.from('lpb_pseo_entries').update(decision.fields).eq('id', entry.id);
+    if (updateError?.code === 'PGRST204' && /verified_at/.test(updateError.message || '')) {
+      console.warn(`${logTag} 'verified_at' column not found (schema.sql migration not yet applied) — retrying update without it`);
+      const { verified_at, ...withoutVerifiedAt } = decision.fields;
+      ({ error: updateError } = await supabase.from('lpb_pseo_entries').update(withoutVerifiedAt).eq('id', entry.id));
+    }
+    if (updateError) {
+      // Same "the operation itself succeeded, this is only a bookkeeping
+      // problem" convention as every other final-Supabase-update site in
+      // this codebase — never misreport a real, verified success as a
+      // failure over a DB write error.
+      console.error(`${logTag} Supabase update after verified live publish failed:`, updateError);
+    }
+    console.log(`${logTag} LIVE confirmed — entryId=${entry.id} url=${expectedUrl} attempts=${verify.attempts} elapsedMs=${verify.elapsedMs}`);
+  } else {
+    console.warn(`${logTag} committed but NOT confirmed live — entryId=${entry.id} expectedUrl=${expectedUrl || '(none)'} — ${verify.detail}`);
+    const { error: updateError } = await supabase.from('lpb_pseo_entries').update(decision.fields).eq('id', entry.id);
+    if (updateError) console.error(`${logTag} Supabase update of generation_status='committed' failed:`, updateError);
+  }
+
+  // `committed` normalizes across every adapter's own field naming
+  // (github's { ok, committed }, the newer adapters' { success }) into one
+  // boolean callers (autoRunner.js) can rely on regardless of which target
+  // method actually ran — true whenever the underlying deploy operation
+  // itself succeeded, independent of whether live-verification confirmed it.
+  return { ...publishResult, committed: operationSucceeded, live: decision.live, liveUrl: decision.live ? expectedUrl : null, expectedUrl, verify };
+}
+
+// Combines a project's SOURCE connection (method='github' — commits the
+// page) with its DEPLOYMENT connection (method='vercel'/'vps'/'wordpress' —
+// makes it live) — "GitHub source and Vercel/VPS deployment as two separate
+// connections" (CLAUDE.md's Final Stage: Deployment Integration). Only
+// Vercel's deploy() actually NEEDS git coordinates (an exact commit sha to
+// build from); vps/wordpress publish content directly and never look at
+// them. Coordinates are threaded through target.config (config.gitCommit,
+// a plain object spread) rather than a new parameter — publishViaTarget()'s
+// dispatch signature ({target, project, entry, content, blueprint}) never
+// needs to change for any method.
+//
+// If the commit step itself fails, this throws (never silently returns a
+// "not live" result) — there's no point calling a deployment adapter with
+// no commit for it to deploy, same "can't proceed without a real prerequisite"
+// principle as every other hard failure in this pipeline.
+async function publishToDeploymentTarget({ sourceTarget, deploymentTarget, project, entry, content, blueprint, logTag }) {
+  if (deploymentTarget.method === 'vercel' && sourceTarget) {
+    console.log(`${logTag} committing via the connected GitHub source target before Vercel deployment — entryId=${entry.id}`);
+    const commitResult = await publishViaTarget({ target: sourceTarget, project, entry, content, blueprint });
+    if (!commitResult.ok) {
+      throw new Error(commitResult.message || 'Committing via the connected GitHub source target failed');
+    }
+    const { owner, repo, branch } = sourceTarget.config || {};
+    const syntheticTarget = {
+      ...deploymentTarget,
+      config: { ...deploymentTarget.config, gitCommit: { owner, repo, branch: branch || 'main', sha: commitResult.commitSha } },
+    };
+    return publishToVerifiedTarget({ target: syntheticTarget, project, entry, content, blueprint, logTag });
+  }
+  // vps/wordpress (git coordinates irrelevant to them either way), or a
+  // vercel deployment target with no connected source (falls back to
+  // vercelAdapter.js's own Deploy-Hook-trigger/poll-latest path — see that
+  // module's own comment).
+  return publishToVerifiedTarget({ target: deploymentTarget, project, entry, content, blueprint, logTag });
+}
+
+// Determines and runs the correct connected-target publish path for a
+// project — shared by publishEntry() below and POST /rerender
+// (pseoRoutes.js) so the source/deployment-target dispatch logic can never
+// drift between the two call sites. Returns null when no connected target
+// applies at all, so the caller falls through to its OWN existing no-target
+// behavior (publishEntry()'s no-publishing-integration message or
+// publishPage(); /rerender's own equivalent), completely unchanged.
+//
+// Deployment targets (vercel/vps/wordpress) are only consulted for EXTERNAL
+// projects (project.source_url set) — a normal LPB-generated project already
+// has its own complete, hardwired commit+deploy pipeline (github_sync +
+// vps-deploy-service, CLAUDE.md §7) that this system was never meant to
+// replace; connecting a vercel/vps/wordpress target to a non-external
+// project is accepted (not blocked) but simply isn't used here — a
+// documented limitation, not a silent bug. The SOURCE lookup (github) is
+// NOT scoped this way — it's the exact same lookup/behavior this codebase
+// already had before multi-connection support existed.
+export async function publishViaConnectedTargets({ project, entry, content, blueprint, logTag }) {
+  const sourceTarget = await getVerifiedSourceTarget(project.id);
+  const deploymentTarget = project.source_url ? await getVerifiedDeploymentTarget(project.id) : null;
+
+  if (deploymentTarget) {
+    return publishToDeploymentTarget({ sourceTarget, deploymentTarget, project, entry, content, blueprint, logTag });
+  }
+  if (sourceTarget) {
+    return publishToVerifiedTarget({ target: sourceTarget, project, entry, content, blueprint, logTag });
+  }
+  return null;
+}
+
+// Core "keyword -> live page" pipeline for ONE entry — shared by POST
+// /publish, POST /publish-batch, and the scheduler's runScheduledPublishes()
+// (server/pseo/scheduler.js) so none of the three can drift out of sync.
+// Throws on failure (publishPage()'s own step-tagged errors, or
+// getContentForEntry()'s underlying planPage() throw) — callers decide how
+// to handle that: POST /publish surfaces it as a 502, POST /publish-batch's
+// and the scheduler's loops both catch it per-entry and continue.
+// Bounded revision budget for the hard validation gate below: 1 initial
+// attempt + 1 forced revision (fed the specific validation issues via
+// revisionNotes) = 2 total content attempts per page, same "retry once,
+// then stop" convention already used throughout this codebase's other
+// per-piece retries (contentWriter.js's SECTION_RETRIES, githubSync.js's
+// polling, etc.) rather than an unbounded/expensive retry loop.
+const MAX_VALIDATION_ATTEMPTS = 2;
+
+export async function publishEntry({ project, entry, regenerate, logTag }) {
+  // --- SEO/content validation stage — a HARD GATE, not advisory. ---
+  // Was previously advisory-only (logged, never blocked). Now: content that
+  // fails validation (missing/bad meta title, broken heading hierarchy,
+  // over the 1,000-1,200 word target, duplicate content, or a repeated FAQ
+  // question across pages — seoValidation.js) gets ONE forced revision, fed
+  // the specific failed checks via revisionNotes (getContentForEntry() ->
+  // planPage()/writePageContent()) so the retry actually addresses what
+  // failed rather than re-rolling blindly. Still failing after that: this
+  // throws, which reaches the exact same failure handling every other
+  // publish failure already goes through (processEntriesSequentially()'s
+  // try/catch in autoRunner.js marks the entry 'failed' and stops the
+  // sequential run; POST /publish's own catch in pseoRoutes.js surfaces a
+  // 502) — no new failure-handling code needed anywhere else.
+  //
+  // If validatePage() (or the existingPublishedPages lookup around it)
+  // itself throws unexpectedly — a genuinely broken validator, not a normal
+  // validation failure — this does NOT block publishing: a broken quality
+  // gate must never be able to take down every real publish, same
+  // "advisory-on-crash" convention already used for extractKnowledgeBase()'s
+  // call site above.
+  let siteProfile, blueprint, content, usedSavedContent, companyDataText, knowledgeBase;
+  let validation = null;
+  let validationCrashed = false;
+  let revisionNotes = null;
+  let attemptNum = 0;
+
+  while (true) {
+    attemptNum++;
+    ({ siteProfile, blueprint, content, usedSavedContent, companyDataText, knowledgeBase } = await getContentForEntry({
+      project,
+      entry,
+      // First attempt honors the caller's own `regenerate` flag (and its
+      // usual cache-reuse behavior); a forced revision (attemptNum > 1)
+      // always regenerates — there's nothing valid to cache-reuse from an
+      // attempt that just failed validation.
+      regenerate: Boolean(regenerate) || attemptNum > 1,
+      logTag,
+      revisionNotes,
+    }));
+
+    try {
+      const existingPublishedPages = await fetchExistingPublishedPages(project.id, entry.id);
+      validation = validatePage({ content, blueprint, siteProfile, entry, companyDataText, knowledgeBase, existingPublishedPages });
+      console.log(
+        `${logTag} SEO validation (attempt ${attemptNum}/${MAX_VALIDATION_ATTEMPTS}) — score=${validation.score} valid=${validation.valid} issues=${validation.issues.length}`
+      );
+    } catch (err) {
+      console.error(`${logTag} SEO validation failed unexpectedly — continuing without a quality gate for this publish:`, err);
+      validationCrashed = true;
+      break;
+    }
+
+    if (validation.valid || attemptNum >= MAX_VALIDATION_ATTEMPTS) break;
+
+    console.warn(
+      `${logTag} content failed quality validation (attempt ${attemptNum}/${MAX_VALIDATION_ATTEMPTS}) — forcing a revision: ${validation.issues.join('; ')}`
+    );
+    revisionNotes = validation.issues;
+  }
+
+  if (!validationCrashed && validation && !validation.valid) {
+    throw new Error(
+      `Content failed quality validation after ${attemptNum} attempt(s) (score ${validation.score}/100): ${validation.issues.slice(0, 5).join('; ')}`
+    );
+  }
+
+  const rendered = renderPageTsx({
+    content,
+    blueprint,
+    siteProfile,
+    entry,
+    slug: entry.keyword,
+    companyName: project.company_name,
+  });
+
+  // --- External publishing target(s) (CLAUDE.md §16, Final Stage:
+  // Deployment Integration) ---
+  // Checked FIRST, ahead of the source_url no-integration block below: a
+  // project with a VERIFIED connected source and/or deployment target
+  // always publishes through that instead — this is what makes "a verified
+  // external publishing target must no longer be blocked by the
+  // no-publishing-integration fallback" true. publishViaConnectedTargets()
+  // only ever uses a target whose last verification actually succeeded, so
+  // a saved-but-unverified or failed target is never silently used here.
+  const targetResult = await publishViaConnectedTargets({ project, entry, content, blueprint, logTag });
+  if (targetResult) {
+    return { ...targetResult, usedSavedContent, validation };
+  }
+
+  // --- Publishing gate for external-website projects with NO connected
+  // target (CLAUDE.md §14) ---
+  // An external project (project.source_url set) with no verified publish
+  // target above has no GitHub repo and never will — there's no connected
+  // deployment/repository/CMS to push a generated page to. publishPage()
+  // itself already refuses cleanly when `github_repo` is missing (a real,
+  // useful guard for a normal LPB project that simply hasn't finished
+  // github_sync YET), but that error is worded for that case and isn't a
+  // fitting or graceful outcome for a project that will NEVER have a
+  // github_repo. Checking `project.source_url` specifically (rather than
+  // just `!project.github_repo`) keeps this branch scoped to external
+  // projects only — a normal LPB project with no github_repo yet still
+  // falls through to publishPage()'s existing behavior, completely
+  // unchanged. The content was still fully written, validated, and rendered
+  // above — only the publish step itself is skipped, and the result says so
+  // plainly rather than ever claiming an external site was published.
+  if (project.source_url) {
+    console.log(`${logTag} external project (source_url=${project.source_url}) — skipping GitHub/VPS publish, returning generated output`);
+    return {
+      ok: true,
+      published: false,
+      reason: 'no-publishing-integration',
+      message:
+        'This project is based on an external website with no connected deployment/repository integration. The page was generated and validated, but could not be published anywhere — see tsxSource for the generated component.',
+      tsxSource: rendered.tsxSource,
+      routePath: rendered.routePath,
+      componentName: rendered.componentName,
+      filePath: rendered.filePath,
+      validation,
+      usedSavedContent,
+    };
+  }
+
+  const publishResult = await publishPage({ project, rendered, entry, siteProfile, content });
+  return { ...publishResult, usedSavedContent, validation };
+}

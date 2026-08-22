@@ -1,0 +1,292 @@
+// Independent HTTP live-check poller for PSEO external-target publishes
+// (CLAUDE.md §16's deployment requirement). A GitHub commit succeeding is
+// NOT deployment — for an external publishing target, the client's own
+// hosting platform (Vercel/Netlify/Cloudflare Pages/GitHub Pages/anything
+// else wired to the same repo) is what actually builds and serves the page,
+// on its own schedule, through a mechanism this codebase has no visibility
+// into and deliberately does not integrate with (no per-provider API/webhook
+// dependency — see CLAUDE.md §16's "hosting platform support" note: this
+// must work identically regardless of which host, or none at all, is wired
+// up). Instead, this polls the actual public URL with exponential backoff
+// until it either responds successfully AND passes a same-page safety check,
+// or a bounded timeout elapses. Never throws — every failure mode (network
+// error, non-2xx, timeout, homepage-fallback detection) degrades to a
+// returned result object, same "describe what happened, don't crash the
+// caller" convention as this codebase's other best-effort external calls
+// (scrapeWebsite(), researchCompetitors(), etc.).
+//
+// A confirmed real gap, not a hypothetical: a plain fetch() can only ever
+// see ONE static HTML shell for a client-side-routed SPA target — verified
+// directly against a real connected repo, where the homepage, a genuinely
+// nonexistent path, AND a correctly-registered new PSEO route all returned
+// the byte-identical index.html over plain HTTP. The actual routing
+// decision (which component renders, including the site's own "not found"
+// page) happens entirely in the browser, after the JS bundle executes — a
+// plain fetch cannot observe it either way, so it can neither correctly
+// confirm nor correctly deny liveness for this class of site on its own.
+// renderAndCheckContent() below is the fix: an actual headless-browser
+// render, used ONLY as a fallback when the cheap fetch-based check can't
+// confirm content on its own — an SSR/static site that already gets a clear
+// answer from the fetch check never pays for a browser launch at all, so
+// this stays free for the common case and only costs anything on the sites
+// that genuinely need it. Generic throughout: nothing here is specific to
+// any one site's markup, wording, or framework.
+
+const DEFAULT_TIMEOUT_MS = Number(process.env.PSEO_LIVE_CHECK_TIMEOUT_MS) || 8 * 60 * 1000; // 8 min — within the spec's 5-10 min bound
+const INITIAL_DELAY_MS = Number(process.env.PSEO_LIVE_CHECK_INITIAL_DELAY_MS) || 5000;
+const MAX_DELAY_MS = Number(process.env.PSEO_LIVE_CHECK_MAX_DELAY_MS) || 45000;
+const BACKOFF_FACTOR = 1.7;
+const FETCH_TIMEOUT_MS = 15000; // per-attempt guard, independent of the overall polling budget
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Combines the external project's own public domain with the path the
+// publishing pipeline actually wrote content to — NEVER a different/invented
+// domain (CLAUDE.md §16: "Do NOT invent a different domain. Use the route
+// returned by the rendering/publishing pipeline and combine it with the
+// verified external project's public domain"). `publishedPath` is whatever
+// the connected publisher (e.g. publishers/githubTargetPublisher.js) reports
+// as the real committed file's path — this function never guesses one.
+export function deriveExpectedLiveUrl(sourceUrl, publishedPath) {
+  if (!sourceUrl || !publishedPath) return null;
+  let base;
+  try {
+    base = new URL(sourceUrl);
+  } catch {
+    return null;
+  }
+  const path = publishedPath.startsWith('/') ? publishedPath : `/${publishedPath}`;
+  return `${base.protocol}//${base.host}${path}`;
+}
+
+async function fetchWithTimeout(url, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { redirect: 'follow', signal: controller.signal });
+    const text = await res.text().catch(() => '');
+    return { res, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Safety gate (CLAUDE.md §16: "before marking an entry live, verify the
+// returned page actually corresponds to the generated PSEO page... If the
+// domain redirects every unknown route to the homepage, DO NOT mark the
+// page live"). Compared by pathname only (query/hash never matter here); a
+// response landing back at "/" for a request that was NOT for "/" is the
+// textbook symptom of an SPA/host falling back to its default route for an
+// unrecognized path — never mistaken for a real deploy of this page.
+function looksLikeHomepageFallback({ requestedUrl, finalUrl }) {
+  try {
+    const reqPath = new URL(requestedUrl).pathname.replace(/\/+$/, '') || '/';
+    const finalPath = new URL(finalUrl).pathname.replace(/\/+$/, '') || '/';
+    if (reqPath === '/') return false; // the homepage itself was requested — nothing to compare against
+    return finalPath === '/';
+  } catch {
+    return false;
+  }
+}
+
+// `expectedMarkers`: any of these strings found (case-insensitive) in the
+// response body is treated as confirmation this really is the generated
+// page, not some other 2xx content (a generic host default page, a
+// half-built placeholder, etc.). Returns null (not false) when there are no
+// markers to check at all — callers treat that as "inconclusive," not a
+// rejection, since not every publisher can supply one.
+function bodyContainsAnyMarker(bodyText, expectedMarkers) {
+  const markers = (expectedMarkers || []).filter(Boolean);
+  if (!markers.length) return null;
+  const haystack = String(bodyText || '').toLowerCase();
+  return markers.some((m) => haystack.includes(String(m).toLowerCase()));
+}
+
+// Generic "does this look like the site's own not-found page" signal — not
+// tied to any one site's exact copy. A real site's rendered not-found page
+// was confirmed to read "404 Page Not Found" / "Did you forget to add the
+// page to the router?", but hardcoding that exact string would only ever
+// match this one site. "404" and "not found" co-occurring anywhere in the
+// rendered text is a common-enough convention across real not-found pages
+// to use as a generic negative signal, without assuming any site's specific
+// wording, layout, or framework.
+function looksLikeRenderedNotFound(bodyText) {
+  const text = String(bodyText || '');
+  return /\b404\b/.test(text) && /not\s+found/i.test(text);
+}
+
+// Launched lazily and reused across every verifyPageLive() call/attempt in
+// this process — a real browser is comparatively expensive to start
+// (hundreds of ms to a few seconds), so paying that cost once per process
+// (not once per attempt, and not once per publish) is what keeps this
+// affordable. Never explicitly closed — same "long-lived for this process's
+// lifetime" convention as buildPoller.js's in-memory poll registry
+// (CLAUDE.md §7); the OS reclaims it when the server process exits.
+let browserPromise = null;
+async function getBrowser() {
+  if (!browserPromise) {
+    browserPromise = import('playwright')
+      .then(({ chromium }) => chromium.launch())
+      .catch((err) => {
+        browserPromise = null; // don't cache a permanent failure — let the next call retry
+        throw err;
+      });
+  }
+  return browserPromise;
+}
+
+// The actual JS-execution check for a client-rendered SPA (see this
+// module's own header comment for why a plain fetch can't do this at all).
+// Only ever called when the cheap fetch-based check in verifyPageLive()
+// couldn't confirm content on its own. Never throws — a failure here
+// (browser unavailable, page crashed, navigation timed out) degrades to
+// `{ ok: false, reason }`, which the caller treats as "not confirmed yet,"
+// same as every other soft failure in this module — a missing/broken
+// browser must never crash a publish, only make this one extra signal
+// unavailable.
+async function renderAndCheckContent({ url, expectedMarkers, timeoutMs = 20000 }) {
+  let browser;
+  try {
+    browser = await getBrowser();
+  } catch (err) {
+    return { ok: false, reason: `headless browser unavailable: ${err.message}` };
+  }
+
+  let page;
+  try {
+    page = await browser.newPage();
+    await page.goto(url, { waitUntil: 'networkidle', timeout: timeoutMs });
+    await page.waitForTimeout(800); // let client-side routing/animation settle after navigation resolves
+    const bodyText = await page.evaluate(() => document.body.innerText);
+
+    if (looksLikeRenderedNotFound(bodyText)) {
+      return { ok: false, reason: 'rendered page shows a not-found page (client-side routing did not match this route)' };
+    }
+    const markers = (expectedMarkers || []).filter(Boolean);
+    if (markers.length) {
+      const lower = bodyText.toLowerCase();
+      if (!markers.some((m) => lower.includes(String(m).toLowerCase()))) {
+        return { ok: false, reason: 'rendered page did not contain any recognizable content from the generated page' };
+      }
+    }
+    return { ok: true, reason: 'rendered content confirmed via headless browser' };
+  } catch (err) {
+    return { ok: false, reason: `headless render check failed: ${err.message}` };
+  } finally {
+    if (page) await page.close().catch(() => {});
+  }
+}
+
+// Polls `url` with exponential backoff until it responds successfully AND
+// passes the safety checks above, or `timeoutMs` elapses. Every attempt is
+// logged with entryId/url/attempt/status/elapsed (CLAUDE.md §16 item 8).
+// Never throws.
+export async function verifyPageLive({ url, entryId, homepageUrl, expectedMarkers = [], timeoutMs = DEFAULT_TIMEOUT_MS, logTag = '[pseo:live-check]' }) {
+  if (!url) {
+    return { live: false, timedOut: false, attempts: 0, elapsedMs: 0, lastStatus: null, detail: 'No URL to check (missing source_url or published path)' };
+  }
+
+  const start = Date.now();
+  let attempt = 0;
+  let delay = INITIAL_DELAY_MS;
+  let lastStatus = null;
+  let lastReason = null;
+  // Live-testing finding: a real timeout ("committed but not confirmed
+  // live") gave no way to tell WHY without guessing — a wrong-URL bug, a
+  // stale cache/CDN response, a WAF/bot-challenge page, and a genuine
+  // moderation hold all produce the identical "no recognizable content"
+  // message. Captured on every attempt (cheap — already-fetched text, no
+  // extra request) but only ever logged once, on the FINAL failed attempt,
+  // to avoid spamming a log line per retry. Server-log-only, deliberately
+  // not added to the DB-persisted generation_error/UI — keeps that message
+  // concise; this is for diagnosing a stuck run from the server logs.
+  let lastBodySnippet = null;
+
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    attempt++;
+    let status = null;
+    let reason = null;
+    let ok = false;
+
+    try {
+      const { res, text } = await fetchWithTimeout(url, FETCH_TIMEOUT_MS);
+      status = res.status;
+      if (text) lastBodySnippet = String(text).replace(/\s+/g, ' ').trim().slice(0, 300);
+      if (!res.ok) {
+        reason = `HTTP ${status}`;
+      } else if (looksLikeHomepageFallback({ requestedUrl: url, finalUrl: res.url || url })) {
+        // A literal HTTP-level redirect back to "/" — still worth a render
+        // check before giving up: some hosts genuinely redirect, but this
+        // codebase has also confirmed a real site that serves the SAME
+        // shell everywhere with NO redirect at all, which this branch
+        // wouldn't even catch — that case is handled by the marker-mismatch
+        // branch below instead.
+        const rendered = await renderAndCheckContent({ url, expectedMarkers });
+        if (rendered.ok) {
+          ok = true;
+          reason = 'rendered content confirmed (HTTP layer looked like a homepage redirect)';
+        } else {
+          reason = `response resolved to the site homepage at the HTTP layer, and ${rendered.reason}`;
+        }
+      } else {
+        const markerHit = bodyContainsAnyMarker(text, expectedMarkers);
+        if (markerHit === false) {
+          // The static HTML body didn't confirm it — for a client-rendered
+          // SPA this is the NORMAL case (every route serves the same
+          // static shell over plain HTTP; see this module's header
+          // comment), not necessarily a real failure. Escalate to an
+          // actual headless render before concluding this attempt failed —
+          // this is what makes this check correct for that class of site,
+          // not just for SSR/static ones.
+          const rendered = await renderAndCheckContent({ url, expectedMarkers });
+          if (rendered.ok) {
+            ok = true;
+            reason = 'rendered content confirmed (static HTML body had none — client-rendered page)';
+          } else {
+            reason = rendered.reason;
+          }
+        } else {
+          ok = true;
+          reason = markerHit === true ? 'content marker matched' : 'HTTP 200 (no content marker available to check)';
+        }
+      }
+    } catch (err) {
+      status = null;
+      reason = `network error: ${err.message}`;
+    }
+
+    const elapsed = Date.now() - start;
+    console.log(`${logTag} entryId=${entryId || '(none)'} url=${url} attempt=${attempt} status=${status ?? 'n/a'} elapsedMs=${elapsed} result=${ok ? 'LIVE' : reason}`);
+
+    lastStatus = status;
+    lastReason = reason;
+
+    if (ok) {
+      return { live: true, timedOut: false, attempts: attempt, elapsedMs: elapsed, lastStatus: status, detail: reason };
+    }
+
+    if (elapsed >= timeoutMs) {
+      // Diagnostic-only — helps distinguish a wrong URL, a stale cache/CDN
+      // response, a WAF/bot-challenge page, or a genuine moderation hold
+      // without guessing, next time this happens. Logged once here (not on
+      // every attempt) specifically to avoid log spam.
+      console.log(`${logTag} entryId=${entryId || '(none)'} FINAL FAILED ATTEMPT body snippet: ${lastBodySnippet || '(no body captured — network error on final attempt)'}`);
+      return {
+        live: false,
+        timedOut: true,
+        attempts: attempt,
+        elapsedMs: elapsed,
+        lastStatus,
+        detail: `Timed out after ${attempt} attempt(s) over ${Math.round(elapsed / 1000)}s — last result: ${lastReason}`,
+      };
+    }
+
+    const remaining = timeoutMs - elapsed;
+    const waitMs = Math.min(delay, remaining);
+    await sleep(waitMs);
+    delay = Math.min(delay * BACKOFF_FACTOR, MAX_DELAY_MS);
+  }
+}

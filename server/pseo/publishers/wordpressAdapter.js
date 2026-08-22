@@ -1,0 +1,285 @@
+import { decryptCredential } from '../../lib/credentialsCrypto.js';
+import { slugifyForFile, renderContentBodyHtml } from '../staticPageRenderer.js';
+
+// Deployment adapter — WordPress ("Final Stage: Deployment Integration").
+// Lives in server/pseo/publishers/, same registry extension point as
+// vercelAdapter.js/vpsAdapter.js.
+//
+// Unlike Vercel/VPS, this is the "the deployment provider API performs
+// deployment directly" case: WordPress's own REST API (built into WP core
+// since 5.6, authenticated with an Application Password — WP's own
+// generated per-account credential, distinct from the account's real login
+// password) both PUBLISHES and DEPLOYS the page in one call. There is no
+// separate git/commit step and no separate build/host to trigger.
+//
+// Reuses renderContentBodyHtml()/slugifyForFile() (staticPageRenderer.js) —
+// the exact same content->HTML assembly the GitHub external-target
+// publisher's static-file fallback already uses — rather than a third,
+// hand-copied HTML builder.
+
+function authHeader(username, applicationPassword) {
+  const basic = Buffer.from(`${username}:${applicationPassword}`).toString('base64');
+  return { Authorization: `Basic ${basic}` };
+}
+
+function apiBase(siteUrl) {
+  return `${String(siteUrl).replace(/\/+$/, '')}/wp-json/wp/v2`;
+}
+
+// Best-effort: finds (or creates) a WordPress category by slug and returns
+// its numeric id. Used to file every PSEO post under a "Blogs" category
+// (see deployToWordpressTarget() below) so the site's OWN category-based
+// organization/URL structure can pick it up if the site's permalink
+// structure includes %category% — this is the one part of a "/blogs/slug/"
+// URL this codebase can actually influence through the REST API alone;
+// whether it actually changes the resulting permalink depends entirely on
+// that site's own Settings -> Permalinks configuration, which this code has
+// no way to read or safely change (changing it would be a SITE-WIDE change
+// affecting every existing URL on the site, not something this codebase
+// should ever do automatically). Never throws and never blocks a publish —
+// a category lookup/creation failure is logged and the publish proceeds
+// without a category, exactly as it always did before this existed.
+async function findOrCreateCategoryId({ siteUrl, headers, name, fetchImpl }) {
+  const slug = slugifyForFile(name);
+  try {
+    const { res: lookupRes } = await fetchWithAuth(`${apiBase(siteUrl)}/categories?slug=${encodeURIComponent(slug)}`, { headers, fetchImpl });
+    if (lookupRes.ok) {
+      const found = await lookupRes.json();
+      if (Array.isArray(found) && found.length) return found[0].id;
+    }
+  } catch (err) {
+    console.warn(`[pseo:publish:wordpress-target] category lookup failed for "${name}" — continuing without a category: ${err.message}`);
+    return null;
+  }
+
+  try {
+    const { res: createRes } = await fetchWithAuth(`${apiBase(siteUrl)}/categories`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, slug }),
+      fetchImpl,
+    });
+    if (!createRes.ok) return null;
+    const created = await createRes.json();
+    return created?.id ?? null;
+  } catch (err) {
+    console.warn(`[pseo:publish:wordpress-target] category creation failed for "${name}" — continuing without a category: ${err.message}`);
+    return null;
+  }
+}
+
+const MAX_REDIRECTS = 5;
+
+// Confirmed root cause of a real bug: a plain fetch() follows redirects
+// automatically, and per the Fetch spec, the Authorization header is
+// stripped on any cross-origin redirect hop — a scheme change (http->https)
+// or a host-canonicalization change (bare-domain<->www) both count as
+// cross-origin. Real WordPress sites redirect this way constantly, and
+// WordPress itself additionally disables Application Passwords over plain
+// HTTP by default — so a perfectly valid credential would silently arrive at
+// the final destination unauthenticated, come back 401, and get reported as
+// "invalid credentials" even though nothing was actually wrong with them.
+//
+// Fixed by following redirects manually and re-attaching the ORIGINAL
+// headers (including Authorization) on every hop, explicitly — never
+// relying on fetch's own automatic-redirect behavior for an authenticated
+// request to a site that might redirect. Every hop must itself be https:
+// (WordPress's own Application Password requirement); a redirect landing on
+// a non-https URL is refused rather than silently downgrading transport
+// security. Bounded at MAX_REDIRECTS to reject an excessive chain or a
+// redirect loop rather than hanging indefinitely. TLS verification itself is
+// never touched — this only decides which URL/headers to send, never how the
+// connection is secured.
+export async function fetchWithAuth(url, { headers = {}, method = 'GET', body, fetchImpl = fetch } = {}) {
+  let currentUrl = url;
+  let redirectCount = 0;
+
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    let parsed;
+    try {
+      parsed = new URL(currentUrl);
+    } catch {
+      throw new Error(`"${currentUrl}" is not a valid URL`);
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new Error(`Refusing to send WordPress credentials to a non-https:// URL (${parsed.protocol}//${parsed.host})`);
+    }
+
+    const res = await fetchImpl(currentUrl, { method, headers, body, redirect: 'manual' });
+
+    const isRedirect = res.status >= 300 && res.status < 400;
+    if (!isRedirect) {
+      return { res, finalUrl: currentUrl };
+    }
+
+    const location = res.headers?.get ? res.headers.get('location') : null;
+    if (!location) {
+      throw new Error(`WordPress returned a redirect (HTTP ${res.status}) with no Location header`);
+    }
+    redirectCount++;
+    if (redirectCount > MAX_REDIRECTS) {
+      throw new Error(`Too many redirects while contacting WordPress (stopped after ${MAX_REDIRECTS})`);
+    }
+    // `headers`/`method`/`body` are never mutated across iterations — the
+    // exact same Authorization header (and everything else) is sent again
+    // on every subsequent hop, which is the whole fix.
+    currentUrl = new URL(location, currentUrl).toString();
+  }
+}
+
+// Read-only — GET /users/me confirms the site really is a WordPress REST
+// API, the Application Password authenticates, and reports which role the
+// account has, so a token that can log in but can't actually publish is
+// still correctly rejected here rather than only failing later at deploy
+// time. Never creates or modifies anything.
+export async function verifyWordpressTarget({ config, token, fetchImpl = fetch }) {
+  const siteUrl = config?.siteUrl;
+  const username = config?.username;
+  if (!siteUrl) return { ok: false, error: 'A WordPress site URL is required' };
+  if (!username) return { ok: false, error: 'A WordPress username is required' };
+  if (!token) return { ok: false, error: 'A WordPress application password is required' };
+
+  let parsed;
+  try {
+    parsed = new URL(siteUrl);
+  } catch {
+    return { ok: false, error: 'siteUrl is not a valid URL' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, error: 'WordPress site URL must use https:// — Application Passwords require it, and credentials are never sent over plain HTTP' };
+  }
+
+  let res;
+  try {
+    ({ res } = await fetchWithAuth(`${apiBase(siteUrl)}/users/me?context=edit`, { headers: authHeader(username, token), fetchImpl }));
+  } catch (err) {
+    return { ok: false, error: `Could not reach ${parsed.hostname}: ${err.message}` };
+  }
+  if (res.status === 401) return { ok: false, error: 'WordPress rejected this username/application password' };
+  if (res.status === 404) {
+    return { ok: false, error: `${parsed.hostname} does not expose the WordPress REST API at /wp-json/wp/v2 (is this actually a WordPress site?)` };
+  }
+  if (!res.ok) return { ok: false, error: `WordPress API error: HTTP ${res.status}` };
+
+  const data = await res.json();
+  const roles = Array.isArray(data.roles) ? data.roles : [];
+  const canPublish = roles.length ? roles.some((r) => ['administrator', 'editor', 'author'].includes(r)) : true;
+  if (!canPublish) {
+    return { ok: false, error: `This WordPress account (roles: ${roles.join(', ') || 'none'}) does not appear to have permission to publish posts` };
+  }
+
+  return { ok: true, wpUserId: data.id, username: data.slug || username, roles };
+}
+
+// Idempotent — looks up an existing post by slug first (GET ?slug=) and
+// updates it in place on a republish rather than creating a duplicate, same
+// "replace in place" convention as this codebase's other idempotent
+// publishers (publishPage.js's injectPostIntoPostsArray()/
+// insertOrReplaceRoute()). Never throws — degrades to
+// { success: false, ... } on any failure, same convention as every other
+// adapter here.
+export async function deployToWordpressTarget({ target, entry, content, fetchImpl = fetch }) {
+  const config = target.config || {};
+  const password = decryptCredential(target.encrypted_credentials);
+  const LOG = '[pseo:publish:wordpress-target]';
+  const { siteUrl, username } = config;
+  if (!siteUrl || !username) {
+    return { success: false, provider: 'wordpress', deploymentId: null, url: null, message: 'Missing siteUrl/username configuration' };
+  }
+  try {
+    if (new URL(siteUrl).protocol !== 'https:') {
+      return { success: false, provider: 'wordpress', deploymentId: null, url: null, message: 'WordPress site URL must use https:// — refusing to send credentials over plain HTTP' };
+    }
+  } catch {
+    return { success: false, provider: 'wordpress', deploymentId: null, url: null, message: 'siteUrl is not a valid URL' };
+  }
+
+  const slug = slugifyForFile(entry?.keyword || content?.meta?.title || 'page');
+  const title = content?.meta?.title || entry?.keyword || 'Untitled';
+  const bodyHtml = renderContentBodyHtml(content || {});
+  const headers = { ...authHeader(username, password), 'Content-Type': 'application/json' };
+
+  let existingId = null;
+  try {
+    const { res: lookupRes } = await fetchWithAuth(`${apiBase(siteUrl)}/posts?slug=${encodeURIComponent(slug)}&status=any&context=edit`, {
+      headers,
+      fetchImpl,
+    });
+    if (lookupRes.ok) {
+      const existing = await lookupRes.json();
+      if (Array.isArray(existing) && existing.length) existingId = existing[0].id;
+    }
+  } catch (err) {
+    console.warn(`${LOG} lookup-by-slug failed (continuing as a new post) — ${err.message}`);
+  }
+
+  const payload = { title, slug, content: bodyHtml, status: 'publish' };
+
+  // Author identity — WordPress defaults a post's author to whichever
+  // account's Application Password authenticated the request (whoever
+  // connected the target), never a company/brand identity. Only set the
+  // author explicitly when config.authorId is configured (a real numeric
+  // WordPress user id for the desired byline account, e.g. a dedicated
+  // "MOTM" account) — never invented or guessed here. Omitting it preserves
+  // the exact prior (default-to-authenticated-user) behavior unchanged.
+  const authorId = Number(config.authorId);
+  if (config.authorId && Number.isInteger(authorId) && authorId > 0) {
+    payload.author = authorId;
+  }
+
+  // Best-effort category assignment under "Blogs" — see
+  // findOrCreateCategoryId()'s own comment above for exactly what this can
+  // and cannot guarantee about the resulting URL. Never blocks the publish:
+  // any failure here is logged and the post is still created/updated
+  // without a category, same as before this existed.
+  try {
+    const categoryId = await findOrCreateCategoryId({ siteUrl, headers, name: 'Blogs', fetchImpl });
+    if (categoryId) payload.categories = [categoryId];
+  } catch (err) {
+    console.warn(`${LOG} category assignment failed (non-fatal, publish continues) — ${err.message}`);
+  }
+
+  // WordPress's REST API uses POST for BOTH create (/posts) and update
+  // (/posts/{id}) — there is no separate PUT verb in its contract.
+  const requestUrl = existingId ? `${apiBase(siteUrl)}/posts/${existingId}` : `${apiBase(siteUrl)}/posts`;
+  console.log(`${LOG} ${existingId ? 'updating' : 'creating'} post — slug=${slug} site=${siteUrl}${payload.author ? ` author=${payload.author}` : ''}`);
+
+  let res;
+  try {
+    ({ res } = await fetchWithAuth(requestUrl, { method: 'POST', headers, body: JSON.stringify(payload), fetchImpl }));
+  } catch (err) {
+    return { success: false, provider: 'wordpress', deploymentId: null, url: null, message: `Could not reach ${siteUrl}: ${err.message}` };
+  }
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const errBody = await res.json();
+      if (errBody?.message) detail = errBody.message;
+    } catch {
+      // non-JSON error body — the bare status is all we have
+    }
+    return { success: false, provider: 'wordpress', deploymentId: null, url: null, message: `WordPress rejected the publish request: ${detail}` };
+  }
+
+  const data = await res.json();
+  // Canonical URL: prefers config.pageUrlTemplate when the operator has
+  // configured one (same established pattern as vercelAdapter.js/
+  // vpsAdapter.js) — this is what becomes the entry's stored live_url AND
+  // what liveCheck.js independently verifies, so it must only be used when
+  // it's genuinely where the site serves the content; WordPress's own
+  // reported `data.link` remains the default, unchanged behavior when no
+  // template is configured. Setting pageUrlTemplate here does NOT, by
+  // itself, make the site actually serve the page at that path — see
+  // findOrCreateCategoryId()'s comment above for what does and doesn't
+  // influence that.
+  const url = config.pageUrlTemplate ? config.pageUrlTemplate.replace('{slug}', slug) : data.link || null;
+  return {
+    success: true,
+    provider: 'wordpress',
+    deploymentId: data.id ?? null,
+    url,
+    filePath: null,
+    message: existingId ? 'Updated the existing WordPress post.' : 'Created a new WordPress post.',
+  };
+}
