@@ -1,0 +1,43 @@
+# Custom domains — Part 2 of 4 (see the main repo's CLAUDE.md §15).
+#
+# This snippet belongs INSIDE the main Caddyfile's existing global options
+# block (the `{ ... }` at the very top, alongside `admin 127.0.0.1:2019`) —
+# Caddy allows exactly ONE global options block per instance, but that block
+# can itself `import` other files, so this stays a separate, reviewable
+# file instead of asking you to hand-merge directives into the block you
+# already have.
+#
+# One-time manual step on the VPS — add ONE line to your EXISTING global
+# options block in /etc/caddy/Caddyfile:
+#
+#   {
+#       admin 127.0.0.1:2019
+#       import /etc/caddy/custom-domains-global.caddy
+#   }
+#
+# Then copy this file to /etc/caddy/custom-domains-global.caddy.
+#
+# `ask` points at this app's own backend (server/routes/domains.js's
+# askHandler, GET /api/domains/ask) — localhost:3001 assumes the default
+# PORT (server/.env's PORT, §4); adjust if this app runs on a different
+# port on the VPS.
+#
+# NOTE: this block originally also set `interval`/`burst` here to rate-limit
+# how many NEW on-demand certificates Caddy would attempt in a given window.
+# `caddy validate` against the Caddy version actually running on the VPS
+# rejected both — `on_demand_tls`'s `interval`/`burst` sub-options have been
+# removed from current Caddy (they're not just renamed; recent Caddy no
+# longer exposes a built-in numeric rate limiter at this level). Removed
+# here to match what's actually deployed and stop this regressing on every
+# future deploy. The `ask` check itself is still the real gate — Caddy will
+# only even ATTEMPT issuance for a hostname askHandler approves (already
+# `dns_verified`/`active` in lpb_custom_domains), so an unknown/unverified
+# hostname still can't trigger any issuance attempt at all; what's gone is
+# only the extra numeric cap on how many *legitimately-approved* issuances
+# can happen per time window. If that numeric guard is wanted back, check
+# your installed Caddy version's current docs for whatever mechanism
+# replaced it (the on-demand TLS permission model has changed across Caddy
+# 2.x releases) before re-adding anything here.
+on_demand_tls {
+	ask http://localhost:3001/api/domains/ask
+}

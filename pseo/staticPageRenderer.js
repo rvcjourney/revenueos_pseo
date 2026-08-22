@@ -1,0 +1,186 @@
+// A deterministic, framework-agnostic HTML renderer for PSEO page content
+// (CLAUDE.md §16) — the counterpart to renderPage.js's renderPageTsx(), used
+// in exactly two places: (1) an external GitHub publishing target
+// (publishers/githubTargetPublisher.js), where the destination repo's own
+// framework (Next.js, Jekyll, Hugo, a plain static site, anything) is
+// unknown and can't safely be assumed the way renderPageTsx() assumes an
+// LPB-generated React app's own conventions; and (2) the "optional preview"
+// action (GET /api/pseo/preview/:entryId), so a preview never depends on a
+// framework-specific render either. Deliberately NO Claude call — same
+// "content is already written, this step is pure assembly" principle as
+// renderPageTsx() itself.
+//
+// Output is one COMPLETE, self-contained HTML document (inline <style>, no
+// external assets, no build step) — safe to write directly into any repo
+// and safe to render directly in a sandboxed <ifram> for preview.
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// A URL-safe slug for the committed filename — independent of
+// renderPageTsx()'s own componentName/routePath scheme, since this render
+// path never touches an existing app's routing conventions at all.
+export function slugifyForFile(input) {
+  const base = String(input || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return base || 'page';
+}
+
+export function renderFaqHtml(faq) {
+  if (!Array.isArray(faq) || !faq.length) return '';
+  const items = faq
+    .map(
+      (f) => `
+      <details class="faq-item">
+        <summary>${escapeHtml(f.question)}</summary>
+        <div class="faq-answer">${f.answerHtml || ''}</div>
+      </details>`
+    )
+    .join('\n');
+  return `
+    <section class="pseo-faq">
+      <h2>Frequently Asked Questions</h2>
+      ${items}
+    </section>`;
+}
+
+function renderFaqJsonLd(faq) {
+  if (!Array.isArray(faq) || !faq.length) return '';
+  const stripTags = (html) => String(html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const jsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: faq.map((f) => ({
+      '@type': 'Question',
+      name: f.question,
+      acceptedAnswer: { '@type': 'Answer', text: stripTags(f.answerHtml) },
+    })),
+  };
+  // Escape "<" the same way renderPage.js's safeJsonLd() does, so a literal
+  // "</script>" inside the JSON can never close the tag early.
+  return `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>`;
+}
+
+function buildCtaHtml(cta) {
+  if (!cta) return '';
+  return `
+    <section class="pseo-cta">
+      ${cta.headline ? `<h2>${escapeHtml(cta.headline)}</h2>` : ''}
+      ${cta.bodyHtml || ''}
+      ${cta.primaryActionPath ? `<a class="pseo-cta-button" href="${escapeHtml(cta.primaryActionPath)}">Learn more</a>` : ''}
+    </section>`;
+}
+
+// Body-only HTML — no <html>/<head>/<style> wrapper, and deliberately NO
+// repeated <h1> for the title (unlike renderStaticHtmlPage() below) — for a
+// destination that already renders its own page chrome and title from
+// separate fields, e.g. a WordPress post: post.title carries the title,
+// post.content carries only this (server/pseo/publishers/wordpressAdapter.js,
+// the "Final Stage: Deployment Integration" work). Reuses renderFaqHtml()
+// above and the same CTA assembly renderStaticHtmlPage() itself uses, so
+// there's still only one place that knows how to turn contentWriter.js's
+// output shape into FAQ/CTA HTML — never a third, hand-copied version.
+export function renderContentBodyHtml(content = {}) {
+  const leadHtml = content.answerFirst ? `<p class="pseo-lead">${content.answerFirst}</p>` : '';
+  const sectionsHtml = Array.isArray(content.sections)
+    ? content.sections
+        .map((s) => {
+          const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
+          return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${s.bodyHtml || ''}\n</section>`;
+        })
+        .join('\n')
+    : '';
+  return [leadHtml, sectionsHtml, renderFaqHtml(content.faq), buildCtaHtml(content.cta)].filter(Boolean).join('\n');
+}
+
+// Renders one entry's already-written content (contentWriter.js's output
+// shape — see CLAUDE.md §14: meta/answerFirst/sections/faq/cta) into a
+// complete standalone HTML page. Never throws — a missing/malformed piece
+// degrades to an empty section rather than failing the whole render, same
+// "content is what it is, render what's there" convention as
+// renderPageTsx().
+export function renderStaticHtmlPage({ content = {}, entry = {}, companyName }) {
+  const title = content?.meta?.title || entry?.keyword || 'Untitled Page';
+  const description = content?.meta?.description || '';
+  const fileSlug = slugifyForFile(entry?.keyword || title);
+
+  const sectionsHtml = Array.isArray(content.sections)
+    ? content.sections
+        .map((s) => {
+          const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
+          return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${s.bodyHtml || ''}\n</section>`;
+        })
+        .join('\n')
+    : '';
+
+  const ctaHtml = content.cta
+    ? `
+    <section class="pseo-cta">
+      ${content.cta.headline ? `<h2>${escapeHtml(content.cta.headline)}</h2>` : ''}
+      ${content.cta.bodyHtml || ''}
+      ${content.cta.primaryActionPath ? `<a class="pseo-cta-button" href="${escapeHtml(content.cta.primaryActionPath)}">Learn more</a>` : ''}
+    </section>`
+    : '';
+
+  const publishedAt = new Date().toISOString();
+  const articleJsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'Article',
+    headline: title,
+    description,
+    datePublished: publishedAt,
+    ...(companyName ? { author: { '@type': 'Organization', name: companyName }, publisher: { '@type': 'Organization', name: companyName } } : {}),
+  };
+
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${escapeHtml(title)}</title>
+<meta name="description" content="${escapeHtml(description)}" />
+<script type="application/ld+json">${JSON.stringify(articleJsonLd).replace(/</g, '\\u003c')}</script>
+${renderFaqJsonLd(content.faq)}
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1e293b; background: #ffffff; line-height: 1.65; }
+  .pseo-page { max-width: 760px; margin: 0 auto; padding: 3rem 1.5rem 4rem; }
+  .pseo-hero { border-left: 3px solid #6366f1; padding-left: 1rem; margin-bottom: 2.5rem; }
+  .pseo-hero h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); margin: 0 0 1rem; }
+  .pseo-hero .lead { font-style: italic; color: #475569; }
+  .pseo-section { margin: 2.5rem 0; }
+  .pseo-section h2 { font-size: 1.5rem; border-bottom: 2px solid #e2e8f0; padding-bottom: 0.4rem; }
+  .pseo-section h3 { font-size: 1.2rem; }
+  .pseo-faq { margin-top: 3rem; }
+  .faq-item { border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 0.9rem 1.1rem; margin-bottom: 0.75rem; }
+  .faq-item summary { cursor: pointer; font-weight: 600; }
+  .faq-answer { margin-top: 0.6rem; color: #334155; }
+  .pseo-cta { margin-top: 3rem; padding: 2rem; border-radius: 1rem; background: #eef2ff; text-align: center; }
+  .pseo-cta-button { display: inline-block; margin-top: 1rem; padding: 0.7rem 1.6rem; border-radius: 999px; background: #4f46e5; color: #fff; text-decoration: none; font-weight: 600; }
+  .pseo-meta { color: #64748b; font-size: 0.85rem; margin-bottom: 0.5rem; }
+</style>
+</head>
+<body>
+<main class="pseo-page">
+  <div class="pseo-meta">Published ${escapeHtml(publishedAt.slice(0, 10))}${companyName ? ` &middot; ${escapeHtml(companyName)}` : ''}</div>
+  <div class="pseo-hero">
+    <h1>${escapeHtml(title)}</h1>
+    ${content.answerFirst ? `<div class="lead">${content.answerFirst}</div>` : ''}
+  </div>
+  ${sectionsHtml}
+  ${renderFaqHtml(content.faq)}
+  ${ctaHtml}
+</main>
+</body>
+</html>`;
+
+  return { html, fileSlug, title };
+}

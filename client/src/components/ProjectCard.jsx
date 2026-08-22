@@ -1,0 +1,68 @@
+import { Link } from 'react-router-dom';
+import { ExternalLink, Pencil } from 'lucide-react';
+import Badge from './ui/Badge.jsx';
+
+function projectStatus(project) {
+  if (project.stageStatus === 'failed') return { tone: 'failed', label: 'Failed' };
+  if (project.stage === 'live' && project.stageStatus === 'done') return { tone: 'live', label: 'Live' };
+  if (project.stage) return { tone: 'running', label: 'Building' };
+  return { tone: 'neutral', label: 'No builds yet' };
+}
+
+// Company-initials placeholder used whenever no hero image has been
+// generated yet — no separate screenshot/capture pipeline needed.
+function initials(name) {
+  return (name || '?')
+    .split(/\s+/)
+    .map((w) => w[0])
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
+}
+
+// A single <Link> can't wrap the whole card AND contain a second, separately
+// clickable "Update" link — nested <a> tags are invalid HTML and browsers
+// handle the clicks unpredictably. Two sibling Links (thumbnail/name, and
+// the explicit Update affordance) both point at the same project detail
+// page instead, which is where the update flow already lives.
+export default function ProjectCard({ project }) {
+  const status = projectStatus(project);
+  return (
+    <div className="group bg-white rounded-2xl border border-slate-200 overflow-hidden hover:shadow-md hover:border-slate-300 transition-all">
+      <Link to={`/projects/${project.id}`} className="block h-32 bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center">
+        {project.thumbnailUrl ? (
+          <img src={project.thumbnailUrl} alt="" className="w-full h-full object-cover" />
+        ) : (
+          <span className="text-2xl font-semibold text-white/90">{initials(project.company_name)}</span>
+        )}
+      </Link>
+      <div className="p-4">
+        <div className="flex items-start justify-between gap-2 mb-1.5">
+          <Link to={`/projects/${project.id}`} className="min-w-0">
+            <h3 className="font-medium text-slate-900 truncate hover:text-indigo-600 transition-colors">
+              {project.company_name}
+            </h3>
+          </Link>
+          <Badge tone={status.tone} className="shrink-0">
+            {status.label}
+          </Badge>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          {project.live_url ? (
+            <span className="flex items-center gap-1 text-sm text-slate-500 truncate min-w-0">
+              {project.live_url.replace(/^https?:\/\//, '')} <ExternalLink className="w-3 h-3 shrink-0" />
+            </span>
+          ) : (
+            <span className="text-sm text-slate-400">Not deployed yet</span>
+          )}
+          <Link
+            to={`/projects/${project.id}`}
+            className="shrink-0 flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+          >
+            <Pencil className="w-3.5 h-3.5" /> Update
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,693 @@
+// ============================================================================
+// SEO Validation stage (CLAUDE.md §14) — pipeline step 10.
+//
+// Sits between the Content Writer (contentWriter.js's writePageContent())
+// and the React Renderer (renderPage.js's renderPageTsx()) — see
+// publishEntry.js's publishEntry(), the one call site this is wired into.
+// Validates generated content BEFORE it's rendered/published. Never
+// rewrites anything itself (only flags), and is purely ADVISORY — a failing
+// result never blocks rendering/publishing and never triggers a
+// regeneration loop; see publishEntry.js for exactly how the result is used.
+//
+// Deliberately ZERO Claude calls. Every check below is either structural
+// (does the required field exist / is it the right shape) or a bounded
+// regex/word-overlap heuristic — same "good enough, not a real NLP model"
+// discipline as this codebase's other deterministic PSEO stages
+// (contentGapAnalysis.js's classifyIntent(), contentMergeDedupe.js's
+// wordOverlapSimilarity()). This intentionally does NOT attempt full
+// semantic/prose-level fact-checking against the Knowledge Base (e.g. "does
+// this sentence's claim logically follow from company data") — that would
+// need an LLM judge and a real per-publish Claude cost. Instead it catches
+// the highest-value, lowest-false-positive cases deterministically:
+// specific checkable numbers/stats not found anywhere in the company's own
+// data, and unresolved generation artifacts (failed-section markers,
+// un-sourced [STAT: ...] placeholders) that should never reach a published
+// page.
+//
+// Never throws — same "always the same shape, problems recorded in the
+// result" convention as every other PSEO stage (readSiteProfile(),
+// researchCompetitors(), analyzeContentGaps()).
+// ============================================================================
+
+const LOG = '[pseo:seo-validation]';
+
+// The ONE place this threshold is defined — every pass/fail decision below
+// (valid, and each category's own `passed`) reads from this same value,
+// never a second hardcoded number. Overridable per call via the `threshold`
+// param; PSEO_VALIDATION_THRESHOLD is an optional env override for the
+// default — same "local/deployment-tunable, not a required var" convention
+// as PSEO_RESEARCH_FIXTURE (not added to env.js's required-vars list).
+const ENV_THRESHOLD = Number(process.env.PSEO_VALIDATION_THRESHOLD);
+export const DEFAULT_VALIDATION_THRESHOLD = Number.isFinite(ENV_THRESHOLD) ? ENV_THRESHOLD : 70;
+
+// Category weights for the overall `score` — sum to 100. Quality and SEO
+// weighted heaviest (structural correctness and on-page SEO are the most
+// directly actionable/reliable signals this stage produces); factual and
+// duplicate weighted lighter since they're narrower, higher-precision/
+// lower-recall checks by design (see the module comment above).
+const WEIGHTS = { quality: 30, factual: 20, seo: 30, duplicate: 20 };
+
+const DUPLICATE_SIMILARITY_THRESHOLD = 0.6;
+const MAX_CLAIMS_CHECKED = 30;
+
+function clampScore(n) {
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+function stripHtml(html) {
+  return String(html || '')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeText(text) {
+  return String(text || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^\w\s]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+// Jaccard word-overlap similarity — same small local helper duplicated a
+// third time now across this codebase's PSEO stages (contentMergeDedupe.js,
+// contentGapAnalysis.js), per CLAUDE.md §10's small-per-file-helper
+// convention rather than a shared import.
+function wordOverlapSimilarity(a, b) {
+  const wordsA = new Set(a.split(' ').filter(Boolean));
+  const wordsB = new Set(b.split(' ').filter(Boolean));
+  if (!wordsA.size || !wordsB.size) return 0;
+  let intersection = 0;
+  for (const w of wordsA) {
+    if (wordsB.has(w)) intersection++;
+  }
+  const union = wordsA.size + wordsB.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
+function wordCount(text) {
+  const t = String(text || '').trim();
+  return t ? t.split(/\s+/).length : 0;
+}
+
+// Turns a list of { message, penalty, recommendation? } entries into a
+// { score, issues, recommendations } triple — the single place score
+// deductions, their human-readable explanation, and an actionable fix (when
+// one exists) are derived from the same data, so they can never drift apart
+// (unlike computing them in separate passes). `recommendation` is optional
+// per entry — not every issue has a crisper fix than the issue text itself.
+function scoreFromPenalties(penalties) {
+  const score = clampScore(100 - penalties.reduce((sum, p) => sum + p.penalty, 0));
+  const issues = penalties.map((p) => p.message);
+  const recommendations = penalties.map((p) => p.recommendation).filter(Boolean);
+  return { score, issues, recommendations };
+}
+
+// ---- Quality ----
+
+const FAILED_MARKER_RE = /\[\.\.\.failed\.\.\.\]/gi;
+const STAT_MARKER_RE = /\[STAT:[^\]]*\]/gi;
+
+function validateQuality({ content }) {
+  if (!content || typeof content !== 'object') {
+    return { score: 0, issues: ['content is missing entirely'], recommendations: [] };
+  }
+
+  const penalties = [];
+  const answerFirstText = stripHtml(content.answerFirst);
+  if (!answerFirstText || answerFirstText.length < 50) {
+    penalties.push({
+      message: 'answer-first opening is missing or too short (expected a real ~150-word direct answer)',
+      penalty: 15,
+      recommendation: 'Write a direct, ~150-word answer to the primary keyword\'s search intent as the opening paragraph.',
+    });
+  }
+
+  const sections = Array.isArray(content.sections) ? content.sections : [];
+  if (!sections.length) {
+    penalties.push({ message: 'no content sections found', penalty: 40, recommendation: 'Add real H2/H3 body sections — a page with only an opening has no real content.' });
+  } else {
+    const emptySections = sections.filter((s) => stripHtml(s?.bodyHtml).length < 40).length;
+    if (emptySections) {
+      penalties.push({
+        message: `${emptySections} of ${sections.length} section(s) have little or no body content`,
+        penalty: Math.min(30, emptySections * 10),
+      });
+    }
+    const h1Count = sections.filter((s) => s?.level === 'h1').length;
+    if (h1Count > 1) penalties.push({ message: `${h1Count} H1-level sections found — a page must have at most one H1`, penalty: 15 });
+    const h2Count = sections.filter((s) => s?.level === 'h2').length;
+    if (!h2Count) penalties.push({ message: 'no H2-level sections found — page has no real structure beneath the opening', penalty: 15 });
+  }
+
+  const faq = Array.isArray(content.faq) ? content.faq : [];
+  if (!faq.length) penalties.push({ message: 'FAQ section is missing or empty', penalty: 15 });
+
+  const cta = content.cta;
+  if (!cta || (!cta.headline && !cta.body)) penalties.push({ message: 'CTA is missing or incomplete', penalty: 10 });
+
+  const allText = [answerFirstText, ...sections.map((s) => stripHtml(s?.bodyHtml)), ...faq.map((f) => stripHtml(f?.answerHtml))].join(' ');
+  const failedMarkerCount = (allText.match(FAILED_MARKER_RE) || []).length;
+  if (failedMarkerCount) {
+    penalties.push({
+      message: `${failedMarkerCount} section(s)/piece(s) contain a failed-generation placeholder marker ("[...failed...]")`,
+      penalty: Math.min(30, failedMarkerCount * 10),
+    });
+  }
+  const statMarkerCount = (allText.match(STAT_MARKER_RE) || []).length;
+  if (statMarkerCount) {
+    penalties.push({
+      message: `${statMarkerCount} unresolved [STAT: ...] placeholder(s) found — stripped silently at render time, never sourced (CLAUDE.md §14, pipeline step 5 doesn't exist yet)`,
+      penalty: Math.min(15, statMarkerCount * 3),
+    });
+  }
+
+  const totalWords = wordCount(answerFirstText) + sections.reduce((n, s) => n + wordCount(stripHtml(s?.bodyHtml)), 0);
+  if (totalWords > 0 && totalWords < 300) {
+    penalties.push({ message: `content is unusually short (~${totalWords} words) — may be incomplete`, penalty: 10 });
+  }
+
+  return scoreFromPenalties(penalties);
+}
+
+// ---- SEO ----
+
+function validateSeo({ content, blueprint, entry, siteProfile }) {
+  if (!content || typeof content !== 'object') {
+    return { score: 0, issues: ['content is missing entirely'], recommendations: [] };
+  }
+
+  const penalties = [];
+  const primaryKeyword = blueprint?.primaryKeyword || entry?.keyword || '';
+  const primaryKeywordNorm = normalizeText(primaryKeyword);
+
+  const title = content.meta?.title || '';
+  const description = content.meta?.description || '';
+
+  // "exactly one meaningful H1" — renderPage.js renders content.meta.title
+  // AS the page's one and only <h1> (the hero heading), never one of
+  // content.sections' own headings, so THIS is the actual H1 check, not a
+  // separate one — an empty/missing title means a missing H1 on the
+  // rendered page, not just a missing <title> tag.
+  if (!title) {
+    penalties.push({ message: 'meta title is missing (this also becomes the page\'s H1 — see renderPage.js)', penalty: 15, recommendation: 'Provide a meta title — it is rendered as the page\'s single H1.' });
+  } else if (title.length < 15 || title.length > 70) {
+    penalties.push({
+      message: `meta title length (${title.length} chars) is outside the recommended ~15-70 char range`,
+      penalty: 5,
+      recommendation: 'Rewrite the meta title to roughly 15-70 characters.',
+    });
+  }
+  if (primaryKeywordNorm && title && !normalizeText(title).includes(primaryKeywordNorm)) {
+    penalties.push({
+      message: 'primary keyword does not appear in the meta title',
+      penalty: 10,
+      recommendation: `Include "${primaryKeyword}" naturally in the meta title.`,
+    });
+  }
+
+  // Canonical/slug consistency — the page's URL slug (renderPage.js) is
+  // derived directly from entry.keyword, and blueprint.primaryKeyword is
+  // what pagePlanner.js actually planned the page around. If the two have
+  // drifted apart, the slug/canonical URL no longer matches what the page
+  // is actually about — a real, checkable inconsistency, not a duplicate of
+  // the title/heading keyword checks above (those check keyword-in-content,
+  // this checks keyword-vs-keyword).
+  if (entry?.keyword && blueprint?.primaryKeyword) {
+    const entryKeywordNorm = normalizeText(entry.keyword);
+    const blueprintKeywordNorm = normalizeText(blueprint.primaryKeyword);
+    if (entryKeywordNorm !== blueprintKeywordNorm && wordOverlapSimilarity(entryKeywordNorm, blueprintKeywordNorm) < 0.5) {
+      penalties.push({
+        message: `the planned primary keyword ("${blueprint.primaryKeyword}") differs substantially from the entry's own target keyword ("${entry.keyword}") — the URL slug is derived from the entry keyword, so the page's canonical URL and its actual topic may not match`,
+        penalty: 10,
+        recommendation: 'Re-run planning for this entry, or confirm the drift between the target keyword and the planned primary keyword is intentional.',
+      });
+    }
+  }
+
+  if (!description) {
+    penalties.push({ message: 'meta description is missing', penalty: 15, recommendation: 'Write a ~70-160 character meta description that includes the primary keyword.' });
+  } else if (description.length < 70 || description.length > 160) {
+    penalties.push({
+      message: `meta description length (${description.length} chars) is outside the recommended ~70-160 char range`,
+      penalty: 5,
+      recommendation: 'Rewrite the meta description to roughly 70-160 characters.',
+    });
+  }
+  if (primaryKeywordNorm && description && !normalizeText(description).includes(primaryKeywordNorm)) {
+    penalties.push({
+      message: 'primary keyword does not appear in the meta description',
+      penalty: 10,
+      recommendation: `Include "${primaryKeyword}" naturally in the meta description.`,
+    });
+  }
+
+  if (title && description && normalizeText(title) === normalizeText(description)) {
+    penalties.push({ message: 'meta title and meta description are identical', penalty: 5 });
+  }
+
+  const answerFirstText = stripHtml(content.answerFirst);
+  if (primaryKeywordNorm && answerFirstText && !normalizeText(answerFirstText).includes(primaryKeywordNorm)) {
+    penalties.push({ message: 'primary keyword does not appear in the answer-first opening', penalty: 10 });
+  }
+
+  const sections = Array.isArray(content.sections) ? content.sections : [];
+  const h2Sections = sections.filter((s) => s?.level === 'h2');
+  if (h2Sections.length < 2) {
+    penalties.push({ message: `only ${h2Sections.length} H2-level section(s) — thin page structure for SEO`, penalty: 10 });
+  }
+  if (primaryKeywordNorm) {
+    const keywordInHeading = h2Sections.some((s) => normalizeText(s?.heading).includes(primaryKeywordNorm));
+    if (!keywordInHeading) penalties.push({ message: 'primary keyword does not appear in any H2 heading', penalty: 5 });
+  }
+  const headingTexts = sections.map((s) => normalizeText(s?.heading)).filter(Boolean);
+  const dupHeadings = headingTexts.length - new Set(headingTexts).size;
+  if (dupHeadings > 0) penalties.push({ message: `${dupHeadings} duplicate heading(s) found`, penalty: 5 });
+
+  const faq = Array.isArray(content.faq) ? content.faq : [];
+  if (faq.length < 2) {
+    penalties.push({
+      message: `thin FAQ coverage (${faq.length} question(s))`,
+      penalty: 10,
+      recommendation: 'Add more FAQ entries — thin FAQ coverage is weak for featured-snippet/AEO retrieval.',
+    });
+  } else {
+    // GEO/AEO: a one-line FAQ answer reads poorly as a featured snippet or
+    // an AI-answer-tool citation — this is why AEO cares about FAQ QUALITY,
+    // not just count.
+    const thinAnswers = faq.filter((f) => wordCount(stripHtml(f?.answerHtml)) < 15).length;
+    if (thinAnswers) {
+      penalties.push({
+        message: `${thinAnswers} of ${faq.length} FAQ answer(s) are very short (under 15 words) — weak for AI-answer/featured-snippet retrieval`,
+        penalty: Math.min(15, thinAnswers * 5),
+        recommendation: 'Expand short FAQ answers into a real, direct 1-3 sentence answer.',
+      });
+    }
+  }
+
+  // GEO/AEO: topical coverage — do the blueprint's own secondary keywords
+  // (topically-related terms pagePlanner.js chose deliberately) actually
+  // show up anywhere on the page? A page that ignores its planned secondary
+  // keywords entirely has narrower topical coverage than it was designed
+  // to have, which matters for both AI-answer-tool retrieval and ordinary
+  // search relevance.
+  if (Array.isArray(blueprint?.secondaryKeywords) && blueprint.secondaryKeywords.length) {
+    const bodyForCoverage = normalizeText(
+      [answerFirstText, ...sections.map((s) => stripHtml(s?.bodyHtml)), ...faq.map((f) => stripHtml(f?.answerHtml))].join(' ')
+    );
+    const missingSecondary = blueprint.secondaryKeywords.filter((kw) => kw && !bodyForCoverage.includes(normalizeText(kw)));
+    if (missingSecondary.length > blueprint.secondaryKeywords.length / 2) {
+      penalties.push({
+        message: `${missingSecondary.length} of ${blueprint.secondaryKeywords.length} planned secondary keywords never appear on the page: ${missingSecondary.join(', ')}`,
+        penalty: 5,
+        recommendation: 'Work more of the planned secondary keywords naturally into the body content to widen topical coverage.',
+      });
+    }
+  }
+
+  // Image alt-text coverage — best-effort, "where applicable": PSEO content
+  // doesn't reference generated images today (contentWriter.js's output has
+  // no image field), so this only ever finds something to flag if raw
+  // <img> HTML somehow ended up inside a written field. Zero images present
+  // (the normal case) means zero penalty, not a missing-images penalty.
+  const htmlFields = [content.answerFirst, ...sections.map((s) => s?.bodyHtml), ...faq.map((f) => f?.answerHtml)].filter(Boolean).join(' ');
+  const imgTags = htmlFields.match(/<img\b[^>]*>/gi) || [];
+  const imgsMissingAlt = imgTags.filter((tag) => !/\balt\s*=\s*["'][^"']+["']/i.test(tag)).length;
+  if (imgsMissingAlt) {
+    penalties.push({
+      message: `${imgsMissingAlt} of ${imgTags.length} <img> tag(s) in the content have no (or empty) alt text`,
+      penalty: Math.min(10, imgsMissingAlt * 5),
+      recommendation: 'Add descriptive alt text to every image in the content.',
+    });
+  }
+
+  const cta = content.cta;
+  if (!cta) {
+    penalties.push({ message: 'CTA is missing', penalty: 10 });
+  } else {
+    const path = cta.primaryActionPath || cta.primaryAction;
+    if (path && typeof path === 'string' && !/^(\/|mailto:|tel:)/.test(path.trim())) {
+      penalties.push({ message: `CTA action "${path}" does not look like a real internal path (expected to start with "/")`, penalty: 5 });
+    }
+  }
+
+  const internalLinks = Array.isArray(content.internalLinks) ? content.internalLinks : [];
+  const validPaths = new Set(['/', ...(siteProfile?.existingPages || []).map((p) => p.path)]);
+  if (!internalLinks.length) {
+    penalties.push({ message: 'no internal links found', penalty: 10, recommendation: 'Add at least one internal link to a real page on the site.' });
+  } else {
+    const invalidLinks = internalLinks.filter((l) => l?.toPath && !validPaths.has(l.toPath));
+    if (invalidLinks.length) {
+      penalties.push({
+        message: `${invalidLinks.length} internal link(s) point to a path not found on the site: ${invalidLinks.map((l) => l.toPath).join(', ')}`,
+        penalty: Math.min(15, invalidLinks.length * 5),
+      });
+    }
+  }
+
+  // Obvious keyword stuffing — density of the primary keyword phrase across
+  // the full body text (headings/meta excluded, this is about body prose).
+  if (primaryKeywordNorm) {
+    const bodyText = normalizeText([answerFirstText, ...sections.map((s) => stripHtml(s?.bodyHtml))].join(' '));
+    const totalWords = wordCount(bodyText);
+    const keywordWordCount = primaryKeywordNorm.split(' ').filter(Boolean).length;
+    const occurrences = bodyText.split(primaryKeywordNorm).length - 1;
+    const density = totalWords > 0 ? (occurrences * keywordWordCount) / totalWords : 0;
+    if (occurrences > 0 && density > 0.03) {
+      penalties.push({
+        message: `possible keyword stuffing — "${primaryKeyword}" appears ${occurrences} time(s) (~${(density * 100).toFixed(1)}% density)`,
+        penalty: 10,
+        recommendation: 'Reduce repetition of the primary keyword and rely more on natural variations/synonyms.',
+      });
+    }
+  }
+
+  return scoreFromPenalties(penalties);
+}
+
+// ---- Factual accuracy ----
+
+// Only specific, checkable claim shapes — percentages, currency amounts,
+// "since YYYY", "N years", and "N <clients/projects/...>" counts. Deliberately
+// narrow: a broader "does this sentence match the KB" check would need real
+// semantic understanding (an LLM judge), not a regex — see the module
+// comment above for why that's not done here.
+const CLAIM_PATTERNS = [
+  // No trailing \b after "%" — "%" is a non-word char, so a boundary can
+  // never exist between it and a following space/non-word char, which
+  // silently made this pattern never match anything (confirmed by a test
+  // failure, not caught by inspection alone).
+  /\b\d{1,3}%/g,
+  /\$[\d,]+(?:\.\d+)?\s*(?:k|m|million|billion)?\b/gi,
+  /\bsince\s+(?:19|20)\d{2}\b/gi,
+  /\b\d+\+?\s*years?\b/gi,
+  /\b[\d,]{2,}\+?\s*(?:clients?|customers?|projects?|employees?|locations?|awards?|countries?)\b/gi,
+];
+
+function extractClaims(text) {
+  const claims = new Set();
+  for (const re of CLAIM_PATTERNS) {
+    const matches = text.match(re) || [];
+    for (const m of matches) claims.add(m.trim());
+  }
+  return [...claims];
+}
+
+// Phone numbers, email addresses, and certification codes (ISO 9001,
+// AS9100, ...) are fixed, mechanically-extractable patterns, unlike a
+// product/service/location NAME — extracting those reliably needs real
+// named-entity recognition, which a regex can't do without a high
+// false-positive rate (exactly the "never falsely flag distinct content"
+// risk this module's own rules warn against). So contact details and
+// certifications get their own precise, KB-typed-field check below;
+// products/services/locations remain intentionally unchecked — see the
+// module comment at the top of this file.
+const PHONE_RE = /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b/g;
+const EMAIL_RE = /\b[\w.+-]+@[\w-]+\.[a-z]{2,}\b/gi;
+const CERTIFICATION_RE = /\b(?:ISO|AS|NADCAP|ITAR|OSHA|ANSI|ASME)[\s-]?\d{2,6}(?::\d{4})?\b/gi;
+
+function extractContactAndCertificationClaims(text) {
+  const claims = [];
+  for (const m of text.match(PHONE_RE) || []) claims.push({ claim: m.trim(), type: 'phone' });
+  for (const m of text.match(EMAIL_RE) || []) claims.push({ claim: m.trim(), type: 'email' });
+  for (const m of text.match(CERTIFICATION_RE) || []) claims.push({ claim: m.trim(), type: 'certification' });
+  return claims;
+}
+
+// Returns { score, issues, unsupportedClaims, warning }. `warning` (not part
+// of the final `factual` object shape — validatePage() lifts it into the
+// top-level `warnings` array) exists specifically for the "no company data
+// at all" case: this stage can't verify anything then, but that's a
+// capability gap, not a content defect, so it must never read as a failure.
+//
+// `knowledgeBase` (optional, the STRUCTURED object from
+// extractKnowledgeBase() — publishEntry.js only threads it through on a
+// freshly-regenerated entry, never on the free cached-content path, so this
+// must degrade gracefully when it's absent) unlocks the contact-detail/
+// certification checks below, which need typed fields
+// (contactInformation.phone/.email, certifications[]) that a flat text
+// corpus alone can't provide a precise match against.
+function validateFactual({ content, companyDataText, knowledgeBase }) {
+  if (!content || typeof content !== 'object') {
+    return { score: 0, issues: ['content is missing entirely'], unsupportedClaims: [], warning: null, recommendations: [] };
+  }
+
+  const sections = Array.isArray(content.sections) ? content.sections : [];
+  const faq = Array.isArray(content.faq) ? content.faq : [];
+  const fields = [
+    { field: 'answerFirst', text: stripHtml(content.answerFirst) },
+    ...sections.map((s, i) => ({ field: `sections[${i}] "${s?.heading || ''}"`, text: stripHtml(s?.bodyHtml) })),
+    ...faq.map((f, i) => ({ field: `faq[${i}] "${f?.question || ''}"`, text: stripHtml(f?.answerHtml) })),
+  ];
+
+  if (!companyDataText || !String(companyDataText).trim()) {
+    return {
+      score: 100,
+      issues: [],
+      unsupportedClaims: [],
+      recommendations: [],
+      warning: 'No company data available — factual claims could not be verified against a source of truth',
+    };
+  }
+
+  const corpus = String(companyDataText).toLowerCase();
+  const unsupportedClaims = [];
+  let checked = 0;
+
+  const knownPhoneDigits = knowledgeBase?.contactInformation?.phone ? knowledgeBase.contactInformation.phone.replace(/\D/g, '') : null;
+  const knownEmail = knowledgeBase?.contactInformation?.email ? knowledgeBase.contactInformation.email.toLowerCase() : null;
+  const knownCertifications = Array.isArray(knowledgeBase?.certifications) ? knowledgeBase.certifications.map((c) => normalizeText(c)) : [];
+
+  for (const { field, text } of fields) {
+    if (!text || checked >= MAX_CLAIMS_CHECKED) continue;
+
+    for (const claim of extractClaims(text)) {
+      if (checked >= MAX_CLAIMS_CHECKED) break;
+      checked++;
+      if (!corpus.includes(claim.toLowerCase())) {
+        const idx = text.toLowerCase().indexOf(claim.toLowerCase());
+        const context = idx >= 0 ? text.slice(Math.max(0, idx - 30), idx + claim.length + 30).trim() : text.slice(0, 80);
+        unsupportedClaims.push({ claim, field, context, type: 'numeric' });
+      }
+    }
+
+    // Only runs when the structured Knowledge Base was actually passed
+    // through — a plain substring search against companyDataText isn't
+    // precise enough for a phone number (which can be formatted several
+    // different ways) or an email/certification code.
+    if (knowledgeBase) {
+      for (const { claim, type } of extractContactAndCertificationClaims(text)) {
+        if (checked >= MAX_CLAIMS_CHECKED) break;
+        checked++;
+        let supported = false;
+        if (type === 'phone') {
+          const claimDigits = claim.replace(/\D/g, '');
+          supported = Boolean(knownPhoneDigits && claimDigits && knownPhoneDigits.slice(-7) === claimDigits.slice(-7));
+        } else if (type === 'email') {
+          supported = Boolean(knownEmail && claim.toLowerCase() === knownEmail);
+        } else if (type === 'certification') {
+          const claimNorm = normalizeText(claim);
+          supported = knownCertifications.some((c) => c.includes(claimNorm) || claimNorm.includes(c));
+        }
+        if (!supported) {
+          const idx = text.indexOf(claim);
+          const context = idx >= 0 ? text.slice(Math.max(0, idx - 30), idx + claim.length + 30).trim() : text.slice(0, 80);
+          unsupportedClaims.push({ claim, field, context, type });
+        }
+      }
+    }
+  }
+
+  const penalties = unsupportedClaims.map((c) => ({
+    message: `unsupported ${c.type === 'numeric' ? '' : `${c.type} `}claim "${c.claim}" in ${c.field} — not found in company data/Knowledge Base`,
+    penalty: c.type === 'phone' || c.type === 'email' ? 25 : 15,
+    recommendation: `Remove or correct "${c.claim}" — it doesn't appear in the company's own data.`,
+  }));
+  const { score, issues, recommendations } = scoreFromPenalties(penalties);
+  return { score, issues, unsupportedClaims, warning: null, recommendations };
+}
+
+// ---- Duplicate check ----
+
+function buildPageSignature({ title, leadText, headings }) {
+  return normalizeText([title, stripHtml(leadText), (headings || []).join(' ')].filter(Boolean).join(' '));
+}
+
+// A short (<=2 word) title carries much weaker duplicate evidence than a
+// full title+lead+headings signature — comparing "Services" against a new
+// page's whole signature via a flat threshold would false-positive on
+// almost anything remotely related. Same short-topic safeguard already
+// proven out in contentGapAnalysis.js's isCoveredBySite() (0.9 for <=2
+// words), duplicated here per this codebase's small-per-file-helper
+// convention rather than a shared import.
+function matchThresholdFor(topic) {
+  const wordCountInTopic = String(topic || '').split(' ').filter(Boolean).length;
+  return wordCountInTopic <= 2 ? 0.9 : DUPLICATE_SIMILARITY_THRESHOLD;
+}
+
+// Compares against two independent sources of "content that might already
+// exist": other PUBLISHED PSEO ENTRIES (existingPublishedPages — the
+// original check) and the SITE'S OWN REGULAR PAGES (siteProfile.
+// existingPages — e.g. a real About/Services page a new PSEO page might
+// unintentionally duplicate). `existingPublishedPages`:
+// [{ id, keyword, title, leadText, headings }] — pre-fetched by the caller
+// (publishEntry.js); `siteProfile` is whatever readSiteProfile()/
+// buildExternalSiteProfile() already produced — this stays a pure function
+// with no Supabase/network dependency either way, same convention as every
+// other check here.
+function validateDuplicate({ content, entry, siteProfile, existingPublishedPages }) {
+  if (!content || typeof content !== 'object') {
+    return { score: 0, issues: ['content is missing entirely'], matches: [], recommendations: [] };
+  }
+
+  const currentKeywordNorm = normalizeText(entry?.keyword);
+  const currentSignature = buildPageSignature({
+    title: content.meta?.title,
+    leadText: content.answerFirst,
+    headings: (Array.isArray(content.sections) ? content.sections : []).map((s) => s?.heading).filter(Boolean),
+  });
+
+  const matches = [];
+
+  for (const other of existingPublishedPages || []) {
+    if (!other || other.id === entry?.id) continue;
+
+    const otherKeywordNorm = normalizeText(other.keyword);
+    if (currentKeywordNorm && otherKeywordNorm && currentKeywordNorm === otherKeywordNorm) {
+      matches.push({ entryId: other.id, keyword: other.keyword, title: other.title || null, similarity: 1, matchType: 'exact-keyword' });
+      continue;
+    }
+
+    const otherSignature = buildPageSignature({ title: other.title, leadText: other.leadText, headings: other.headings });
+    if (!otherSignature || !currentSignature) continue;
+    const similarity = wordOverlapSimilarity(currentSignature, otherSignature);
+    if (similarity >= DUPLICATE_SIMILARITY_THRESHOLD) {
+      matches.push({
+        entryId: other.id,
+        keyword: other.keyword,
+        title: other.title || null,
+        similarity: Number(similarity.toFixed(2)),
+        matchType: 'content-overlap',
+      });
+    }
+  }
+
+  // Site pages only ever have a title (no lead/headings available) — a
+  // deliberately lighter-weight, title-only comparison, guarded by
+  // matchThresholdFor()'s short-topic safeguard above.
+  const currentTitleNorm = normalizeText(content.meta?.title);
+  for (const page of siteProfile?.existingPages || []) {
+    const pageTitleNorm = normalizeText(page?.title);
+    if (!pageTitleNorm || !currentTitleNorm) continue;
+    const exact = pageTitleNorm === currentTitleNorm;
+    const similarity = exact ? 1 : wordOverlapSimilarity(currentTitleNorm, pageTitleNorm);
+    if (exact || similarity >= matchThresholdFor(page.title)) {
+      matches.push({
+        entryId: null,
+        keyword: null,
+        title: page.title,
+        path: page.path || null,
+        similarity: Number(similarity.toFixed(2)),
+        matchType: 'existing-site-page',
+      });
+    }
+  }
+
+  const penalties = matches.map((m) => ({
+    message: `substantially similar to an existing ${m.matchType === 'existing-site-page' ? 'site' : 'published PSEO'} page "${m.title || m.keyword}"${
+      m.path ? ` (${m.path})` : ''
+    } (${m.matchType}, similarity ${Math.round(m.similarity * 100)}%)`,
+    penalty: m.matchType === 'exact-keyword' ? 40 : 25,
+    recommendation: 'Differentiate this page\'s angle/title from the matched page, or merge the two if they genuinely cover the same topic.',
+  }));
+  const { score, issues, recommendations } = scoreFromPenalties(penalties);
+  return { score, issues, matches, recommendations };
+}
+
+// Validates a page's already-written content (writePageContent()'s output)
+// BEFORE it's rendered/published. Synchronous and pure — no Supabase, no
+// Claude, no network — same "deterministic, no I/O" discipline as
+// renderPage.js's renderPageTsx(). Never throws: an unexpected internal bug
+// degrades to a conservative "not valid" result with the error recorded in
+// `issues`, rather than propagating an exception into publishEntry() (which
+// also wraps this call in its own try/catch as a second safety net, same
+// belt-and-suspenders convention this codebase already uses for
+// extractKnowledgeBase()).
+export function validatePage({
+  content,
+  blueprint,
+  siteProfile,
+  entry,
+  companyDataText,
+  knowledgeBase,
+  existingPublishedPages = [],
+  threshold = DEFAULT_VALIDATION_THRESHOLD,
+}) {
+  const validatedAt = new Date().toISOString();
+  console.log(`${LOG} starting — entryId=${entry?.id || 'unknown'} threshold=${threshold}`);
+
+  try {
+    const warnings = [];
+    const errors = [];
+    if (!content || typeof content !== 'object') {
+      errors.push('content is missing entirely — nothing to validate');
+    }
+
+    const qualityResult = validateQuality({ content });
+    const seoResult = validateSeo({ content, blueprint, entry, siteProfile });
+    const factualResult = validateFactual({ content, companyDataText, knowledgeBase });
+    if (factualResult.warning) warnings.push(factualResult.warning);
+    const duplicateResult = validateDuplicate({ content, entry, siteProfile, existingPublishedPages });
+
+    const quality = { score: qualityResult.score, passed: qualityResult.score >= threshold, issues: qualityResult.issues };
+    const seo = { score: seoResult.score, passed: seoResult.score >= threshold, issues: seoResult.issues };
+    const factual = {
+      score: factualResult.score,
+      passed: factualResult.score >= threshold,
+      unsupportedClaims: factualResult.unsupportedClaims,
+      issues: factualResult.issues,
+    };
+    const duplicate = {
+      score: duplicateResult.score,
+      passed: duplicateResult.score >= threshold,
+      matches: duplicateResult.matches,
+      issues: duplicateResult.issues,
+    };
+
+    const score = clampScore(
+      (quality.score * WEIGHTS.quality + factual.score * WEIGHTS.factual + seo.score * WEIGHTS.seo + duplicate.score * WEIGHTS.duplicate) / 100
+    );
+    const valid = score >= threshold;
+    const issues = [...quality.issues, ...factual.issues, ...seo.issues, ...duplicate.issues];
+
+    // Deduped, actionable next steps — each category's own penalty pass
+    // already carries a `recommendation` string where a crisper fix than
+    // the issue text exists (scoreFromPenalties() collects it); not every
+    // issue has one, so this list is a subset of `issues`, not a 1:1 map.
+    const recommendations = [
+      ...new Set([...qualityResult.recommendations, ...seoResult.recommendations, ...factualResult.recommendations, ...duplicateResult.recommendations]),
+    ];
+
+    console.log(
+      `${LOG} done — score=${score} valid=${valid} quality=${quality.score} factual=${factual.score} ` +
+        `seo=${seo.score} duplicate=${duplicate.score} issues=${issues.length} recommendations=${recommendations.length}`
+    );
+
+    return { valid, score, quality, factual, seo, duplicate, issues, warnings, errors, recommendations, validatedAt };
+  } catch (err) {
+    console.error(`${LOG} validation failed unexpectedly:`, err);
+    return {
+      valid: false,
+      score: 0,
+      quality: { score: 0, passed: false, issues: [] },
+      factual: { score: 0, passed: false, unsupportedClaims: [], issues: [] },
+      seo: { score: 0, passed: false, issues: [] },
+      duplicate: { score: 0, passed: false, matches: [], issues: [] },
+      issues: [`SEO validation itself failed unexpectedly: ${err.message}`],
+      warnings: [],
+      errors: [`SEO validation itself failed unexpectedly: ${err.message}`],
+      recommendations: [],
+      validatedAt,
+    };
+  }
+}
