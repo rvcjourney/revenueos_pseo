@@ -86,8 +86,14 @@ function jsExpr(value) {
   return JSON.stringify(value ?? '');
 }
 
+// Deliberately never returns 'h1' — the page's H1 is content.meta.title,
+// rendered once in the hero (see heroTsx below); an outline/section entry
+// must never produce a second literal <h1>, even if an older/malformed
+// blueprint still has an h1-level entry that filterOutlineSections()
+// (contentWriter.js) somehow missed. A hard rule here, not just an
+// assumption that upstream generation always behaves.
 function safeHeadingTag(level) {
-  return level === 'h1' || level === 'h3' ? level : 'h2';
+  return level === 'h3' ? level : 'h2';
 }
 
 // "lead-generation" -> "Lead Generation" — same small humanizer publishPage.js
@@ -372,18 +378,6 @@ function buildScopedStyleBlock(siteProfile) {
   margin: 0.25rem 0 0;
   color: ${mutedVar};
 }
-.pseo-content .pseo-lead {
-  font-size: clamp(1.05rem, 2vw, 1.25rem);
-  font-style: italic;
-  line-height: 1.6;
-  margin-bottom: 0;
-  padding-left: 1.25rem;
-  border-left: 3px solid ${primaryVar};
-  color: ${mutedVar};
-}
-.pseo-content .pseo-lead p:last-child {
-  margin-bottom: 0;
-}
 .pseo-content .pseo-toc {
   margin: 0 0 2.5rem;
   padding: 1.25rem 1.5rem;
@@ -617,11 +611,13 @@ export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, co
 
   const containerStyleTsx = styleObjectToTsx(buildContainerStyle(siteProfile));
 
-  // pseo-lead: slightly larger, distinct (muted) styling so this reads as an
-  // intro summary sitting under the H1 in the hero — not just the first
-  // paragraph of the same body text.
+  // Deliberately NO distinct visual treatment (no italic/border/muted-color
+  // class) — this is the page's literal first body paragraph, a direct
+  // GEO/AEO answer to the H1, not a separately-styled lead/intro block. It
+  // renders as an ordinary paragraph, immediately after the H1, using the
+  // same plain-text styling as every other paragraph on the page.
   const answerFirstTsx = content?.answerFirst
-    ? `        <div className="pseo-lead" dangerouslySetInnerHTML={{ __html: ${jsExpr(stripStatMarkers(content.answerFirst))} }} />`
+    ? `        <div dangerouslySetInnerHTML={{ __html: ${jsExpr(stripStatMarkers(content.answerFirst))} }} />`
     : '';
 
   // Hero: mirrors the site's OWN per-post template's article-header design
@@ -724,7 +720,7 @@ ${tocEntries.map((e) => `            <li><a href={${jsExpr(`#${e.id}`)}}>{${jsEx
 ${faqItems
   .map(
     (f) => `          <details className="pseo-faq-item">
-            <summary>{${jsExpr(f?.question)}}</summary>
+            <summary><strong>{${jsExpr(f?.question)}}</strong></summary>
             <div className="pseo-faq-answer" dangerouslySetInnerHTML={{ __html: ${jsExpr(stripStatMarkers(f?.answerHtml))} }} />
           </details>`
   )

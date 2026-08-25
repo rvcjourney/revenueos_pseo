@@ -1,6 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk';
-
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+import { generateText } from '../lib/aiProvider.js';
 
 // PSEO is slow-burn by design (pages are meant to be published gradually,
 // not dumped all at once) — this remains an ABSOLUTE ceiling regardless of
@@ -268,28 +266,20 @@ function parsePlanJson(text) {
   return parsed;
 }
 
-async function streamPlannerPrompt(prompt) {
-  // Streaming, not a plain messages.create() — confirmed root cause: a
-  // non-streaming call hangs and never returns once the response is long
-  // enough (this planner's output routinely is, up to 50 JSON entries), even
-  // in isolation with nothing else in the process involved. Streaming avoids
-  // whatever that non-streaming code path was hitting.
+async function streamPlannerPrompt(prompt, aiConfig) {
+  // Streaming, not a plain messages.create()-equivalent — confirmed root
+  // cause: a non-streaming call hangs and never returns once the response is
+  // long enough (this planner's output routinely is, up to 50 JSON entries),
+  // even in isolation with nothing else in the process involved. aiProvider.js
+  // streams for both providers for exactly this reason.
+  const callAi = aiConfig?.generateTextImpl || generateText;
   let fullText = '';
   try {
-    console.log(`[pseo:planner] calling Claude (streaming) — model=claude-sonnet-4-6 promptLength=${prompt.length}`);
-    const stream = await anthropic.messages.stream({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 16000,
-      messages: [{ role: 'user', content: prompt }],
-    });
-    for await (const event of stream) {
-      if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-        fullText += event.delta.text;
-      }
-    }
-    console.log(`[pseo:planner] Claude stream completed — fullText.length=${fullText.length}`);
+    console.log(`[pseo:planner] calling AI provider (streaming) — promptLength=${prompt.length}`);
+    fullText = await callAi({ prompt, maxTokens: 16000, provider: aiConfig?.provider, model: aiConfig?.model, stage: 'keyword-planning' });
+    console.log(`[pseo:planner] AI provider stream completed — fullText.length=${fullText.length}`);
   } catch (err) {
-    console.error('[pseo:planner] Claude call failed:', err);
+    console.error('[pseo:planner] AI provider call failed:', err);
     throw err;
   }
   return fullText;
@@ -321,10 +311,18 @@ async function streamPlannerPrompt(prompt) {
 // user-provided input is a direct instruction, not something to derive from
 // site content. Omitting it (the default) is the existing automatic flow,
 // completely unchanged.
-export async function generatePlan(project, monthIndex, existingKeywords = [], gapAnalysis = null, pageCount = null, userInput = null) {
-  // DIAGNOSTIC: confirms the key actually loaded into this process — never
-  // logs the key itself, just whether it's present.
-  console.log(`[pseo:planner] ANTHROPIC_API_KEY present: ${!!process.env.ANTHROPIC_API_KEY}`);
+// `aiConfig` (optional — { provider, model, generateTextImpl }, trailing so
+// every existing positional call site keeps working unchanged) is normally a
+// project's persisted ai_provider/ai_model. Omitting it falls back to
+// aiProvider.js's own env-based default, unchanged from before provider
+// selection existed.
+export async function generatePlan(project, monthIndex, existingKeywords = [], gapAnalysis = null, pageCount = null, userInput = null, aiConfig = null) {
+  // DIAGNOSTIC: confirms the resolved provider/keys actually loaded into this
+  // process — never logs a key itself, just whether it's present.
+  console.log(
+    `[pseo:planner] projectAiProvider=${aiConfig?.provider || '(none — using env/default)'} ` +
+      `ANTHROPIC_API_KEY present: ${!!process.env.ANTHROPIC_API_KEY} OPENAI_API_KEY present: ${!!process.env.OPENAI_API_KEY}`
+  );
 
   let prompt;
   if (userInput?.rawInput) {
@@ -358,7 +356,7 @@ export async function generatePlan(project, monthIndex, existingKeywords = [], g
     });
   }
 
-  const fullText = await streamPlannerPrompt(prompt);
+  const fullText = await streamPlannerPrompt(prompt, aiConfig);
   const entries = parsePlanJson(fullText);
 
   // Belt-and-suspenders on top of the prompt instruction — never trust the

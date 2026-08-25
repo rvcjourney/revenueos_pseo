@@ -2,7 +2,7 @@ import { supabase } from '../lib/supabase.js';
 import { generatePlan } from './plannerAgent.js';
 import { readSiteProfile } from './readSite.js';
 import { analyzeContentGaps } from './contentGapAnalysis.js';
-import { getContentForEntry, publishEntry } from './publishEntry.js';
+import { getContentForEntry, publishEntry, buildAiConfig } from './publishEntry.js';
 
 // The PSEO Agent workflow: "Analyze -> plan -> Page 1 (generate -> publish ->
 // verify live/committed) -> ONLY THEN Page 2 -> Page 3 -> ...". Strictly
@@ -341,7 +341,10 @@ async function runFreshAutoRun({ project, userId, pagesToGenerate }) {
       },
       monthIndex,
       existingKeywords,
-      gapAnalysis
+      gapAnalysis,
+      null,
+      null,
+      buildAiConfig(project)
     );
   } catch (err) {
     console.error(`${LOG} generatePlan failed — aborting run:`, err);

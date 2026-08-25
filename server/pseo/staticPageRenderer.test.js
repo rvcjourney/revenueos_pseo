@@ -107,3 +107,64 @@ test('slugifyForFile produces a URL-safe, keyword-based slug', () => {
   assert.equal(slugifyForFile(''), 'page');
   assert.equal(slugifyForFile(undefined), 'page');
 });
+
+// ---- SEO-manager-driven pipeline fix ----
+// The real production bug (a live WordPress page at motm.tech with an
+// unwanted separately-styled opening block and TWO "Frequently Asked
+// Questions" headings) was traced specifically to THIS file: it's what
+// wordpressAdapter.js actually calls (via renderContentBodyHtml()) — and,
+// unlike renderPage.js, it had NO FAQ-heading dedup filter at all, and it
+// wrapped the answer-first paragraph in a class="pseo-lead" hook a
+// destination theme's own CSS could target. These tests pin both fixes down
+// directly against the exact function WordPress publishing uses.
+
+test('renderContentBodyHtml: the answer-first paragraph carries no pseo-lead (or any other) distinguishing class', () => {
+  const html = renderContentBodyHtml(SAMPLE_CONTENT);
+  assert.ok(!html.includes('pseo-lead'), 'no theme CSS hook should be able to single out the opening paragraph');
+  assert.ok(!/class="lead"/.test(html));
+});
+
+test('renderContentBodyHtml: FAQ questions are wrapped in <strong>', () => {
+  const html = renderContentBodyHtml(SAMPLE_CONTENT);
+  assert.match(html, /<summary><strong>How fast is delivery\?<\/strong><\/summary>/);
+});
+
+test('renderContentBodyHtml: an FAQ-shaped section (the real production bug) is filtered out, leaving exactly one FAQ heading', () => {
+  const contentWithDuplicateFaq = {
+    ...SAMPLE_CONTENT,
+    sections: [
+      ...SAMPLE_CONTENT.sections,
+      { heading: 'Frequently Asked Questions About Manufacturing Sales Gaps', level: 'h2', bodyHtml: '<p>This must not render.</p>' },
+    ],
+  };
+  const html = renderContentBodyHtml(contentWithDuplicateFaq);
+  const faqHeadingCount = (html.match(/Frequently Asked Questions/g) || []).length;
+  assert.equal(faqHeadingCount, 1, `expected exactly one "Frequently Asked Questions" occurrence, found ${faqHeadingCount}`);
+  assert.ok(!html.includes('This must not render'));
+});
+
+test('renderStaticHtmlPage: the answer-first paragraph carries no distinguishing "lead" class', () => {
+  const { html } = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'best cnc machining' } });
+  assert.ok(!/class="lead"/.test(html));
+  assert.ok(!html.includes('pseo-lead'));
+  assert.ok(html.includes('Lead paragraph text here'), 'the text itself must still render, just unstyled');
+});
+
+test('renderStaticHtmlPage: an FAQ-shaped section is filtered out, leaving exactly one FAQ heading', () => {
+  const contentWithDuplicateFaq = {
+    ...SAMPLE_CONTENT,
+    sections: [
+      ...SAMPLE_CONTENT.sections,
+      { heading: 'FAQ', level: 'h2', bodyHtml: '<p>This must not render.</p>' },
+    ],
+  };
+  const { html } = renderStaticHtmlPage({ content: contentWithDuplicateFaq, entry: { keyword: 'x' } });
+  const faqHeadingCount = (html.match(/Frequently Asked Questions/g) || []).length;
+  assert.equal(faqHeadingCount, 1, `expected exactly one "Frequently Asked Questions" occurrence, found ${faqHeadingCount}`);
+  assert.ok(!html.includes('This must not render'));
+});
+
+test('renderStaticHtmlPage: FAQ questions are wrapped in <strong>', () => {
+  const { html } = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'x' } });
+  assert.match(html, /<summary><strong>How fast is delivery\?<\/strong><\/summary>/);
+});

@@ -40,7 +40,7 @@ export function renderFaqHtml(faq) {
     .map(
       (f) => `
       <details class="faq-item">
-        <summary>${escapeHtml(f.question)}</summary>
+        <summary><strong>${escapeHtml(f.question)}</strong></summary>
         <div class="faq-answer">${applyBodyFontSize(f.answerHtml || '')}</div>
       </details>`
     )
@@ -50,6 +50,26 @@ export function renderFaqHtml(faq) {
       <h2>Frequently Asked Questions</h2>
       ${items}
     </section>`;
+}
+
+// The single authoritative FAQ source is content.faq (rendered by
+// renderFaqHtml() above) — never content.sections. Confirmed root cause of a
+// real production bug (a live WordPress page with TWO "Frequently Asked
+// Questions" headings): contentWriter.js's own blueprint occasionally
+// included an FAQ-shaped outline entry (e.g. "Frequently Asked Questions
+// About X"), which got written as a normal body section and rendered here
+// alongside the real content.faq array. contentWriter.js's
+// filterOutlineSections() now drops this at generation time so it should
+// never reach this renderer for new content — this filter is the second,
+// defense-in-depth layer (this renderer previously had NO such filter at
+// all, unlike renderPage.js's own equivalent, which is the reason this
+// exact bug reached WordPress specifically) so an older/malformed blueprint
+// still renders correctly.
+const FAQ_HEADING_RE = /frequently asked questions|^faqs?$/i;
+
+function filterFaqLikeSections(sections) {
+  const all = Array.isArray(sections) ? sections : [];
+  return all.filter((s) => !FAQ_HEADING_RE.test((s?.heading || '').trim()));
 }
 
 function renderFaqJsonLd(faq) {
@@ -128,15 +148,20 @@ function applyBodyFontSize(html) {
 // there's still only one place that knows how to turn contentWriter.js's
 // output shape into FAQ/CTA HTML — never a third, hand-copied version.
 export function renderContentBodyHtml(content = {}) {
-  const leadHtml = content.answerFirst ? `<p class="pseo-lead">${applyBodyFontSize(content.answerFirst)}</p>` : '';
-  const sectionsHtml = Array.isArray(content.sections)
-    ? content.sections
-        .map((s) => {
-          const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
-          return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${applyBodyFontSize(s.bodyHtml || '')}\n</section>`;
-        })
-        .join('\n')
-    : '';
+  // Deliberately NO distinct class/styling — this is the page's literal
+  // first body paragraph (a direct GEO/AEO answer to the H1), not a
+  // separately-styled lead/intro block. Rendering it as a plain <p> with no
+  // class is also what prevents a destination WordPress theme's own CSS from
+  // being able to single it out and apply unwanted styling (e.g. a
+  // background highlight) to just this one paragraph — the exact real
+  // production issue this fix addresses.
+  const leadHtml = content.answerFirst ? `<p>${applyBodyFontSize(content.answerFirst)}</p>` : '';
+  const sectionsHtml = filterFaqLikeSections(content.sections)
+    .map((s) => {
+      const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
+      return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${applyBodyFontSize(s.bodyHtml || '')}\n</section>`;
+    })
+    .join('\n');
   const body = [leadHtml, sectionsHtml, renderFaqHtml(content.faq), buildCtaHtml(content.cta)].filter(Boolean).join('\n');
   // The wrapping div's own inline font-size/line-height is a second,
   // belt-and-suspenders layer (covers anything applyBodyFontSize() didn't
@@ -156,14 +181,12 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName }) 
   const description = content?.meta?.description || '';
   const fileSlug = slugifyForFile(entry?.keyword || title);
 
-  const sectionsHtml = Array.isArray(content.sections)
-    ? content.sections
-        .map((s) => {
-          const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
-          return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${s.bodyHtml || ''}\n</section>`;
-        })
-        .join('\n')
-    : '';
+  const sectionsHtml = filterFaqLikeSections(content.sections)
+    .map((s) => {
+      const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
+      return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${s.bodyHtml || ''}\n</section>`;
+    })
+    .join('\n');
 
   const ctaHtml = content.cta
     ? `
@@ -205,7 +228,6 @@ ${renderFaqJsonLd(content.faq)}
   .pseo-page { max-width: 760px; margin: 0 auto; padding: 3rem 1.5rem 4rem; }
   .pseo-hero { border-left: 3px solid #6366f1; padding-left: 1rem; margin-bottom: 2.5rem; }
   .pseo-hero h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); margin: 0 0 1rem; }
-  .pseo-hero .lead { font-style: italic; color: #475569; }
   .pseo-section { margin: 2.5rem 0; }
   .pseo-section h2 { font-size: 1.5rem; border-bottom: 2px solid #e2e8f0; padding-bottom: 0.4rem; }
   .pseo-section h3 { font-size: 1.2rem; }
@@ -223,7 +245,7 @@ ${renderFaqJsonLd(content.faq)}
   <div class="pseo-meta">Published ${escapeHtml(publishedAt.slice(0, 10))}${companyName ? ` &middot; ${escapeHtml(companyName)}` : ''}</div>
   <div class="pseo-hero">
     <h1>${escapeHtml(title)}</h1>
-    ${content.answerFirst ? `<div class="lead">${content.answerFirst}</div>` : ''}
+    ${content.answerFirst ? `<p>${content.answerFirst}</p>` : ''}
   </div>
   ${sectionsHtml}
   ${renderFaqHtml(content.faq)}

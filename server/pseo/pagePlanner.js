@@ -1,6 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk';
-
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+import { generateText } from '../lib/aiProvider.js';
 
 const LOG = '[pseo:page-planner]';
 
@@ -71,17 +69,18 @@ Competitor research for this keyword:
 ${formatCompetitorInsights(competitorInsights)}
 
 Your task: produce a page blueprint that satisfies ALL of the following requirements:
-1. Answer-first: "answerFirst" must be a direct, conversational answer to the keyword's search intent, written as it should appear within the first ~150 words of the page.
-2. Target total length 1,000-1,200 words for the finished page — size the outline's sections (fewer sections, or shorter ones, than a longer page would need) so a writer following it lands in that range. This is a real constraint the next step will hold to, not a suggestion — do not plan an outline that only makes sense at 2,000+ words.
-3. Consistent heading structure: exactly one H1 (the page's main heading), then H2 sections, with H3s nested under an H2 where a section needs sub-points. Every outline entry's "level" must be "h1", "h2", or "h3".
-4. Explicitly mark where the page needs a statistic/data point or a real example/case study, via "dataOrExample" on the relevant outline entries — don't leave this implicit or skip it.
-5. Identify one primaryKeyword and a short list of secondaryKeywords, and make sure outline entries' keyPoints show where they're used naturally (never keyword-stuffed).
-6. Include a dedicated FAQ section: use the competitor "People Also Ask" questions above where they genuinely fit this page's topic, plus add your own where there's a real gap in what's already being asked — each with answerGuidance (guidance for the next step to write from, not a full written answer).
-7. A strong CTA tied to the company's ACTUAL offer from the company data above — never invent an offer. Must include a download option (a guide, checklist, spec sheet, template, or whatever's plausible given the company data) alongside the primary action.
-8. Internal links: point at specific existing pages from the list above where genuinely relevant, plus the homepage — each with real anchor text and a one-line rationale. Never invent a page path that isn't in the list above or "/".
-9. External citations: for every claim in the outline that needs outside support to be credible/citable (this is for GEO — being cited by AI answer engines), note what kind of source would back it (e.g. "industry report", "government statistics", "peer-reviewed study") — a source TYPE, never a fabricated specific URL, publication, or study.
-10. A keyword-rich metaTitle and metaDescription.
-11. Use the competitor research above to find gaps or angles the current top-ranking pages are missing, so this page is built to beat them, not just match them — note that reasoning briefly in whichever outline entry's "purpose" it applies to.
+1. H1 = the primary question: "metaTitle" is not just an SEO title, it is ALSO rendered directly as the page's one and only visible H1 (the renderer displays it verbatim, it does not build a separate H1 from anything else). For an informational/how-to/question-driven page (page type blog/article/guide, or wherever the primary keyword's real search intent is a question), phrase metaTitle as a natural, grammatically correct QUESTION that represents the primary search intent (for example, in the style of "How Should Manufacturers Identify Growth Gaps in Sales?" — illustrative only, never reuse this exact wording, generate it fresh from THIS page's own keyword/topic/audience). Do not force a question mark onto a page whose real intent genuinely isn't a question (e.g. many comparison/landing pages) — a clear, natural non-question title is correct there instead. Never a generic topic label when the intent is genuinely a question. This is a real, enforced requirement for an informational page type, not a stylistic suggestion — a non-question metaTitle on an informational page will fail quality review and be sent back for a mandatory revision.
+2. Answer-first, implemented in the normal article body (NOT a separate block): "answerFirst" must be a concise (~40-60 word), direct, factual answer to the metaTitle/H1 question above. This is not a teaser or a "hook" — a later step writes it as the literal FIRST PARAGRAPH of the page's normal body content, immediately after the H1 and before any other section. It must not read as an introduction to the page ("this article covers...", "learn how to...") — it must BE the answer, self-contained enough that a search engine or an AI answer tool could cite it on its own (GEO/AEO).
+3. Target total length 1,000-1,200 words for the finished page — size the outline's sections (fewer sections, or shorter ones, than a longer page would need) so a writer following it lands in that range. This is a real constraint the next step will hold to, not a suggestion — do not plan an outline that only makes sense at 2,000+ words.
+4. Consistent heading structure: the "outline" array contains ONLY the page's H2 sections, with H3s nested under an H2 where a section needs sub-points. Do NOT include an entry for the H1 in "outline" — the H1 is metaTitle itself (requirement 1 above), handled entirely separately; every outline entry's "level" must be "h2" or "h3", never "h1". Do NOT include an FAQ-shaped entry in "outline" either (e.g. a heading like "Frequently Asked Questions" or "FAQs") — the dedicated "faq" array below (requirement 7) is the ONLY FAQ section this page gets; a second one written into the outline would render as a duplicate FAQ section.
+5. Explicitly mark where the page needs a statistic/data point or a real example/case study, via "dataOrExample" on the relevant outline entries — don't leave this implicit or skip it.
+6. Identify one primaryKeyword and a short list of secondaryKeywords, and make sure outline entries' keyPoints show where they're used naturally (never keyword-stuffed).
+7. Include EXACTLY ONE dedicated FAQ section, via the "faq" array below — this is the ONLY FAQ content this page gets (see requirement 4's ban on an FAQ-shaped outline entry). Use the competitor "People Also Ask" questions above where they genuinely fit this page's topic, plus add your own where there's a real gap in what's already being asked — each with answerGuidance (guidance for the next step to write from, not a full written answer). Do not repeat a question that the outline sections already cover in depth.
+8. A strong CTA tied to the company's ACTUAL offer from the company data above — never invent an offer. Must include a download option (a guide, checklist, spec sheet, template, or whatever's plausible given the company data) alongside the primary action.
+9. Internal links: point at specific existing pages from the list above where genuinely relevant, plus the homepage — each with real anchor text and a one-line rationale. Never invent a page path that isn't in the list above or "/".
+10. External citations: for every claim in the outline that needs outside support to be credible/citable (this is for GEO — being cited by AI answer engines), note what kind of source would back it (e.g. "industry report", "government statistics", "peer-reviewed study") — a source TYPE, never a fabricated specific URL, publication, or study.
+11. A keyword-rich metaDescription (metaTitle's own requirement is fully covered by requirement 1 above — it is the H1, not a separate SEO-only field).
+12. Use the competitor research above to find gaps or angles the current top-ranking pages are missing, so this page is built to beat them, not just match them — note that reasoning briefly in whichever outline entry's "purpose" it applies to.
 
 Style rule for every text field in this blueprint (answerFirst, metaTitle, metaDescription, cta.headline, cta.body, and every outline/faq string): do NOT use em-dashes (—) or en-dashes (–). Use commas, periods, colons, or parentheses instead. Write in a natural, human style.
 
@@ -94,9 +93,9 @@ Output STRICT JSON only — no prose before or after, no markdown code fences. T
   "metaDescription": "string",
   "primaryKeyword": "string",
   "secondaryKeywords": ["string", ...],
-  "answerFirst": "string — the direct answer-first opening, ~150 words",
+  "answerFirst": "string — the direct answer to the metaTitle/H1 question, ~40-60 words, becomes the page's literal first body paragraph (never a separate lead block)",
   "outline": [
-    { "heading": "string", "level": "h1"|"h2"|"h3", "purpose": "string", "keyPoints": ["string", ...], "dataOrExample": "string or null" }
+    { "heading": "string", "level": "h2"|"h3", "purpose": "string", "keyPoints": ["string", ...], "dataOrExample": "string or null" }
   ],
   "faq": [
     { "question": "string", "answerGuidance": "string" }
@@ -154,30 +153,28 @@ function parseBlueprintJson(text) {
 // `revisionNotes` (optional array of strings) — see
 // formatRevisionNotesBlock() above; only ever passed on a forced re-plan
 // after a previous attempt failed validation (publishEntry.js).
-export async function planPage({ entry, companyData, siteProfile, competitorInsights, revisionNotes }) {
+// `aiConfig` (optional — { provider, model, generateTextImpl }) is normally a
+// project's persisted ai_provider/ai_model, threaded down from
+// getContentForEntry() (publishEntry.js) or a direct route call
+// (pseoRoutes.js's POST /plan-page). Omitting it falls back to
+// aiProvider.js's own env-based default.
+export async function planPage({ entry, companyData, siteProfile, competitorInsights, revisionNotes, aiConfig }) {
   console.log(`${LOG} starting — keyword="${entry?.keyword}"${revisionNotes?.length ? ` (revision, ${revisionNotes.length} note(s))` : ''}`);
 
   const prompt = buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes });
 
-  // Streaming, not messages.create() — same confirmed-necessary reason as
+  // Streaming, not a non-streaming call — same confirmed-necessary reason as
   // plannerAgent.js: a non-streaming call hangs once the response is long
   // enough, and this blueprint's outline/FAQ/citations easily qualify.
+  // aiProvider.js streams for both providers for exactly this reason.
+  const callAi = aiConfig?.generateTextImpl || generateText;
   let fullText = '';
   try {
-    console.log(`${LOG} calling Claude (streaming) — model=claude-sonnet-4-6 promptLength=${prompt.length}`);
-    const stream = await anthropic.messages.stream({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 16000,
-      messages: [{ role: 'user', content: prompt }],
-    });
-    for await (const event of stream) {
-      if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-        fullText += event.delta.text;
-      }
-    }
-    console.log(`${LOG} Claude stream completed — fullText.length=${fullText.length}`);
+    console.log(`${LOG} calling AI provider (streaming) — promptLength=${prompt.length}`);
+    fullText = await callAi({ prompt, maxTokens: 16000, provider: aiConfig?.provider, model: aiConfig?.model, stage: 'page-planning' });
+    console.log(`${LOG} AI provider stream completed — fullText.length=${fullText.length}`);
   } catch (err) {
-    console.error(`${LOG} Claude call failed:`, err);
+    console.error(`${LOG} AI provider call failed:`, err);
     throw err;
   }
 

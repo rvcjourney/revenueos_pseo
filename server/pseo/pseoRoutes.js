@@ -15,7 +15,8 @@ import { renderPageTsx, relativeImportPath, findToken } from './renderPage.js';
 import { publishPage, fetchFileText, insertPageImport, insertOrReplaceRoute, commitFilesToRepo } from './publishPage.js';
 import { deployViaVpsService, checkLive } from '../lib/deploy.js';
 import { runExclusiveForProject } from '../lib/githubSync.js';
-import { getContentForEntry, publishEntry, publishViaConnectedTargets, loadCompanyData } from './publishEntry.js';
+import { getContentForEntry, publishEntry, publishViaConnectedTargets, loadCompanyData, buildAiConfig } from './publishEntry.js';
+import { AI_MODELS, AI_PROVIDERS, validateProviderModel } from '../lib/aiProvider.js';
 import { runScheduledPublishes } from './scheduler.js';
 import { isAdminUser } from '../lib/admin.js';
 import { createRouter } from '../lib/asyncHandler.js';
@@ -103,6 +104,47 @@ export function deriveExternalProjectName({ companyName, snapshotTitle, hostname
   return (companyName || snapshotTitle || hostname || '').trim();
 }
 
+// Validates + normalizes a request's optional aiProvider/aiModel into what
+// gets persisted on the new lpb_projects row — extracted as a pure function
+// (no Supabase/network I/O) specifically so this validation is directly
+// unit-testable, same convention as deriveExternalProjectName() above.
+// Omitting aiProvider entirely (an older/back-compat request) persists
+// null/null, which aiProvider.js's generateText() already treats as "fall
+// back to the env-based default" — never silently freezes "claude" onto a
+// project that never actually chose it. An explicit aiProvider is validated
+// against the central AI_MODELS registry (aiProvider.js) — never a scattered
+// duplicate list — and rejected with a clear error a route can turn into a
+// 400 rather than persisting a value that would later fail deep inside a
+// pipeline run.
+export function resolveProjectAiConfig({ aiProvider, aiModel } = {}) {
+  if (aiProvider == null || aiProvider === '') {
+    return { ok: true, ai_provider: null, ai_model: null };
+  }
+  const { valid, error } = validateProviderModel(aiProvider, aiModel);
+  if (!valid) return { ok: false, error };
+  return { ok: true, ai_provider: aiProvider, ai_model: aiModel || null };
+}
+
+// GET /api/pseo/ai-config — the AI provider/model registry the setup UI's
+// selector renders from (never hardcoded client-side, so the frontend can
+// never drift from aiProvider.js's own AI_MODELS). `keyConfigured` is a REAL,
+// backend-verified fact (whether that provider's API key env var is actually
+// set) — never a fabricated/guessed "available" status, and deliberately does
+// NOT attempt to check remaining credits (that would mean a real, paid API
+// call on every page load for no functional benefit) — the UI's own static
+// copy ("Recommended for current testing" / "requires Anthropic credits")
+// covers the credits nuance, this endpoint only ever answers "is a key
+// present at all."
+router.get('/ai-config', async (req, res) => {
+  const providers = AI_PROVIDERS.map((id) => ({
+    id,
+    label: id === 'openai' ? 'OpenAI' : 'Claude',
+    keyConfigured: id === 'openai' ? Boolean(process.env.OPENAI_API_KEY) : Boolean(process.env.ANTHROPIC_API_KEY),
+    models: AI_MODELS[id],
+  }));
+  res.json({ providers });
+});
+
 // POST /api/pseo/external-projects — body { websiteUrl, companyName? }.
 // Creates the minimum lpb_projects row needed to run the EXISTING PSEO
 // pipeline against an arbitrary external website instead of an LPB-generated
@@ -118,8 +160,11 @@ export function deriveExternalProjectName({ companyName, snapshotTitle, hostname
 // (readSiteProfile() reads a live snapshot instead of a repo; publishEntry()
 // skips GitHub/VPS publishing and returns the generated output instead).
 router.post('/external-projects', async (req, res) => {
-  const { websiteUrl, companyName } = req.body;
+  const { websiteUrl, companyName, aiProvider, aiModel } = req.body;
   if (!websiteUrl) return res.status(400).json({ error: 'websiteUrl is required' });
+
+  const aiConfigResult = resolveProjectAiConfig({ aiProvider, aiModel });
+  if (!aiConfigResult.ok) return res.status(400).json({ error: aiConfigResult.error });
 
   const intakeResult = await intakeWebsiteUrl({ websiteUrl });
   if (intakeResult.status !== 'success') {
@@ -157,7 +202,14 @@ router.post('/external-projects', async (req, res) => {
 
   const { data: project, error } = await supabase
     .from('lpb_projects')
-    .insert({ id, company_name: derivedName, source_url: normalizedUrl, user_id: req.user.id })
+    .insert({
+      id,
+      company_name: derivedName,
+      source_url: normalizedUrl,
+      user_id: req.user.id,
+      ai_provider: aiConfigResult.ai_provider,
+      ai_model: aiConfigResult.ai_model,
+    })
     .select()
     .single();
   if (error) {
@@ -167,6 +219,38 @@ router.post('/external-projects', async (req, res) => {
 
   console.log(`[pseo:external-projects] created — projectId=${project.id}`);
   res.json({ project, warnings: snapshotWarnings });
+});
+
+// PATCH /api/pseo/projects/:id/ai-config — body { aiProvider, aiModel? }.
+// Lets a project's AI selection be changed AFTER creation (e.g. switching
+// back to Claude once Anthropic credits are restored) — the setup flow only
+// covers choosing it at creation time, but the selection is a plain project
+// column, so updating it later is just a normal, validated write. Every
+// later generation call for this project (getContentForEntry() via
+// publishEntry.js's buildAiConfig()) reads it fresh from the DB each time, so
+// this takes effect on the very next stage that runs — no cache to bust.
+router.patch('/projects/:id/ai-config', async (req, res) => {
+  const { id } = req.params;
+  const { aiProvider, aiModel } = req.body || {};
+  if (!aiProvider) return res.status(400).json({ error: 'aiProvider is required' });
+
+  const { valid, error } = validateProviderModel(aiProvider, aiModel);
+  if (!valid) return res.status(400).json({ error });
+
+  const { data: project, error: updateError } = await supabase
+    .from('lpb_projects')
+    .update({ ai_provider: aiProvider, ai_model: aiModel || null })
+    .eq('id', id)
+    .eq('user_id', req.user.id)
+    .select()
+    .single();
+  if (updateError || !project) {
+    if (updateError) console.error('[pseo:ai-config] Supabase update failed:', updateError);
+    return res.status(404).json({ error: 'project not found' });
+  }
+
+  console.log(`[pseo:ai-config] updated — projectId=${id} aiProvider=${aiProvider} aiModel=${aiModel || '(default)'}`);
+  res.json({ project });
 });
 
 // POST /api/pseo/plans — body { projectId }
@@ -275,7 +359,10 @@ router.post('/plans', async (req, res) => {
         },
         monthIndex,
         existingKeywords,
-        gapAnalysis
+        gapAnalysis,
+        null,
+        null,
+        buildAiConfig(project)
       );
       console.log(`[pseo:plans] generatePlan returned — entryCount=${entries.length}`);
     } catch (err) {
@@ -744,6 +831,7 @@ router.post('/plan-page', async (req, res) => {
       companyData: latestGeneration?.company_data || null,
       siteProfile,
       competitorInsights,
+      aiConfig: buildAiConfig(project),
     });
     res.json({ siteProfile, competitorInsights, blueprint });
   } catch (err) {
@@ -1330,6 +1418,7 @@ router.post('/regenerate-section', async (req, res) => {
       blueprint: entry.page_blueprint,
       companyData,
       siteProfile,
+      aiConfig: buildAiConfig(project),
     });
 
     const updatedContent = { ...content };
@@ -2256,10 +2345,21 @@ router.post('/analyze-and-run', async (req, res) => {
     deploymentToken,
     pageUrlTemplate,
     keywordInput,
+    aiProvider,
+    aiModel,
   } = req.body || {};
   if (!websiteUrl) return res.status(400).json({ error: 'websiteUrl is required' });
   const methodError = validatePublishMethod(method);
   if (methodError) return res.status(400).json({ error: methodError });
+
+  // Validated up front, before any writes — a bad aiProvider/aiModel should
+  // never leave a partially-created project behind. New project generation
+  // from the UI always sends an explicit selection (PseoAgentSetup.jsx); an
+  // older/back-compat caller that omits it entirely still works (see
+  // resolveProjectAiConfig() above) and gets the server's own env-based
+  // default, unchanged from before this feature existed.
+  const aiConfigResult = resolveProjectAiConfig({ aiProvider, aiModel });
+  if (!aiConfigResult.ok) return res.status(400).json({ error: aiConfigResult.error, stage: 'ai-config' });
 
   // Real max enforced here regardless of what the frontend sends (the
   // deployed /setup page already offers a 1–20 dropdown matching this exact
@@ -2305,7 +2405,14 @@ router.post('/analyze-and-run', async (req, res) => {
 
   const { data: project, error: projectInsertError } = await supabase
     .from('lpb_projects')
-    .insert({ id, company_name: derivedName, source_url: normalizedUrl, user_id: req.user.id })
+    .insert({
+      id,
+      company_name: derivedName,
+      source_url: normalizedUrl,
+      user_id: req.user.id,
+      ai_provider: aiConfigResult.ai_provider,
+      ai_model: aiConfigResult.ai_model,
+    })
     .select()
     .single();
   if (projectInsertError) {
@@ -2382,19 +2489,21 @@ router.post('/analyze-and-run', async (req, res) => {
   // publishing started here. Two paths, converging on the same
   // planEntries shape (plannerAgent.js's generatePlan() return value). ---
   const trimmedKeywordInput = keywordInput && String(keywordInput).trim();
+  const aiConfig = buildAiConfig(project);
   let inputAnalysis = null;
   let planEntries;
   try {
     if (trimmedKeywordInput) {
       console.log(`[pseo:analyze-and-run] analyzing user-provided input — projectId=${project.id} input="${trimmedKeywordInput}"`);
-      inputAnalysis = await analyzeUserInput(trimmedKeywordInput);
+      inputAnalysis = await analyzeUserInput(trimmedKeywordInput, aiConfig);
       planEntries = await generatePlan(
         { company_name: project.company_name, live_url: project.live_url, company_data: null, scraped_text: null },
         1,
         [],
         null,
         pageCount,
-        { rawInput: trimmedKeywordInput, analyzed: inputAnalysis }
+        { rawInput: trimmedKeywordInput, analyzed: inputAnalysis },
+        aiConfig
       );
     } else {
       console.log(`[pseo:analyze-and-run] planning from automatic site+gap-analysis discovery — projectId=${project.id}`);
@@ -2412,7 +2521,8 @@ router.post('/analyze-and-run', async (req, res) => {
         [],
         gapAnalysis,
         pageCount,
-        null
+        null,
+        aiConfig
       );
     }
   } catch (err) {

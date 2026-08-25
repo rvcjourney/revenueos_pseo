@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deriveExternalProjectName, validatePublishMethod } from './pseoRoutes.js';
+import { deriveExternalProjectName, validatePublishMethod, resolveProjectAiConfig } from './pseoRoutes.js';
 
 // POST /api/pseo/external-projects itself isn't unit-tested here — it needs
 // a real (or mocked) Supabase-backed Express request, and this codebase has
@@ -49,4 +49,38 @@ test('validatePublishMethod rejects a missing method', () => {
 
 test('validatePublishMethod rejects an unsupported method name', () => {
   assert.match(validatePublishMethod('ftp'), /publishing method is required/i);
+});
+
+// resolveProjectAiConfig() — validates+normalizes a request's optional
+// aiProvider/aiModel into what gets persisted on a new lpb_projects row
+// (POST /external-projects, POST /analyze-and-run). Extracted as a pure
+// function, same "no Supabase/network I/O" testing convention as
+// deriveExternalProjectName() above.
+
+test('resolveProjectAiConfig: an omitted aiProvider is valid back-compat behavior — persists null/null', () => {
+  assert.deepEqual(resolveProjectAiConfig({}), { ok: true, ai_provider: null, ai_model: null });
+  assert.deepEqual(resolveProjectAiConfig({ aiProvider: '' }), { ok: true, ai_provider: null, ai_model: null });
+  assert.deepEqual(resolveProjectAiConfig(undefined), { ok: true, ai_provider: null, ai_model: null });
+});
+
+test('resolveProjectAiConfig: a valid explicit provider+model is persisted as-is', () => {
+  const result = resolveProjectAiConfig({ aiProvider: 'openai', aiModel: 'gpt-5.6-sol' });
+  assert.deepEqual(result, { ok: true, ai_provider: 'openai', ai_model: 'gpt-5.6-sol' });
+});
+
+test('resolveProjectAiConfig: a valid provider with no model persists null for ai_model (falls back to that provider\'s default)', () => {
+  const result = resolveProjectAiConfig({ aiProvider: 'claude' });
+  assert.deepEqual(result, { ok: true, ai_provider: 'claude', ai_model: null });
+});
+
+test('resolveProjectAiConfig: an invalid provider is rejected with a clear error, ok:false', () => {
+  const result = resolveProjectAiConfig({ aiProvider: 'gemini' });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Unknown AI provider "gemini"/);
+});
+
+test('resolveProjectAiConfig: an invalid model for a valid provider is rejected with a clear error, ok:false', () => {
+  const result = resolveProjectAiConfig({ aiProvider: 'openai', aiModel: 'gpt-4o' });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Unknown model "gpt-4o" for provider "openai"/);
 });

@@ -1,0 +1,204 @@
+import Anthropic from '@anthropic-ai/sdk';
+import OpenAI from 'openai';
+
+// ============================================================================
+// AI provider abstraction — the ONE central place every PSEO stage that needs
+// raw LLM text goes through. This is a transport-only concern: given a
+// provider, a model, a prompt, and a token budget, get raw text back. It owns
+// NOTHING about what that text means — every prompt, JSON parsing/validation,
+// retry policy, fallback behavior, and business rule stays exactly where it
+// already lived, in each calling PSEO stage file.
+//
+// Provider/model selection is now a real product feature (not just an env
+// var): a project persists its own `ai_provider`/`ai_model`
+// (lpb_projects.ai_provider/ai_model), and every PSEO stage call site resolves
+// its aiConfig from the project row already in scope, threading it down to
+// this module as `{ provider, model }`. AI_PROVIDER/OPENAI_MODEL/
+// ANTHROPIC_MODEL env vars remain as the fallback default for any call that
+// doesn't pass an explicit provider/model — e.g. an older request, or a test —
+// so nothing existing breaks.
+//
+// Claude path: claude-sonnet-4-6 (only model exposed today), streaming
+// (.messages.stream(), never a plain create() — confirmed in this codebase
+// that a non-streaming call hangs once a response gets long), accumulating
+// content_block_delta/text_delta events.
+//
+// OpenAI path: the GPT-5.6 family, streaming (chat.completions.create({
+// stream: true })), accumulating choices[0].delta.content, and
+// max_completion_tokens — NOT max_tokens, which this model family rejects
+// outright (confirmed against a real 400 response during this project's own
+// POC testing).
+// ============================================================================
+
+const LOG = '[pseo-ai]';
+
+// ---- Central model registry (CLAUDE.md-style single source of truth — model
+// names/labels are never hardcoded anywhere else in this codebase). ----
+export const AI_MODELS = {
+  claude: [{ id: 'claude-sonnet-4-6', label: 'Claude Sonnet', description: 'Existing Claude pipeline model' }],
+  openai: [
+    { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', description: 'Highest quality / complex reasoning' },
+    { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra', description: 'Balanced quality + cost' },
+    { id: 'gpt-5.6-luna', label: 'GPT-5.6 Luna', description: 'Cost-sensitive / high-volume' },
+  ],
+};
+
+export const AI_PROVIDERS = Object.keys(AI_MODELS); // ['claude', 'openai']
+
+// The server-side default provider/model, used only when a caller passes
+// neither an explicit `provider`/`model` NOR AI_PROVIDER/OPENAI_MODEL/
+// ANTHROPIC_MODEL env vars resolve one — i.e. genuine backwards compatibility
+// for an older request/caller. NEW project creation from the UI always sends
+// an explicit provider/model (pseoRoutes.js's POST /analyze-and-run validates
+// this), so this default is never silently relied on for a new project.
+const SERVER_DEFAULT_PROVIDER = 'claude';
+
+export function isValidProvider(provider) {
+  return Object.prototype.hasOwnProperty.call(AI_MODELS, provider);
+}
+
+export function isValidModel(provider, model) {
+  return isValidProvider(provider) && AI_MODELS[provider].some((m) => m.id === model);
+}
+
+// Returns { valid: true } or { valid: false, error }. `model` is optional —
+// omitting it validates the provider alone (the caller will fall back to that
+// provider's own default model). Never throws; callers decide whether that
+// means a 400 (a route) or a hard error (generateText() itself, below).
+export function validateProviderModel(provider, model) {
+  if (!isValidProvider(provider)) {
+    return { valid: false, error: `Unknown AI provider "${provider}" — expected one of: ${AI_PROVIDERS.join(', ')}` };
+  }
+  if (model != null && model !== '' && !isValidModel(provider, model)) {
+    return {
+      valid: false,
+      error: `Unknown model "${model}" for provider "${provider}" — expected one of: ${AI_MODELS[provider].map((m) => m.id).join(', ')}`,
+    };
+  }
+  return { valid: true };
+}
+
+function defaultModelFor(provider) {
+  if (provider === 'openai') return process.env.OPENAI_MODEL || 'gpt-5.6-terra';
+  return process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-6';
+}
+
+let anthropic;
+let openai;
+
+function getAnthropicClient() {
+  if (!anthropic) {
+    anthropic = new Anthropic({
+      apiKey: process.env.ANTHROPIC_API_KEY,
+    });
+  }
+  return anthropic;
+}
+
+function getOpenAIClient() {
+  if (!openai) {
+    openai = new OpenAI({
+      apiKey: process.env.OPENAI_API_KEY,
+    });
+  }
+  return openai;
+}
+async function streamClaude(client, model, prompt, maxTokens) {
+  let fullText = '';
+  try {
+    const stream = await client.messages.stream({
+      model,
+      max_tokens: maxTokens,
+      messages: [{ role: 'user', content: prompt }],
+    });
+    for await (const event of stream) {
+      if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
+        fullText += event.delta.text;
+      }
+    }
+  } catch (err) {
+    // Clear, provider-labeled error — never a cross-provider fallback. A
+    // caller's own catch block (every PSEO stage already has one) sees a
+    // message like "Claude request failed: insufficient credits" instead of
+    // a bare SDK error, with no ambiguity about which provider actually ran.
+    throw new Error(`Claude request failed: ${err.message}`);
+  }
+  return fullText;
+}
+
+async function streamOpenAI(client, model, prompt, maxTokens) {
+  let fullText = '';
+  try {
+    const stream = await client.chat.completions.create({
+      model,
+      max_completion_tokens: maxTokens,
+      stream: true,
+      messages: [{ role: 'user', content: prompt }],
+    });
+    for await (const chunk of stream) {
+      const delta = chunk.choices?.[0]?.delta?.content;
+      if (delta) fullText += delta;
+    }
+  } catch (err) {
+    throw new Error(`OpenAI request failed: ${err.message}`);
+  }
+  return fullText;
+}
+
+// generateText({ prompt, maxTokens, provider, model, stage, anthropicClient,
+// openaiClient }) — the one function every PSEO stage calls for raw LLM text.
+//
+// - `provider`/`model`: normally a project's persisted ai_provider/ai_model,
+//   passed down by the calling stage's own aiConfig param. Omit either (or
+//   both) to fall back to AI_PROVIDER/OPENAI_MODEL/ANTHROPIC_MODEL env vars,
+//   then to SERVER_DEFAULT_PROVIDER('claude') — existing/backwards-compatible
+//   behavior for any caller that doesn't pass an explicit selection.
+// - `stage`: a short label (e.g. 'keyword-planning', 'content-writing') for
+//   the structured log line below — never required, defaults to
+//   'unspecified' so existing/test callers don't need to pass it.
+// - `anthropicClient`/`openaiClient`: DI seams for tests only — every real
+//   call site omits them and gets the real, centrally-instantiated clients.
+//
+// Never silently switches providers: if the resolved provider's call fails,
+// this throws that provider's own clearly-labeled error and returns — it
+// never tries the other provider as a fallback.
+export async function generateText({
+  prompt,
+  maxTokens,
+  provider,
+  model,
+  stage,
+  anthropicClient,
+  openaiClient,
+}) {
+  const resolvedProvider = provider || (process.env.AI_PROVIDER === 'openai' ? 'openai' : SERVER_DEFAULT_PROVIDER);
+
+  if (provider) {
+    // An explicit provider was passed (a real project's saved aiConfig, not
+    // just an env fallback) — validate it before ever touching the network,
+    // same "don't scatter model validation, and never let a bad value reach
+    // the SDK" principle the route layer also applies at save time.
+    const { valid, error } = validateProviderModel(provider, model);
+    if (!valid) throw new Error(error);
+  }
+
+  const resolvedModel = model || defaultModelFor(resolvedProvider);
+  const stageLabel = stage || 'unspecified';
+
+  console.log(`${LOG} stage=${stageLabel} provider=${resolvedProvider} model=${resolvedModel} maxTokens=${maxTokens ?? 'n/a'}`);
+
+ if (resolvedProvider === 'openai') {
+  return streamOpenAI(
+    openaiClient || getOpenAIClient(),
+    resolvedModel,
+    prompt,
+    maxTokens
+  );
+}
+
+return streamClaude(
+  anthropicClient || getAnthropicClient(),
+  resolvedModel,
+  prompt,
+  maxTokens
+);}

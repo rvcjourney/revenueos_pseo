@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Search, GitBranch, CheckCircle2, XCircle, Loader2, KeyRound, Server, ArrowLeft } from 'lucide-react';
-import { analyzeAndRunPseo } from '../api.js';
+import { Search, GitBranch, CheckCircle2, XCircle, Loader2, KeyRound, Server, ArrowLeft, Sparkles } from 'lucide-react';
+import { analyzeAndRunPseo, fetchAiConfig } from '../api.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import DeploymentMethodFields, {
   DEPLOYMENT_METHODS,
@@ -98,6 +98,46 @@ export default function PseoAgentSetup() {
 
   const [pagesToGenerate, setPagesToGenerate] = useState(5);
 
+  // AI provider/model — a real project-level setting, not a global default
+  // (server/lib/aiProvider.js's AI_MODELS registry, fetched fresh so this
+  // list can never drift from what the backend actually supports).
+  // Pre-selected to OpenAI: Anthropic currently has no API credits, so
+  // Claude would fail immediately if left as the default here — this is a
+  // starting point the user can change, never a permanent restriction (see
+  // the Claude option's own "Currently unavailable" note below, and
+  // PATCH /projects/:id/ai-config for changing it later once credits return).
+  const [aiProviders, setAiProviders] = useState([]);
+  const [aiProvider, setAiProvider] = useState('openai');
+  const [aiModel, setAiModel] = useState('gpt-5.6-terra');
+  useEffect(() => {
+    fetchAiConfig()
+      .then(({ providers }) => {
+        setAiProviders(providers || []);
+        // If OpenAI's key isn't actually configured on this server, don't
+        // default to a selection that would just fail — fall back to
+        // whichever provider genuinely has a key present, if any.
+        const openaiEntry = (providers || []).find((p) => p.id === 'openai');
+        if (!openaiEntry?.keyConfigured) {
+          const firstConfigured = (providers || []).find((p) => p.keyConfigured);
+          if (firstConfigured) {
+            setAiProvider(firstConfigured.id);
+            setAiModel(firstConfigured.models?.[0]?.id || '');
+          }
+        }
+      })
+      .catch(() => {
+        // Non-fatal — the backend still applies its own env-based default if
+        // aiProvider/aiModel end up omitted from the request entirely; this
+        // selector is a UX nicety, not the source of truth.
+      });
+  }, []);
+  function handleSelectAiProvider(providerId) {
+    setAiProvider(providerId);
+    const entry = aiProviders.find((p) => p.id === providerId);
+    setAiModel(entry?.models?.[0]?.id || '');
+  }
+  const selectedProviderEntry = aiProviders.find((p) => p.id === aiProvider);
+
   const [fieldErrors, setFieldErrors] = useState({});
   const [connectionState, setConnectionState] = useState('idle'); // idle | verifying | connected | failed
   const [status, setStatus] = useState('idle'); // idle | loading | success | error
@@ -157,6 +197,8 @@ export default function PseoAgentSetup() {
         token,
         pagesToGenerate,
         keywordInput: keywordInput.trim() || undefined,
+        aiProvider,
+        aiModel,
       });
       if (!result?.project?.id) throw new Error('Analysis started but no project was created — check the server logs.');
       setConnectionState('connected');
@@ -246,6 +288,55 @@ export default function PseoAgentSetup() {
                   disabled={submitting}
                   helperText='Leave blank to use automatic keyword discovery from your site. If provided, we analyze what kind of input this is first — a service/industry/location combination becomes several keyword opportunities; a specific question or problem becomes one page (more only if genuinely different intents apply). Either way, you review and finalize the keywords before anything is generated.'
                 />
+              </div>
+
+              <div className="border-t border-slate-100 pt-5">
+                <div className="flex items-center gap-2 mb-1">
+                  <Sparkles className="w-4 h-4 text-indigo-600" />
+                  <span className="block text-sm font-medium text-slate-700">AI model</span>
+                </div>
+                <p className="text-xs text-slate-500 mb-3">
+                  Choose which AI powers keyword planning, research, and content generation for this website. You can
+                  change this later from the project's connections page.
+                </p>
+                <div className="flex flex-wrap gap-2 mb-3">
+                  {aiProviders.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => handleSelectAiProvider(p.id)}
+                      className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors disabled:opacity-50 ${
+                        aiProvider === p.id
+                          ? 'bg-indigo-600 border-indigo-600 text-white'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {p.label}
+                      <span className={`ml-1.5 inline-block w-1.5 h-1.5 rounded-full ${p.keyConfigured ? 'bg-emerald-400' : 'bg-slate-300'}`} />
+                    </button>
+                  ))}
+                </div>
+                {aiProvider === 'openai' && (
+                  <p className="text-xs text-emerald-600 mb-3">Recommended for current testing.</p>
+                )}
+                {aiProvider === 'claude' && (
+                  <p className="text-xs text-amber-600 mb-3">
+                    Currently unavailable — the connected Anthropic account has no API credits. You can still select
+                    it; generation will fail until credits are restored.
+                  </p>
+                )}
+                {selectedProviderEntry?.models?.length > 1 && (
+                  <div className="max-w-xs">
+                    <Field as="select" label="Model" value={aiModel} onChange={(e) => setAiModel(e.target.value)} disabled={submitting}>
+                      {selectedProviderEntry.models.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label} — {m.description}
+                        </option>
+                      ))}
+                    </Field>
+                  </div>
+                )}
               </div>
 
               <div className="border-t border-slate-100 pt-5">

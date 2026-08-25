@@ -442,6 +442,116 @@ test('FAQ uniqueness — genuinely different FAQ questions across pages are neve
   assert.ok(!result.duplicate.matches.some((m) => m.matchType === 'faq-duplicate'));
 });
 
+// ---- SEO-manager-driven pipeline fix: generic openers, duplicate FAQ
+// headings, and H1-as-question ----
+
+test('a generic introductory opener (instead of a direct answer) is flagged', () => {
+  const content = buildValidContent({
+    answerFirst: `<p>Learning how to choose CNC machining services starts with understanding your tolerances. ${FILLER}</p>`,
+  });
+  const result = validatePage({ content, blueprint: BLUEPRINT, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
+
+  assert.ok(result.quality.issues.some((i) => i.includes('generic introductory language')));
+});
+
+test('a direct-answer opening (no generic opener) is never flagged', () => {
+  const result = validatePage({
+    content: buildValidContent(), // starts with "Our CNC machining services deliver..."
+    blueprint: BLUEPRINT,
+    siteProfile: SITE_PROFILE,
+    entry: ENTRY,
+    companyDataText: COMPANY_DATA_TEXT,
+  });
+  assert.ok(!result.quality.issues.some((i) => i.includes('generic introductory language')));
+});
+
+test('an FAQ-shaped body section (duplicating the dedicated FAQ array) is flagged', () => {
+  const content = buildValidContent({
+    sections: [
+      { heading: 'Why Choose Our CNC Machining Services', level: 'h2', bodyHtml: `<p>${FILLER}</p>` },
+      { heading: 'Frequently Asked Questions About CNC Machining', level: 'h2', bodyHtml: `<p>${FILLER}</p>` },
+    ],
+  });
+  const result = validatePage({ content, blueprint: BLUEPRINT, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
+
+  assert.ok(result.quality.issues.some((i) => i.includes('duplicate the FAQ heading')));
+});
+
+test('normal body sections with no FAQ-shaped heading are never flagged for FAQ duplication', () => {
+  const result = validatePage({
+    content: buildValidContent(),
+    blueprint: BLUEPRINT,
+    siteProfile: SITE_PROFILE,
+    entry: ENTRY,
+    companyDataText: COMPANY_DATA_TEXT,
+  });
+  assert.ok(!result.seo.issues.some((i) => i.includes('duplicate the FAQ heading')));
+  assert.ok(!result.quality.issues.some((i) => i.includes('duplicate the FAQ heading')));
+});
+
+test('H1-as-question is a HARD requirement: an informational page with a non-question title FAILS validation outright, even though everything else is otherwise perfect', () => {
+  const content = buildValidContent({ meta: { title: 'CNC Machining Services Overview', description: buildValidContent().meta.description } });
+  const informationalBlueprint = { primaryKeyword: 'cnc machining services', pageType: 'blog' };
+  const result = validatePage({ content, blueprint: informationalBlueprint, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
+
+  // The whole point of this test: a single, narrow scored penalty (15/100
+  // inside just the `seo` category, itself only 30% of the overall weighted
+  // score) mathematically cannot drop the overall score below the 70
+  // threshold when every other category is otherwise perfect — confirmed by
+  // direct calculation before this fix. `valid` must still be false, because
+  // `errors` now gates it directly, independent of the score.
+  assert.equal(result.valid, false, 'a non-question H1 on an informational page must fail validation, not just lose a few points');
+  assert.ok(result.score >= DEFAULT_VALIDATION_THRESHOLD, 'sanity check: the weighted score alone would otherwise still pass, proving the hard gate is what actually catches this');
+  assert.ok(result.errors.some((e) => e.includes('not phrased as a question')));
+  assert.ok(result.seo.issues.some((i) => i.includes('not phrased as a question')));
+});
+
+test('H1-as-question: a question-form title on an informational page passes cleanly', () => {
+  const content = buildValidContent({
+    meta: { title: 'How Should Aerospace Buyers Choose a CNC Machining Partner?', description: buildValidContent().meta.description },
+  });
+  const informationalBlueprint = { primaryKeyword: 'cnc machining services', pageType: 'blog' };
+  const result = validatePage({ content, blueprint: informationalBlueprint, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
+
+  assert.equal(result.valid, true);
+  assert.equal(result.errors.length, 0);
+  assert.ok(!result.seo.issues.some((i) => i.includes('not phrased as a question')));
+});
+
+test('H1-as-question: a question-form title WITHOUT a trailing "?" still passes (not a literal question-mark check)', () => {
+  const content = buildValidContent({
+    meta: { title: 'How Should Aerospace Buyers Choose a CNC Machining Partner', description: buildValidContent().meta.description },
+  });
+  const informationalBlueprint = { primaryKeyword: 'cnc machining services', pageType: 'blog' };
+  const result = validatePage({ content, blueprint: informationalBlueprint, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
+
+  assert.equal(result.valid, true);
+  assert.ok(!result.seo.issues.some((i) => i.includes('not phrased as a question')));
+});
+
+test('H1-as-question: a non-question title on a comparison/landing page type is never flagged (do not force a question mark)', () => {
+  const content = buildValidContent(); // "CNC Machining Services for Aerospace and Industrial Parts" — not a question
+  const comparisonBlueprint = { primaryKeyword: 'cnc machining services', pageType: 'comparison' };
+  const result = validatePage({ content, blueprint: comparisonBlueprint, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
+
+  assert.equal(result.valid, true);
+  assert.equal(result.errors.length, 0);
+  assert.ok(!result.seo.issues.some((i) => i.includes('not phrased as a question')));
+});
+
+test('H1-as-question: no pageType at all (legacy blueprint) is never flagged', () => {
+  const result = validatePage({
+    content: buildValidContent(),
+    blueprint: BLUEPRINT, // { primaryKeyword: ... } — no pageType
+    siteProfile: SITE_PROFILE,
+    entry: ENTRY,
+    companyDataText: COMPANY_DATA_TEXT,
+  });
+  assert.equal(result.valid, true);
+  assert.equal(result.errors.length, 0);
+  assert.ok(!result.seo.issues.some((i) => i.includes('not phrased as a question')));
+});
+
 test('FAQ uniqueness — a page is never compared against its own FAQ (self-match excluded)', () => {
   const existingPublishedPages = [
     {

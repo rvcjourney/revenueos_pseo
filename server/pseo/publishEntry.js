@@ -52,7 +52,26 @@ export async function loadCompanyData(projectId) {
 // second attempt. Threaded into both planPage() and writePageContent() so
 // the forced re-plan/re-write actually addresses what failed. Never passed
 // on a normal first attempt or the free cached-content path.
+// Built once from the project row already in scope everywhere this function
+// is called (routes, autoRunner.js, scheduler.js all load `project` via
+// `select('*')`, which already includes ai_provider/ai_model) — this is the
+// ONE place downstream AI stages (Knowledge Extraction, Page Planning,
+// Content Writing) resolve their provider/model from, so every caller of
+// getContentForEntry() gets project-level AI selection for free with no
+// changes of its own. null/null (a project with no explicit selection saved)
+// is passed straight through — aiProvider.js's generateText() falls back to
+// its own env-based default in that case, exactly as it always has.
+// Exported since several route handlers (pseoRoutes.js's POST /plans,
+// /plan-page, /regenerate-section, /analyze-and-run) and autoRunner.js's
+// runFreshAutoRun() all need this exact same shape too, ahead of calling
+// generatePlan()/planPage()/regeneratePiece() directly rather than through
+// getContentForEntry() — one shared definition, never duplicated per file.
+export function buildAiConfig(project) {
+  return { provider: project?.ai_provider || null, model: project?.ai_model || null };
+}
+
 export async function getContentForEntry({ project, entry, regenerate, logTag, revisionNotes }) {
+  const aiConfig = buildAiConfig(project);
   const siteProfile = await readSiteProfile(project);
 
   if (!regenerate && entry.generated_content) {
@@ -99,7 +118,7 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
   // for the existing GitHub-based path.
   let knowledgeBase = null;
   try {
-    knowledgeBase = await extractKnowledgeBase({ companyData, scrapedText: siteProfile.externalContentText, siteProfile });
+    knowledgeBase = await extractKnowledgeBase({ companyData, scrapedText: siteProfile.externalContentText, siteProfile, aiConfig });
   } catch (err) {
     console.error(`${logTag} Knowledge Extraction failed unexpectedly — continuing without a Knowledge Base:`, err);
   }
@@ -120,8 +139,8 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     competitorInsights: rawCompetitorInsights,
   });
 
-  const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes });
-  const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes });
+  const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig });
+  const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig });
 
   const { error: saveError } = await supabase
     .from('lpb_pseo_entries')

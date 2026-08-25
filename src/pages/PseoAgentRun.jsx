@@ -70,10 +70,35 @@ function describeTarget(target) {
   return null;
 }
 
+// A publish-target connection (github source, or a vercel/vps/wordpress
+// deployment) maps to exactly one Workflow Progress stage state:
+//   - no row at all yet -> 'pending' (never attempted)
+//   - lpb_pseo_publish_targets.status === 'verified' -> 'done'
+//   - lpb_pseo_publish_targets.status === 'failed' -> 'failed'
+//   - anything else (a row exists but isn't resolved yet) -> 'active'
+//
+// FIX (root cause of the "Additional deployment connected (wordpress)" step
+// getting stuck): saveAndVerifyPublishTarget() (server/pseo/
+// publishTargets.js) never actually leaves a row in a genuine "pending"
+// state — it verifies synchronously, in the same request, and always writes
+// either 'verified' or 'failed'. This page used to only ever distinguish
+// target.connected (true/false) -> 'done'/'active', with no 'failed' case at
+// all, so a target whose connection attempt had already permanently failed
+// rendered identically to one that was still (supposedly) in progress -- an
+// endless spinner with no way to ever reach a terminal state in the UI, even
+// though the backend had already finished and recorded the real outcome.
+function targetStageState(target) {
+  if (!target) return 'pending';
+  if (target.status === 'verified') return 'done';
+  if (target.status === 'failed') return 'failed';
+  return 'active';
+}
+
 function StageRow({ label, state }) {
-  // state: 'done' | 'active' | 'pending'
-  const Icon = state === 'done' ? CheckCircle2 : state === 'active' ? Loader2 : Circle;
-  const color = state === 'done' ? 'text-emerald-600' : state === 'active' ? 'text-amber-600' : 'text-slate-300';
+  // state: 'done' | 'active' | 'pending' | 'failed'
+  const Icon = state === 'done' ? CheckCircle2 : state === 'failed' ? XCircle : state === 'active' ? Loader2 : Circle;
+  const color =
+    state === 'done' ? 'text-emerald-600' : state === 'failed' ? 'text-red-600' : state === 'active' ? 'text-amber-600' : 'text-slate-300';
   return (
     <div className="flex items-center gap-2.5 py-1">
       <Icon className={`w-4 h-4 shrink-0 ${color} ${state === 'active' ? 'animate-spin' : ''}`} />
@@ -263,10 +288,15 @@ export default function PseoAgentRun() {
     }
   }, [projectId]);
 
-  useEffect(() => {
-    fetchPublishTargets(projectId)
-      .then(setPublishTargets)
-      .catch(() => setPublishTargets([]));
+  const loadPublishTargets = useCallback(async () => {
+    try {
+      const targets = await fetchPublishTargets(projectId);
+      setPublishTargets(targets);
+      return targets;
+    } catch {
+      setPublishTargets((prev) => prev ?? []);
+      return null;
+    }
   }, [projectId]);
 
   // Polls while the run is active (or hasn't reported in yet at all), stops
@@ -275,11 +305,27 @@ export default function PseoAgentRun() {
   // state is entirely server-side (lpb_pseo_entries.generation_status), so
   // re-mounting this component just resumes polling from whatever the DB
   // currently shows.
+  //
+  // FIX: publishTargets (which drives the "Publishing connected"/"Additional
+  // deployment connected" Workflow Progress steps) used to be fetched exactly
+  // ONCE, in a separate mount-only effect, and was never included in this
+  // poll loop at all. saveAndVerifyPublishTarget() (server/pseo/
+  // publishTargets.js) is fully synchronous — it always resolves a target row
+  // to status 'verified' or 'failed' within the single connect request, never
+  // leaving it 'pending' in the database — so a target row that still reads
+  // as "not connected" here was never a real long-running backend process;
+  // it was this page showing a stale snapshot from whenever it happened to
+  // first mount (e.g. before a deployment connection made on a different
+  // page/tab had completed), with nothing to ever refresh it short of a full
+  // reload. Folding the fetch into this same tick() loop means it now
+  // refreshes on the same 4s cadence as the rest of this page's state, so a
+  // connection that completes (successfully or not) while this page is open
+  // is reflected without requiring a reload.
   useEffect(() => {
     let cancelled = false;
 
     async function tick() {
-      const result = await load();
+      const [result] = await Promise.all([load(), loadPublishTargets()]);
       if (cancelled) return;
       const entries = result?.entries || [];
       const allTerminal = entries.length > 0 && entries.every((e) => TERMINAL_STATUSES.has(e.generation_status));
@@ -294,7 +340,7 @@ export default function PseoAgentRun() {
       cancelled = true;
       if (timerRef.current) clearTimeout(timerRef.current);
     };
-  }, [load]);
+  }, [load, loadPublishTargets]);
 
   async function handleRetry(entry) {
     setRetryingId(entry.id);
@@ -394,14 +440,34 @@ export default function PseoAgentRun() {
   const stoppedEarly = !running && entries.length > 0 && !isComplete;
   const websiteAnalyzed = entries.length > 0 || Boolean(data.plan);
 
+  const sourceStageState = targetStageState(sourceTarget);
+  const deploymentStageState = targetStageState(deploymentTarget);
+
   const stages = [
     { label: 'Website analyzed', state: websiteAnalyzed ? 'done' : running ? 'active' : 'pending' },
     {
-      label: sourceTarget ? `Publishing connected (${sourceTarget.method})` : 'Publishing connected',
-      state: sourceTarget?.connected ? 'done' : sourceTarget ? 'active' : 'pending',
+      label:
+        sourceStageState === 'failed'
+          ? `Publishing connection failed (${sourceTarget.method})`
+          : sourceStageState === 'active'
+            ? `Connecting publishing (${sourceTarget.method})…`
+            : sourceTarget
+              ? `Publishing connected (${sourceTarget.method})`
+              : 'Publishing connected',
+      state: sourceStageState,
     },
     ...(deploymentTarget
-      ? [{ label: `Additional deployment connected (${deploymentTarget.method})`, state: deploymentTarget.connected ? 'done' : 'active' }]
+      ? [
+          {
+            label:
+              deploymentStageState === 'failed'
+                ? `Additional deployment connection failed (${deploymentTarget.method})`
+                : deploymentStageState === 'active'
+                  ? 'Connecting additional deployment…'
+                  : `Additional deployment connected (${deploymentTarget.method})`,
+            state: deploymentStageState,
+          },
+        ]
       : []),
     { label: 'PSEO strategy + content plan', state: entries.length > 0 ? 'done' : running ? 'active' : 'pending' },
   ];

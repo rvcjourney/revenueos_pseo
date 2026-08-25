@@ -78,6 +78,32 @@ export async function deletePublishTarget(id) {
   return data;
 }
 
+// The AI provider/model registry the setup screen's selector renders from —
+// server/lib/aiProvider.js's AI_MODELS, never hardcoded here. `keyConfigured`
+// is a real backend fact (whether that provider's API key env var is set),
+// not a guess about remaining credits.
+export async function fetchAiConfig() {
+  const res = await fetch(`${API_BASE}/api/pseo/ai-config`, { headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load AI provider options');
+  return data;
+}
+
+// Changes an existing project's AI provider/model after creation (e.g.
+// switching back to Claude once Anthropic credits are restored). Takes
+// effect on the next generation call for this project — nothing to
+// re-trigger.
+export async function updateProjectAiConfig(projectId, { aiProvider, aiModel }) {
+  const res = await fetch(`${API_BASE}/api/pseo/projects/${projectId}/ai-config`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ aiProvider, aiModel }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to update AI provider');
+  return data;
+}
+
 // THE single "Analyze" action: verifies the connection, creates the
 // external project, saves the encrypted publishing (source) target,
 // optionally connects a SEPARATE hosting/deployment target
@@ -102,6 +128,8 @@ export async function analyzeAndRunPseo({
   deploymentConfig,
   deploymentToken,
   keywordInput,
+  aiProvider,
+  aiModel,
 }) {
   const res = await fetch(`${API_BASE}/api/pseo/analyze-and-run`, {
     method: 'POST',
@@ -117,6 +145,8 @@ export async function analyzeAndRunPseo({
       deploymentConfig: deploymentMethod ? deploymentConfig : undefined,
       deploymentToken: deploymentMethod ? deploymentToken : undefined,
       keywordInput: keywordInput || undefined,
+      aiProvider: aiProvider || undefined,
+      aiModel: aiModel || undefined,
     }),
   });
   const data = await res.json();

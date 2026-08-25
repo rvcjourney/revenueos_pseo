@@ -69,6 +69,17 @@ async function findOrCreateCategoryId({ siteUrl, headers, name, fetchImpl }) {
 }
 
 const MAX_REDIRECTS = 5;
+// Per-hop request timeout — same AbortController pattern and order of
+// magnitude already used elsewhere in this codebase for an external,
+// user-supplied host (hostingDetection.js's FETCH_TIMEOUT_MS = 10000,
+// liveCheck.js's FETCH_TIMEOUT_MS = 15000). Without this, a WordPress site
+// that accepts the TCP connection but never responds (a firewall dropping
+// packets, an overloaded/misconfigured host, a stalled reverse proxy) would
+// hang the connect request indefinitely — no error, no timeout, nothing to
+// ever resolve saveAndVerifyPublishTarget()'s single request/response cycle,
+// which every caller (the connect UI, and the Workflow Progress page's
+// targetStageState()) assumes always finishes quickly one way or the other.
+const REQUEST_TIMEOUT_MS = 15000;
 
 // Confirmed root cause of a real bug: a plain fetch() follows redirects
 // automatically, and per the Fetch spec, the Authorization header is

@@ -1,6 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk';
-
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+import { generateText } from '../lib/aiProvider.js';
 
 const LOG = '[pseo:content-writer]';
 const MAX_TOKENS = 4000; // one section/FAQ-answer/answer-first block per call — plenty of headroom
@@ -13,13 +11,15 @@ const SECTION_RETRIES = 1; // "retry once, then degrade" per CLAUDE.md §14 — 
 // comparison page warrant very different lengths), used to compute a live,
 // shrinking per-section budget as the loop below actually writes content —
 // not just a static pre-plan that ignores real overshoot.
-// Deliberately tiny — the answer-first block is a short, punchy hook (a
-// magazine-standfirst-style lead shown under the H1), not a full answer to
-// the keyword's search intent. That detailed answer belongs in the body
-// sections; a ~150-word "answer-first" was really a second lead paragraph
-// competing with the sections below it, confirmed too long once the
-// rendered page actually showed it styled as a lead (renderPage.js).
-const ANSWER_FIRST_WORD_BUDGET = 40;
+// This is now the page's literal FIRST BODY PARAGRAPH (not a separately
+// styled "lead" block — see renderPage.js/staticPageRenderer.js, which no
+// longer give it any distinct visual treatment) — it must be a genuinely
+// complete, self-contained GEO/AEO answer to the H1 question, not a punchy
+// tease. Sized for a real snippet-worthy answer (most featured-snippet/
+// AI-answer-tool citations run 40-60 words) rather than the old 40-word
+// "standfirst" cap, which was deliberately tiny because it used to compete
+// with a separate lead paragraph — that separate block no longer exists.
+const ANSWER_FIRST_WORD_BUDGET = 55;
 const MIN_SECTION_WORD_BUDGET = 60; // floor so a many-section page never gets an unusably tiny instruction
 const FAQ_MIN_WORD_BUDGET = 20; // floor for one FAQ answer — a real 2-3 sentence answer still needs some room even when the overall budget is nearly exhausted
 
@@ -105,19 +105,18 @@ function stripEmDashes(text) {
     .replace(/\s*,\s*,\s*/g, ', '); // collapses a double-comma if two dash-like runs landed back to back
 }
 
-async function streamClaudeText(prompt) {
-  let fullText = '';
-  const stream = await anthropic.messages.stream({
-    model: 'claude-sonnet-4-6',
-    max_tokens: MAX_TOKENS,
-    messages: [{ role: 'user', content: prompt }],
-  });
-  for await (const event of stream) {
-    if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-      fullText += event.delta.text;
-    }
-  }
-  return fullText;
+// Name kept as-is (every call site in this file calls it by this name) even
+// though it now routes through aiProvider.js and may run on either provider
+// depending on the caller's aiConfig — renaming it would touch every call
+// site below for no behavioral benefit. `aiConfig` (optional — { provider,
+// model, generateTextImpl }) is normally a project's persisted
+// ai_provider/ai_model, threaded down from writePageContent()/
+// regeneratePiece() below. `stage` is a short label for aiProvider.js's log
+// line, distinct per call site so the log genuinely tells generation apart
+// from regeneration and FAQ apart from body sections.
+async function streamClaudeText(prompt, aiConfig, stage) {
+  const callAi = aiConfig?.generateTextImpl || generateText;
+  return callAi({ prompt, maxTokens: MAX_TOKENS, provider: aiConfig?.provider, model: aiConfig?.model, stage });
 }
 
 // One retry, never throws — the caller decides what to do with a failure
@@ -200,22 +199,45 @@ function formatRevisionNotesBlock(revisionNotes) {
   return `\nIMPORTANT — this page is being REVISED after a previous attempt failed quality review. Specifically fix these problems this time:\n${revisionNotes.map((n) => `- ${n}`).join('\n')}\n`;
 }
 
-function buildAnswerFirstPrompt({ blueprint, companyData, revisionNotes }) {
-  return `You are writing the opening lead for a web page targeting the keyword "${blueprint?.primaryKeyword || 'Not specified'}".
+// Banned generic-opener phrasing — the exact "throat-clearing before the
+// answer" tells that make a paragraph read as an introduction to the page
+// rather than a direct GEO/AEO answer to it. Checked (case-insensitively,
+// near the start of the text) in TWO places: this prompt tells the model not
+// to write them, and seoValidation.js independently re-checks the actual
+// output against the same list — same "instruct AND verify, never trust the
+// instruction alone" principle this codebase already applies elsewhere (e.g.
+// stripEmDashes() as the safety net for NO_EM_DASH_INSTRUCTION above).
+const GENERIC_OPENER_EXAMPLES = [
+  'Learning how to...',
+  'This guide explains...',
+  'In today\'s competitive/fast-paced/evolving...',
+  'If you are looking to...',
+  'This article will...',
+  'Welcome to...',
+];
+
+function buildDirectAnswerPrompt({ blueprint, companyData, revisionNotes }) {
+  return `You are writing the FIRST PARAGRAPH of a web page's normal article body. This is NOT a separate introduction, lead, standfirst, excerpt, or hook — it is the literal opening paragraph of the page's main content, appearing directly under the H1 and before any other section.
+
+The page's H1 (its primary question, which this paragraph must answer): "${blueprint?.metaTitle || blueprint?.primaryKeyword || 'Not specified'}"
 ${formatRevisionNotesBlock(revisionNotes)}
 
 Page type: ${blueprint?.pageType || 'Not specified'}
-Meta title: ${blueprint?.metaTitle || 'Not specified'}
+Target keyword: ${blueprint?.primaryKeyword || 'Not specified'}
 
-The angle/hook this lead should draw on (from the page's blueprint):
+The angle this answer should draw on (from the page's blueprint):
 ${blueprint?.answerFirst || 'The single sharpest, most compelling idea behind this page.'}
 
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
 
-Write a SHORT, punchy lead — like a magazine article's standfirst, not a full answer. ONE OR TWO SENTENCES MAXIMUM, approximately ${ANSWER_FIRST_WORD_BUDGET} words (hard ceiling: 50 words — never exceed it). It should hook the reader and tease what the page delivers, NOT thoroughly answer the keyword's search intent — that detailed answer belongs in the body sections that follow, not here. Punchy and confident, not hedging or throat-clearing. As semantic HTML: exactly one <p> tag — no heading tag, no <html>/<body>, no markdown code fences, no commentary before/after.
+OPENING REQUIREMENT: start by directly, concisely answering the H1 question above, in approximately ${ANSWER_FIRST_WORD_BUDGET} words (hard ceiling: 80 words, never exceed it). This is written for GEO/AEO: it must be a self-contained answer a search engine or an AI answer tool (ChatGPT, Perplexity, AI Overviews) could cite on its own, useful even with no other context from the rest of the page. Factually grounded in the company data above, using the target keyword naturally. Then expand into one or two sentences of immediate supporting context if there's room within the word budget.
 
-If a statistic would strengthen this lead, NEVER invent a specific number or source — use neutral attributive phrasing (e.g. "according to industry research") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic is needed here>].
+Do NOT begin with generic introductory language. Do NOT write anything resembling: ${GENERIC_OPENER_EXAMPLES.map((e) => `"${e}"`).join(', ')}, or similar throat-clearing. Do not simply repeat the H1 question word-for-word before answering it. Start with the answer itself.
+
+As semantic HTML: one or two <p> tags — no heading tag, no <html>/<body>, no markdown code fences, no commentary before/after.
+
+If a statistic would strengthen this answer, NEVER invent a specific number or source — use neutral attributive phrasing (e.g. "according to industry research") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic is needed here>].
 
 ${NO_EM_DASH_INSTRUCTION}
 
@@ -240,7 +262,7 @@ Page context:
 - Meta title: ${blueprint?.metaTitle || 'Not specified'}
 - Primary keyword: ${blueprint?.primaryKeyword || 'Not specified'}
 - Secondary keywords: ${(blueprint?.secondaryKeywords || []).join(', ') || 'None'}
-- Answer-first opening (already written, appears before every section including this one): ${blueprint?.answerFirst || 'Not provided'}
+- Opening paragraph (already written as the page's first body paragraph, the direct answer to the H1, appears before every section including this one): ${blueprint?.answerFirst || 'Not provided'}
 
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
@@ -297,6 +319,52 @@ ${NO_EM_DASH_INSTRUCTION}
 Output ONLY the HTML for this answer — no prose commentary, no code fences, no JSON, no restating the question.`;
 }
 
+// The single authoritative FAQ source is blueprint.faq, written by its own
+// dedicated per-question loop below — never content.sections. Confirmed root
+// cause of a real production duplicate-FAQ bug: pagePlanner.js's outline
+// occasionally ALSO includes an entry shaped like an FAQ section (e.g.
+// "Frequently Asked Questions About X"), which this file's own section-
+// writing loop would then write as a normal body section, producing a
+// SECOND "Frequently Asked Questions" heading once the renderer also renders
+// the real content.faq array. Fixed at the SOURCE, not just in a renderer's
+// own filter: an FAQ-shaped (or stray H1-level — see below) outline entry is
+// dropped here, before writing even starts, so no AI call is ever spent
+// writing a section that would just be thrown away, and BOTH renderers
+// (renderPage.js, staticPageRenderer.js) are protected regardless of
+// whether either one remembers its own filter. Exported so this is directly
+// unit-testable without any AI call — see contentWriter.test.js.
+const FAQ_HEADING_RE = /frequently asked questions|^faqs?$/i;
+
+export function filterOutlineSections(outline) {
+  const all = Array.isArray(outline) ? outline : [];
+  const dropped = [];
+  const kept = all.filter((s) => {
+    const isFaqHeading = FAQ_HEADING_RE.test((s?.heading || '').trim());
+    // H1-level outline entries are also dropped: the page's H1 is
+    // blueprint.metaTitle itself (rendered directly by both renderers, see
+    // renderPage.js/staticPageRenderer.js), never a body section — an
+    // outline entry with level "h1" would otherwise get written as a real
+    // second <h1> (or, on the WordPress/static path, silently demoted to an
+    // h2 that duplicates the page's own title). New blueprints are
+    // instructed never to include one (pagePlanner.js); this is the
+    // generation-time safety net for an older/malformed blueprint that still
+    // does.
+    const isH1Level = s?.level === 'h1';
+    if (isFaqHeading || isH1Level) {
+      dropped.push({ heading: s?.heading, level: s?.level, reason: isFaqHeading ? 'faq-heading' : 'h1-level' });
+      return false;
+    }
+    return true;
+  });
+  if (dropped.length) {
+    console.log(
+      `${LOG} dropped ${dropped.length} outline entr${dropped.length === 1 ? 'y' : 'ies'} before writing — ` +
+        dropped.map((d) => `"${d.heading}" (${d.reason})`).join(', ')
+    );
+  }
+  return kept;
+}
+
 // Turns a page blueprint (step 3) into full page content, section by
 // section — step 4 of the page-generation pipeline (CLAUDE.md §14). Each
 // outline section, each FAQ answer, and the answer-first block are all
@@ -315,7 +383,7 @@ Output ONLY the HTML for this answer — no prose commentary, no code fences, no
 // failed validation (publishEntry.js's hard validation gate). Folded into
 // every piece's own prompt (answer-first, each section, each FAQ answer) so
 // a revision actually addresses what failed rather than re-rolling blindly.
-export async function writePageContent({ blueprint, companyData, siteProfile, revisionNotes }) {
+export async function writePageContent({ blueprint, companyData, siteProfile, revisionNotes, aiConfig }) {
   console.log(
     `${LOG} starting — pageType="${blueprint?.pageType}" primaryKeyword="${blueprint?.primaryKeyword}"${revisionNotes?.length ? ` (revision, ${revisionNotes.length} note(s))` : ''}`
   );
@@ -328,16 +396,19 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
   const validPaths = buildValidPathSet(siteProfile);
   const internalLinks = validInternalLinks(blueprint?.internalLinks, validPaths);
 
-  console.log(`${LOG} writing answer-first block`);
-  const answerFirstAttempt = await callWithRetry('answer-first block', () =>
-    streamClaudeText(buildAnswerFirstPrompt({ blueprint, companyData, revisionNotes }))
+  console.log(`${LOG} writing opening paragraph (direct GEO/AEO answer to the H1)`);
+  const answerFirstAttempt = await callWithRetry('opening paragraph', () =>
+    streamClaudeText(buildDirectAnswerPrompt({ blueprint, companyData, revisionNotes }), aiConfig, 'answer-first-generation')
   );
   const answerFirst = answerFirstAttempt.error
-    ? `<p><em>[Answer-first generation failed: ${answerFirstAttempt.error}]</em></p>`
+    ? `<p><em>[Opening paragraph generation failed: ${answerFirstAttempt.error}]</em></p>`
     : stripEmDashes(stripCodeFence(answerFirstAttempt.text));
-  console.log(`${LOG} answer-first block ${answerFirstAttempt.error ? 'FAILED' : 'done'}`);
+  console.log(`${LOG} opening paragraph ${answerFirstAttempt.error ? 'FAILED' : 'done'}`);
 
-  const outline = Array.isArray(blueprint?.outline) ? blueprint.outline : [];
+  // See filterOutlineSections() above — drops any FAQ-shaped or stray
+  // H1-level outline entry BEFORE writing starts, so it's never generated in
+  // the first place (not just filtered out later by a renderer).
+  const outline = filterOutlineSections(blueprint?.outline);
   const sections = [];
   const priorSummaryLines = [];
   // Tracks ACTUAL words written so far (not a static pre-plan) so each
@@ -378,7 +449,9 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
           wordBudget,
           targetRange,
           revisionNotes,
-        })
+        }),
+        aiConfig,
+        'content-writing'
       )
     );
 
@@ -416,7 +489,11 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
 
       console.log(`${LOG} writing FAQ answer ${i + 1}/${faqItems.length}: "${faqItem?.question}" (budget ~${faqWordBudget} words)`);
       const attempt = await callWithRetry(`FAQ answer "${faqItem?.question}"`, () =>
-        streamClaudeText(buildFaqAnswerPrompt({ faqItem, blueprint, companyData, internalLinks, revisionNotes, wordBudget: faqWordBudget }))
+        streamClaudeText(
+          buildFaqAnswerPrompt({ faqItem, blueprint, companyData, internalLinks, revisionNotes, wordBudget: faqWordBudget }),
+          aiConfig,
+          'faq-generation'
+        )
       );
       if (attempt.error) {
         // Never write a generation-error string into content — it would
@@ -498,23 +575,23 @@ Rules:
 }
 
 function buildRegenerateAnswerFirstPrompt({ existing, instruction, blueprint, companyData }) {
-  return `You are revising the opening lead (a short standfirst-style paragraph under the H1) of an already-written web page targeting the keyword "${blueprint?.primaryKeyword || 'Not specified'}", per the user's instruction below.
+  return `You are revising the opening paragraph (the page's normal first body paragraph, a direct GEO/AEO answer to the H1 "${blueprint?.metaTitle || blueprint?.primaryKeyword || 'Not specified'}") of an already-written web page, per the user's instruction below. This is NOT a separate lead/standfirst block — it's the first paragraph of the article body itself.
 
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
 
-Existing lead:
+Existing opening paragraph:
 ${existing?.html || '(empty)'}
 
 The user's instruction for this revision:
 ${instruction}
 
 Rules:
-- Keep it SHORT and punchy — a magazine standfirst, not a full answer (roughly 1-2 sentences, well under 50 words, unless the instruction explicitly asks for more length).
+- Keep answering the H1 question directly and concisely (roughly ${ANSWER_FIRST_WORD_BUDGET} words, up to 80, unless the instruction explicitly asks for more length). Do not begin with generic introductory language (${GENERIC_OPENER_EXAMPLES.map((e) => `"${e}"`).join(', ')}, or similar) — start with the answer itself.
 - Treat the user's instruction as the primary goal — follow it directly.
 - NEVER invent a specific statistic/source — use neutral attributive phrasing plus an inline [STAT: <what's needed>] marker if a real stat is genuinely needed.
 - ${NO_EM_DASH_INSTRUCTION}
-- Output as semantic HTML: exactly one <p> tag. No heading tag, no <html>/<body>, no markdown code fences, no commentary before/after. Output ONLY the HTML.`;
+- Output as semantic HTML: one or two <p> tags. No heading tag, no <html>/<body>, no markdown code fences, no commentary before/after. Output ONLY the HTML.`;
 }
 
 function buildRegenerateFaqPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }) {
@@ -601,7 +678,11 @@ function parseCtaResponse(text, existing) {
 // REGENERATION here should leave the user's existing, already-published
 // content completely untouched rather than silently overwriting it with an
 // error string.
-export async function regeneratePiece({ pieceType, existing, instruction, blueprint, companyData, siteProfile }) {
+// `aiConfig` (optional — { provider, model, generateTextImpl }) is normally a
+// project's persisted ai_provider/ai_model, threaded down from
+// pseoRoutes.js's POST /regenerate-section. Omitting it falls back to
+// aiProvider.js's own env-based default.
+export async function regeneratePiece({ pieceType, existing, instruction, blueprint, companyData, siteProfile, aiConfig }) {
   console.log(`${LOG} regenerating piece — type=${pieceType}`);
 
   const validPaths = buildValidPathSet(siteProfile);
@@ -610,7 +691,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
 
   if (pieceType === 'answerFirst') {
     const attempt = await callWithRetry('answer-first regeneration', () =>
-      streamClaudeText(buildRegenerateAnswerFirstPrompt({ existing, instruction, blueprint, companyData }))
+      streamClaudeText(buildRegenerateAnswerFirstPrompt({ existing, instruction, blueprint, companyData }), aiConfig, 'answer-first-regeneration')
     );
     if (attempt.error) throw new Error(attempt.error);
     return { html: stripEmDashes(stripCodeFence(attempt.text)) };
@@ -618,7 +699,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
 
   if (pieceType === 'cta') {
     const attempt = await callWithRetry('CTA regeneration', () =>
-      streamClaudeText(buildRegenerateCtaPrompt({ existing, instruction, blueprint, companyData }))
+      streamClaudeText(buildRegenerateCtaPrompt({ existing, instruction, blueprint, companyData }), aiConfig, 'cta-regeneration')
     );
     if (attempt.error) throw new Error(attempt.error);
     const parsed = parseCtaResponse(attempt.text, existing);
@@ -627,7 +708,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
 
   if (pieceType === 'faq') {
     const attempt = await callWithRetry('FAQ answer regeneration', () =>
-      streamClaudeText(buildRegenerateFaqPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }))
+      streamClaudeText(buildRegenerateFaqPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }), aiConfig, 'faq-regeneration')
     );
     if (attempt.error) throw new Error(attempt.error);
     return { answerHtml: stripEmDashes(stripCodeFence(attempt.text)) };
@@ -635,7 +716,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
 
   if (pieceType === 'section') {
     const attempt = await callWithRetry('section regeneration', () =>
-      streamClaudeText(buildRegenerateSectionPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }))
+      streamClaudeText(buildRegenerateSectionPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock }), aiConfig, 'section-regeneration')
     );
     if (attempt.error) throw new Error(attempt.error);
     return { bodyHtml: stripEmDashes(stripCodeFence(attempt.text)) };

@@ -1,4 +1,4 @@
-import Anthropic from '@anthropic-ai/sdk';
+import { generateText } from '../lib/aiProvider.js';
 
 // ============================================================================
 // Knowledge Extraction stage (additive, CLAUDE.md §14).
@@ -18,8 +18,6 @@ import Anthropic from '@anthropic-ai/sdk';
 // files benefit from richer input without a single line of their own code
 // changing.
 // ============================================================================
-
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
 const LOG = '[pseo:knowledge-extraction]';
 const MAX_TOKENS = 8000; // headroom for products/services/faqs/entities lists
@@ -211,7 +209,11 @@ function stripCodeFence(text) {
 // the same emptyKnowledgeBase() shape with `meta.errors` populated — same
 // "never throw, always the same shape" convention as readSite.js's
 // readSiteProfile() and competitorResearch.js's researchCompetitors().
-export async function extractKnowledgeBase({ companyData, scrapedText, siteProfile }) {
+// `aiConfig` (optional — { provider, model, generateTextImpl }) is normally a
+// project's persisted ai_provider/ai_model, threaded down from
+// getContentForEntry() (publishEntry.js). Omitting it falls back to
+// aiProvider.js's own env-based default.
+export async function extractKnowledgeBase({ companyData, scrapedText, siteProfile, aiConfig }) {
   const sourceFields = [];
   if (companyData) sourceFields.push('companyData');
   if (scrapedText) sourceFields.push('scrapedText');
@@ -226,35 +228,28 @@ export async function extractKnowledgeBase({ companyData, scrapedText, siteProfi
 
   const prompt = buildExtractionPrompt({ companyData, scrapedText });
 
-  // Streaming, not messages.create() — same confirmed-necessary reason as
-  // every other PSEO Claude call (plannerAgent.js/pagePlanner.js/
+  // Streaming, not a non-streaming call — same confirmed-necessary reason as
+  // every other PSEO AI call (plannerAgent.js/pagePlanner.js/
   // contentWriter.js): a non-streaming call hangs once the response is long
   // enough, and a full Knowledge Base (products/services/faqs/entities) can
-  // easily qualify.
+  // easily qualify. aiProvider.js streams for both providers for exactly
+  // this reason.
+  const callAi = aiConfig?.generateTextImpl || generateText;
   let fullText = '';
   try {
-    console.log(`${LOG} calling Claude (streaming) — model=claude-sonnet-4-6 promptLength=${prompt.length}`);
-    const stream = await anthropic.messages.stream({
-      model: 'claude-sonnet-4-6',
-      max_tokens: MAX_TOKENS,
-      messages: [{ role: 'user', content: prompt }],
-    });
-    for await (const event of stream) {
-      if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-        fullText += event.delta.text;
-      }
-    }
-    console.log(`${LOG} Claude stream completed — fullText.length=${fullText.length}`);
+    console.log(`${LOG} calling AI provider (streaming) — promptLength=${prompt.length}`);
+    fullText = await callAi({ prompt, maxTokens: MAX_TOKENS, provider: aiConfig?.provider, model: aiConfig?.model, stage: 'knowledge-extraction' });
+    console.log(`${LOG} AI provider stream completed — fullText.length=${fullText.length}`);
   } catch (err) {
-    console.error(`${LOG} Claude call failed:`, err);
-    return emptyKnowledgeBase({ siteProfile, sourceFields, errors: [`Claude call failed: ${err.message}`] });
+    console.error(`${LOG} AI provider call failed:`, err);
+    return emptyKnowledgeBase({ siteProfile, sourceFields, errors: [`AI provider call failed: ${err.message}`] });
   }
 
   let parsed;
   try {
     parsed = JSON.parse(stripCodeFence(fullText));
   } catch (err) {
-    console.error(`${LOG} failed to parse Claude response as JSON:`, err);
+    console.error(`${LOG} failed to parse AI provider response as JSON:`, err);
     return emptyKnowledgeBase({ siteProfile, sourceFields, errors: [`Failed to parse extraction response: ${err.message}`] });
   }
 

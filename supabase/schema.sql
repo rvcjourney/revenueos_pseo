@@ -283,3 +283,18 @@ alter table lpb_pseo_publish_targets add constraint lpb_pseo_publish_targets_pro
 -- (confirmed reachable), 'failed'.
 alter table lpb_pseo_entries add column if not exists generation_status text not null default 'idle';
 alter table lpb_pseo_entries add column if not exists generation_error text;
+
+-- AI provider/model selection, per PROJECT (not global, not per-request) —
+-- a project can have several websites, each choosing its own provider (e.g.
+-- Project A on OpenAI/gpt-5.6-terra while Project B stays on Claude). Both
+-- nullable: null means "no explicit selection was ever saved" (an
+-- older/back-compat project, or one created before this feature existed),
+-- which server/lib/aiProvider.js's generateText() treats as "fall back to
+-- the AI_PROVIDER env var, then the server's own default" — never silently
+-- frozen to a value the project never actually chose. Validated against the
+-- central AI_MODELS registry (aiProvider.js) at write time
+-- (server/pseo/pseoRoutes.js's resolveProjectAiConfig()), never enforced via
+-- a DB CHECK constraint — same prose-only-validation convention as every
+-- other status/enum-ish column in this file.
+alter table lpb_projects add column if not exists ai_provider text;
+alter table lpb_projects add column if not exists ai_model text;

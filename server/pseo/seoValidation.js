@@ -90,23 +90,58 @@ function wordCount(text) {
   return t ? t.split(/\s+/).length : 0;
 }
 
-// Turns a list of { message, penalty, recommendation? } entries into a
-// { score, issues, recommendations } triple — the single place score
-// deductions, their human-readable explanation, and an actionable fix (when
-// one exists) are derived from the same data, so they can never drift apart
-// (unlike computing them in separate passes). `recommendation` is optional
-// per entry — not every issue has a crisper fix than the issue text itself.
+// Turns a list of { message, penalty, recommendation?, isHardRequirement? }
+// entries into a { score, issues, recommendations, hardFailures } quad — the
+// single place score deductions, their human-readable explanation, and an
+// actionable fix (when one exists) are derived from the same data, so they
+// can never drift apart (unlike computing them in separate passes).
+// `recommendation` is optional per entry — not every issue has a crisper fix
+// than the issue text itself. `isHardRequirement: true` marks an entry whose
+// message ALSO belongs in `hardFailures` — read by validatePage() below to
+// gate `valid` directly, independent of the weighted score (see the
+// H1-as-question check in validateSeo() for why a purely scored penalty
+// can't reliably enforce a real requirement on its own).
 function scoreFromPenalties(penalties) {
   const score = clampScore(100 - penalties.reduce((sum, p) => sum + p.penalty, 0));
   const issues = penalties.map((p) => p.message);
   const recommendations = penalties.map((p) => p.recommendation).filter(Boolean);
-  return { score, issues, recommendations };
+  const hardFailures = penalties.filter((p) => p.isHardRequirement).map((p) => p.message);
+  return { score, issues, recommendations, hardFailures };
 }
 
 // ---- Quality ----
 
 const FAILED_MARKER_RE = /\[\.\.\.failed\.\.\.\]/gi;
 const STAT_MARKER_RE = /\[STAT:[^\]]*\]/gi;
+
+// The exact "throat-clearing before the answer" openers contentWriter.js's
+// buildDirectAnswerPrompt() is explicitly told never to use — checked
+// independently here too (never trust a prompt instruction alone, same
+// "instruct AND verify" convention as contentWriter.js's own
+// stripEmDashes()). Anchored near the start of the text only (the opening
+// paragraph's first ~60 chars) — a phrase like "this article will" appearing
+// deep in body copy isn't the same defect.
+const GENERIC_OPENER_RE = /^(learning how to|this guide (explains|will)|in today'?s|if you'?re looking|if you are looking|this article will|welcome to)\b/i;
+
+// Same regex contentWriter.js's filterOutlineSections() filters BEFORE
+// writing — this is the post-generation safety net, catching an
+// older/malformed blueprint or content saved before that fix existed.
+const FAQ_HEADING_RE = /frequently asked questions|^faqs?$/i;
+
+// A loose "does this read as a question" check — not a strict grammar
+// parser. Deliberately permissive (a trailing "?" OR a leading
+// question-word) since the goal is a soft nudge (see validateSeo() below),
+// never a hard block on a title that's a genuine, natural question phrased
+// without one of these exact leading words.
+const QUESTION_LEADING_WORD_RE = /^(how|what|why|when|where|which|who|should|can|could|does|do|is|are|will)\b/i;
+function looksLikeQuestion(text) {
+  const t = String(text || '').trim();
+  return t.endsWith('?') || QUESTION_LEADING_WORD_RE.test(t);
+}
+// Page types this codebase's own plannerAgent.js treats as informational —
+// the ones the H1-as-question requirement actually applies to (CLAUDE.md's
+// own "do not force a question mark onto a comparison/landing page" caveat).
+const INFORMATIONAL_PAGE_TYPE_RE = /blog|article|guide|informational/i;
 
 function validateQuality({ content }) {
   if (!content || typeof content !== 'object') {
@@ -115,11 +150,17 @@ function validateQuality({ content }) {
 
   const penalties = [];
   const answerFirstText = stripHtml(content.answerFirst);
-  if (!answerFirstText || answerFirstText.length < 50) {
+  if (!answerFirstText || answerFirstText.length < 30) {
     penalties.push({
-      message: 'answer-first opening is missing or too short (expected a real ~150-word direct answer)',
+      message: 'opening paragraph (the direct GEO/AEO answer to the H1) is missing or too short',
       penalty: 15,
-      recommendation: 'Write a direct, ~150-word answer to the primary keyword\'s search intent as the opening paragraph.',
+      recommendation: 'Write a direct, ~40-60 word answer to the H1 question as the page\'s first body paragraph.',
+    });
+  } else if (GENERIC_OPENER_RE.test(answerFirstText)) {
+    penalties.push({
+      message: `opening paragraph starts with generic introductory language instead of directly answering the H1: "${answerFirstText.slice(0, 60)}..."`,
+      penalty: 15,
+      recommendation: 'Rewrite the opening paragraph to start with the direct answer itself, not an introduction to the article.',
     });
   }
 
@@ -138,6 +179,22 @@ function validateQuality({ content }) {
     if (h1Count > 1) penalties.push({ message: `${h1Count} H1-level sections found — a page must have at most one H1`, penalty: 15 });
     const h2Count = sections.filter((s) => s?.level === 'h2').length;
     if (!h2Count) penalties.push({ message: 'no H2-level sections found — page has no real structure beneath the opening', penalty: 15 });
+
+    // A second "Frequently Asked Questions"-shaped heading inside the normal
+    // body sections — content.faq (checked separately below) is the ONLY
+    // FAQ section a page should have. contentWriter.js's
+    // filterOutlineSections() now prevents this at generation time; this
+    // check is the safety net for older/malformed content that predates
+    // that fix, so a regression is caught by validation rather than shipping
+    // silently.
+    const faqLikeSections = sections.filter((s) => FAQ_HEADING_RE.test((s?.heading || '').trim()));
+    if (faqLikeSections.length) {
+      penalties.push({
+        message: `${faqLikeSections.length} body section(s) duplicate the FAQ heading ("${faqLikeSections[0]?.heading}") — a page must have exactly one FAQ section`,
+        penalty: 20,
+        recommendation: 'Remove the FAQ-shaped body section — the dedicated FAQ array is the only FAQ section a page should render.',
+      });
+    }
 
     // Heading hierarchy: an H3 must logically belong under an H2 — one that
     // appears BEFORE it in the section list, i.e. an H3 can never be the
@@ -255,6 +312,40 @@ function validateSeo({ content, blueprint, entry, siteProfile }) {
       message: 'primary keyword does not appear in the meta title',
       penalty: 10,
       recommendation: `Include "${primaryKeyword}" naturally in the meta title.`,
+    });
+  }
+
+  // H1-as-question requirement (GEO/AEO): title also becomes the page's H1
+  // (renderPage.js/staticPageRenderer.js render it verbatim), and for an
+  // informational/how-to page the H1 must represent the primary question.
+  // Scoped narrowly — CLAUDE.md's own explicit caution: never force a
+  // question mark onto a page whose real intent isn't a question
+  // (comparison/landing pages), so this only ever fires for the page types
+  // where a question genuinely applies. looksLikeQuestion() is deliberately
+  // NOT a bare "?" check (a page could easily fail that while still reading
+  // as a real question, e.g. "How Should Manufacturers Identify Growth Gaps
+  // in Sales" without the trailing mark) — it also accepts a natural
+  // interrogative leading word.
+  //
+  // This is a HARD requirement, not just a scored nudge: previously a
+  // 5-point-out-of-100 penalty inside the `seo` category (itself only 30% of
+  // the overall weighted score) could NEVER fail overall validation on its
+  // own — confirmed by direct calculation, the same class of gap this
+  // codebase already found and fixed once before for word-count overshoot
+  // (see the MAX_TOTAL_WORDS penalty rescale above). A real, checkable
+  // requirement the SEO manager explicitly asked to be enforced must not be
+  // able to silently pass through scoring dilution. `isHardRequirement:
+  // true` is read by validatePage() below and pushed into the top-level
+  // `errors` array, which now genuinely gates `valid` (previously `errors`
+  // was populated only for the "content missing entirely" case and never
+  // actually consulted when computing `valid`).
+  const h1MustBeQuestion = title && INFORMATIONAL_PAGE_TYPE_RE.test(blueprint?.pageType || entry?.page_type || '') && !looksLikeQuestion(title);
+  if (h1MustBeQuestion) {
+    penalties.push({
+      message: `meta title/H1 ("${title}") is not phrased as a question, but this is an informational page type where the H1 must represent the primary search question`,
+      penalty: 15,
+      recommendation: 'Rephrase the meta title as a natural question representing the primary search intent (e.g. "How Should...", "What Is...").',
+      isHardRequirement: true,
     });
   }
 
@@ -744,6 +835,13 @@ export function validatePage({
     if (factualResult.warning) warnings.push(factualResult.warning);
     const duplicateResult = validateDuplicate({ content, entry, siteProfile, existingPublishedPages });
 
+    // Hard requirements — a real, checkable rule (today: H1-as-question for
+    // an informational page) that must gate `valid` directly, never diluted
+    // by the weighted score across all four categories. See validateSeo()'s
+    // own comment on the H1 check for why a purely scored penalty can't
+    // reliably enforce this on its own.
+    errors.push(...(seoResult.hardFailures || []));
+
     const quality = { score: qualityResult.score, passed: qualityResult.score >= threshold, issues: qualityResult.issues };
     const seo = { score: seoResult.score, passed: seoResult.score >= threshold, issues: seoResult.issues };
     const factual = {
@@ -762,7 +860,11 @@ export function validatePage({
     const score = clampScore(
       (quality.score * WEIGHTS.quality + factual.score * WEIGHTS.factual + seo.score * WEIGHTS.seo + duplicate.score * WEIGHTS.duplicate) / 100
     );
-    const valid = score >= threshold;
+    // `errors` now genuinely gates validity, not just score — a hard
+    // requirement (e.g. H1-as-question on an informational page) must fail
+    // the page regardless of how high the weighted score otherwise is; see
+    // the `errors.push(...seoResult.hardFailures)` line above.
+    const valid = score >= threshold && errors.length === 0;
     const issues = [...quality.issues, ...factual.issues, ...seo.issues, ...duplicate.issues];
 
     // Deduped, actionable next steps — each category's own penalty pass

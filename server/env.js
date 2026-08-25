@@ -40,3 +40,15 @@ if ((process.env.DEPLOY_PROVIDER || 'vps_service') === 'vps_service') {
     process.exit(1);
   }
 }
+
+// OPENAI_API_KEY is only required when AI_PROVIDER is actually set to
+// 'openai' — same conditional pattern as DEPLOY_SERVICE_URL/TOKEN above.
+// AI_PROVIDER itself is optional and defaults to 'claude' (server/lib/aiProvider.js),
+// so a server with no AI_PROVIDER set at all boots exactly as it always has.
+if (process.env.AI_PROVIDER === 'openai' && !process.env.OPENAI_API_KEY) {
+  console.error(
+    'Missing required environment variable(s) for AI_PROVIDER=openai: OPENAI_API_KEY\n' +
+      'Copy .env.example to server/.env and fill them in.'
+  );
+  process.exit(1);
+}

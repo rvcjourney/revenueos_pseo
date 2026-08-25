@@ -1,8 +1,10 @@
-import Anthropic from '@anthropic-ai/sdk';
-
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+import { generateText } from '../lib/aiProvider.js';
 
 const LOG = '[pseo:input-analyzer]';
+// Same token budget this call has always used (originally Claude's own
+// max_tokens, mirrored 1:1 for OpenAI's max_completion_tokens by
+// aiProvider.js) — a small, cheap classification response, never a long one.
+const MAX_TOKENS = 500;
 
 // ============================================================================
 // Input Analyzer — classifies an OPTIONAL user-provided keyword/topic input
@@ -27,7 +29,12 @@ const LOG = '[pseo:input-analyzer]';
 // researchCompetitors()).
 // ============================================================================
 
-function stripCodeFence(text) {
+// Exported ONLY so server/test-openai-input-analyzer.js (a temporary,
+// isolated POC — see that file) can reuse the exact same fence-stripping
+// behavior instead of a hand-copied duplicate. No change to this function's
+// own logic, and no other caller anywhere in the real pipeline uses this
+// export — analyzeUserInput() below still calls it locally, unchanged.
+export function stripCodeFence(text) {
   return String(text || '')
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
@@ -44,7 +51,10 @@ function fallbackResult(rawInput, reason) {
   };
 }
 
-function buildAnalyzerPrompt(rawInput) {
+// Exported for the same reason as stripCodeFence() above — reused as-is by
+// the temporary OpenAI POC script so both providers are tested against the
+// literal same prompt text, never a hand-copied one that could drift.
+export function buildAnalyzerPrompt(rawInput) {
   return `You are classifying a short user-provided input for a programmatic SEO (PSEO) keyword-planning tool. The input is meant to seed a batch of website pages.
 
 User input: "${rawInput}"
@@ -72,30 +82,36 @@ Output STRICT JSON only — no prose, no markdown code fences. Exact shape:
 components must be null for type "problem_solution_question".`;
 }
 
-// Pulls the project's stored context, asks Claude to classify a raw
-// user-provided input, and returns the parsed classification. Does NOT
-// write to Supabase — same separation-of-concerns convention as
+// Pulls the project's stored context, asks the selected AI provider to
+// classify a raw user-provided input, and returns the parsed classification.
+// Does NOT write to Supabase — same separation-of-concerns convention as
 // plannerAgent.js's generatePlan().
-export async function analyzeUserInput(rawInput) {
+//
+// `aiConfig` (optional — { provider, model, generateTextImpl }) is normally a
+// project's persisted ai_provider/ai_model, passed down by the caller
+// (pseoRoutes.js's POST /analyze-and-run — the only real call site). Omitting
+// it falls back to aiProvider.js's own env-based default, unchanged from
+// before provider selection existed. `generateTextImpl` is a DI seam for
+// tests only (defaults to the real generateText()) — never set by production
+// callers.
+export async function analyzeUserInput(rawInput, aiConfig = null) {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed) return fallbackResult(trimmed, 'No input provided.');
 
   console.log(`${LOG} classifying — input="${trimmed}"`);
 
+  const callAi = aiConfig?.generateTextImpl || generateText;
   let fullText = '';
   try {
-    const stream = await anthropic.messages.stream({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 500,
-      messages: [{ role: 'user', content: buildAnalyzerPrompt(trimmed) }],
+    fullText = await callAi({
+      prompt: buildAnalyzerPrompt(trimmed),
+      maxTokens: MAX_TOKENS,
+      provider: aiConfig?.provider,
+      model: aiConfig?.model,
+      stage: 'input-analysis',
     });
-    for await (const event of stream) {
-      if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-        fullText += event.delta.text;
-      }
-    }
   } catch (err) {
-    console.error(`${LOG} Claude call failed — falling back to treating input as a single problem/solution keyword:`, err);
+    console.error(`${LOG} AI provider call failed — falling back to treating input as a single problem/solution keyword:`, err);
     return fallbackResult(trimmed, `Classification call failed (${err.message}) — treated as a single keyword.`);
   }
 
