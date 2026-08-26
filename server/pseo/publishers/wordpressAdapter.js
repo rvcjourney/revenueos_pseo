@@ -1,5 +1,5 @@
 import { decryptCredential } from '../../lib/credentialsCrypto.js';
-import { slugifyForFile, renderContentBodyHtml } from '../staticPageRenderer.js';
+import { slugifyForFile, renderContentBodyHtml, toTitleCase } from '../staticPageRenderer.js';
 
 // Deployment adapter — WordPress ("Final Stage: Deployment Integration").
 // Lives in server/pseo/publishers/, same registry extension point as
@@ -207,7 +207,13 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
   }
 
   const slug = slugifyForFile(entry?.keyword || content?.meta?.title || 'page');
-  const title = content?.meta?.title || entry?.keyword || 'Untitled';
+  // WordPress renders this `title` field as the post's H1 (and, absent a
+  // separate SEO plugin field, its <title> tag too) — it must reliably be
+  // the primary keyword/topic, the same source of truth `slug` above already
+  // uses, never an AI-generated field (content.meta.title) that could drift
+  // from it. Deterministic, not AI-controlled — see toTitleCase()'s own
+  // comment (staticPageRenderer.js).
+  const title = toTitleCase(entry?.keyword) || content?.meta?.title || 'Untitled';
   const bodyHtml = renderContentBodyHtml(content || {});
   const headers = { ...authHeader(username, password), 'Content-Type': 'application/json' };
 

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { toTitleCase } from './staticPageRenderer.js';
 
 const LOG = '[pseo:render-page]';
 
@@ -611,14 +612,13 @@ export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, co
 
   const containerStyleTsx = styleObjectToTsx(buildContainerStyle(siteProfile));
 
-  // Deliberately NO distinct visual treatment (no italic/border/muted-color
-  // class) — this is the page's literal first body paragraph, a direct
-  // GEO/AEO answer to the H1, not a separately-styled lead/intro block. It
-  // renders as an ordinary paragraph, immediately after the H1, using the
-  // same plain-text styling as every other paragraph on the page.
-  const answerFirstTsx = content?.answerFirst
-    ? `        <div dangerouslySetInnerHTML={{ __html: ${jsExpr(stripStatMarkers(content.answerFirst))} }} />`
-    : '';
+  // Never rendered — removed per explicit client direction: no free-standing
+  // paragraph between the H1 and the first H2 section, regardless of
+  // content. contentWriter.js no longer generates content.answerFirst
+  // either (always null going forward), but this stays unconditional so an
+  // OLDER already-saved entry that still has a real value here also stops
+  // showing it the next time this page is re-rendered/republished.
+  const answerFirstTsx = '';
 
   // Hero: mirrors the site's OWN per-post template's article-header design
   // (confirmed directly by reading blogStructure.postTemplatePath on a real
@@ -626,7 +626,17 @@ export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, co
   // category pill + read-time/date meta row, the H1 (there was previously
   // no visible <h1> anywhere in the rendered body at all — content?.meta?.title
   // only ever reached <title>/JSON-LD), then the lead paragraph.
-  const heroTitle = content?.meta?.title || entry?.keyword || componentName;
+  //
+  // The H1 must reliably be the primary keyword/topic (entry.keyword), never
+  // content.meta.title — that field is AI-generated and can drift into an
+  // unrelated H2-style question (confirmed on a real production page: H1
+  // came back as "What does a manufacturing growth gap look like?" instead
+  // of the actual target keyword). entry.keyword is the exact same source of
+  // truth `slug`/routePath below already derive the URL from — deterministic
+  // title-casing, not an AI field, so it can never disagree with the URL.
+  // content.meta.title/componentName remain only as a last-resort fallback
+  // if entry.keyword itself is somehow missing.
+  const heroTitle = toTitleCase(entry?.keyword) || content?.meta?.title || componentName;
 
   // "← All Insights" on the real site — kept dynamic by deriving the label
   // from blogStructure.listingRoute itself (e.g. "/insights" -> "Insights",

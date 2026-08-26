@@ -95,12 +95,12 @@ test('pagePlanner.planPage() threads aiConfig into generateText', async () => {
   assert.equal(blueprint.pageType, 'blog');
 });
 
-test('contentWriter.writePageContent() threads aiConfig into generateText (answer-first call)', async () => {
+test('contentWriter.writePageContent() threads aiConfig into generateText (section-writing call) — content.answerFirst is no longer a separate AI stage at all', async () => {
   let captured = null;
-  const generateTextImpl = capturingImpl('<p>A short lead.</p>', (a) => (captured = a));
+  const generateTextImpl = capturingImpl('<p>Section body.</p>', (a) => (captured = a));
 
   const content = await writePageContent({
-    blueprint: { pageType: 'blog', primaryKeyword: 'k', metaTitle: 't', outline: [], faq: [] },
+    blueprint: { pageType: 'blog', primaryKeyword: 'k', metaTitle: 't', outline: [{ heading: 'A Section', level: 'h2', keyPoints: [] }], faq: [] },
     companyData: '',
     siteProfile: {},
     aiConfig: { provider: 'openai', model: 'gpt-5.6-sol', generateTextImpl },
@@ -108,8 +108,9 @@ test('contentWriter.writePageContent() threads aiConfig into generateText (answe
 
   assert.equal(captured.provider, 'openai');
   assert.equal(captured.model, 'gpt-5.6-sol');
-  assert.equal(captured.stage, 'answer-first-generation');
-  assert.ok(content.answerFirst.includes('A short lead.'));
+  assert.equal(captured.stage, 'content-writing');
+  assert.equal(content.answerFirst, null);
+  assert.ok(content.sections[0].bodyHtml.includes('Section body.'));
 });
 
 test('contentWriter.regeneratePiece() threads aiConfig into generateText', async () => {

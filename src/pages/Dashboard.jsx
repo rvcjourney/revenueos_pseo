@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, Sparkles, GitBranch, Rocket, CheckCircle2, Plus, ArrowRight } from 'lucide-react';
-import { fetchProjects, fetchAutoRunStatus } from '../api.js';
+import { Search, Sparkles, GitBranch, Rocket, CheckCircle2, Plus, ArrowRight, Trash2 } from 'lucide-react';
+import { fetchProjects, fetchAutoRunStatus, deleteProject } from '../api.js';
 import { summarizeRunStatus } from '../lib/pseoStatus.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../components/ui/Card.jsx';
@@ -33,6 +33,9 @@ export default function Dashboard() {
   const [projects, setProjects] = useState(null); // null = loading
   const [statuses, setStatuses] = useState({});
   const [loadError, setLoadError] = useState('');
+  const [confirmingId, setConfirmingId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [deleteErrors, setDeleteErrors] = useState({});
 
   useEffect(() => {
     let cancelled = false;
@@ -82,6 +85,24 @@ export default function Dashboard() {
       if (timer) clearTimeout(timer);
     };
   }, [projects]);
+
+  async function handleDelete(projectId) {
+    setDeletingId(projectId);
+    setDeleteErrors((prev) => {
+      const next = { ...prev };
+      delete next[projectId];
+      return next;
+    });
+    try {
+      await deleteProject(projectId);
+      setProjects((prev) => (prev || []).filter((p) => p.id !== projectId));
+      setConfirmingId(null);
+    } catch (err) {
+      setDeleteErrors((prev) => ({ ...prev, [projectId]: err.message }));
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   if (projects === null) {
     return (
@@ -177,10 +198,47 @@ export default function Dashboard() {
                       <p className="text-xs text-slate-400 truncate">{project.source_url.replace(/^https?:\/\//, '')}</p>
                     )}
                   </div>
-                  <Badge tone={tone} className="shrink-0">
-                    {label}
-                  </Badge>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Badge tone={tone}>{label}</Badge>
+                    {confirmingId === project.id ? (
+                      <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          disabled={deletingId === project.id}
+                          onClick={() => handleDelete(project.id)}
+                          className="text-xs font-medium text-red-600 hover:text-red-700 disabled:opacity-50"
+                        >
+                          {deletingId === project.id ? 'Deleting…' : 'Delete?'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingId === project.id}
+                          onClick={() => setConfirmingId(null)}
+                          className="text-xs font-medium text-slate-400 hover:text-slate-600 disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmingId(project.id);
+                        }}
+                        className="text-slate-300 hover:text-red-600"
+                        aria-label="Delete website"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
+                {deleteErrors[project.id] && (
+                  <p className="text-xs text-red-600 mb-2" onClick={(e) => e.stopPropagation()}>
+                    {deleteErrors[project.id]}
+                  </p>
+                )}
                 <div className="flex items-center justify-between mt-4">
                   {project.live_url ? (
                     <a

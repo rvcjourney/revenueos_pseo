@@ -262,7 +262,6 @@ Page context:
 - Meta title: ${blueprint?.metaTitle || 'Not specified'}
 - Primary keyword: ${blueprint?.primaryKeyword || 'Not specified'}
 - Secondary keywords: ${(blueprint?.secondaryKeywords || []).join(', ') || 'None'}
-- Opening paragraph (already written as the page's first body paragraph, the direct answer to the H1, appears before every section including this one): ${blueprint?.answerFirst || 'Not provided'}
 
 Company data (never invent facts beyond this):
 ${companyData || 'None provided'}
@@ -285,6 +284,9 @@ Rules:
 - Weave in the primary/secondary keywords naturally — never keyword-stuff.
 - If the data/example requirement calls for a statistic, NEVER invent a specific number, percentage, or source URL/citation. Use neutral attributive phrasing (e.g. "according to industry research," "studies of B2B buyers suggest") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic/data point is needed here>] — a later step will source and replace it. Do not fabricate a precise figure under any circumstances.
 - If the data/example requirement calls for a real example or case study and the company data above doesn't supply one, describe the KIND of example that belongs here rather than inventing a specific fabricated client, project, or result.
+- If you introduce a table, scorecard, or similar structured schema (e.g. "Area | Target | Actual | Evidence"), you MUST populate it with 5-8 real, useful illustrative rows, clearly marked as illustrative/example values (never claimed as this specific reader's real data). Never output just a header row or column schema with no populated rows — if you cannot fill it with useful illustrative data, write the equivalent information as prose or a bulleted list instead and skip the table entirely.
+- Write ONLY reader-facing content. NEVER include internal editorial, production, or review instructions in the output — for example, never write anything resembling "before publication, require review by...", "provide this framework as a downloadable checklist", "from the content team", or "the writer/editor should...". If the guidance above mentions a review step, a downloadable asset, or an internal process, either turn it into genuine reader-facing prose (e.g. a real CTA offering to request a resource) or omit it entirely — never restate an internal instruction as if it were content.
+- Do not claim the reader can download a checklist, guide, or resource from this page. No download mechanism exists here — if you want to reference an additional resource, phrase it as something the reader can ASK FOR or REQUEST (tying it to the page's own contact/CTA path), never "download."
 - ${NO_EM_DASH_INSTRUCTION}
 - Output ONLY this section's inner HTML — no prose commentary, no code fences, no heading tag.`;
 }
@@ -396,14 +398,14 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
   const validPaths = buildValidPathSet(siteProfile);
   const internalLinks = validInternalLinks(blueprint?.internalLinks, validPaths);
 
-  console.log(`${LOG} writing opening paragraph (direct GEO/AEO answer to the H1)`);
-  const answerFirstAttempt = await callWithRetry('opening paragraph', () =>
-    streamClaudeText(buildDirectAnswerPrompt({ blueprint, companyData, revisionNotes }), aiConfig, 'answer-first-generation')
-  );
-  const answerFirst = answerFirstAttempt.error
-    ? `<p><em>[Opening paragraph generation failed: ${answerFirstAttempt.error}]</em></p>`
-    : stripEmDashes(stripCodeFence(answerFirstAttempt.text));
-  console.log(`${LOG} opening paragraph ${answerFirstAttempt.error ? 'FAILED' : 'done'}`);
+  // No separate opening/answer-first paragraph — removed per explicit client
+  // direction: any free-standing paragraph between the H1 and the first H2
+  // section is unwanted, regardless of its content. Neither generated nor
+  // rendered; both renderPage.js and staticPageRenderer.js were updated the
+  // same way, and content.answerFirst is always null going forward. Saves an
+  // AI call too. Kept as a null field (not omitted) so any already-saved
+  // entry's old value is harmless if ever read.
+  const answerFirst = null;
 
   // See filterOutlineSections() above — drops any FAQ-shaped or stray
   // H1-level outline entry BEFORE writing starts, so it's never generated in

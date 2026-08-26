@@ -114,34 +114,17 @@ function scoreFromPenalties(penalties) {
 const FAILED_MARKER_RE = /\[\.\.\.failed\.\.\.\]/gi;
 const STAT_MARKER_RE = /\[STAT:[^\]]*\]/gi;
 
-// The exact "throat-clearing before the answer" openers contentWriter.js's
-// buildDirectAnswerPrompt() is explicitly told never to use — checked
-// independently here too (never trust a prompt instruction alone, same
-// "instruct AND verify" convention as contentWriter.js's own
-// stripEmDashes()). Anchored near the start of the text only (the opening
-// paragraph's first ~60 chars) — a phrase like "this article will" appearing
-// deep in body copy isn't the same defect.
-const GENERIC_OPENER_RE = /^(learning how to|this guide (explains|will)|in today'?s|if you'?re looking|if you are looking|this article will|welcome to)\b/i;
-
 // Same regex contentWriter.js's filterOutlineSections() filters BEFORE
 // writing — this is the post-generation safety net, catching an
 // older/malformed blueprint or content saved before that fix existed.
 const FAQ_HEADING_RE = /frequently asked questions|^faqs?$/i;
 
-// A loose "does this read as a question" check — not a strict grammar
-// parser. Deliberately permissive (a trailing "?" OR a leading
-// question-word) since the goal is a soft nudge (see validateSeo() below),
-// never a hard block on a title that's a genuine, natural question phrased
-// without one of these exact leading words.
-const QUESTION_LEADING_WORD_RE = /^(how|what|why|when|where|which|who|should|can|could|does|do|is|are|will)\b/i;
-function looksLikeQuestion(text) {
-  const t = String(text || '').trim();
-  return t.endsWith('?') || QUESTION_LEADING_WORD_RE.test(t);
-}
-// Page types this codebase's own plannerAgent.js treats as informational —
-// the ones the H1-as-question requirement actually applies to (CLAUDE.md's
-// own "do not force a question mark onto a comparison/landing page" caveat).
-const INFORMATIONAL_PAGE_TYPE_RE = /blog|article|guide|informational/i;
+// Internal editorial/production instructions that must never leak into
+// published reader-facing copy — the writer occasionally echoes guidance
+// text (e.g. "before publication, require review by...") as if it were real
+// content, rather than treating it as an internal note. Distinctive enough
+// phrasing that a false positive on genuine marketing copy is very unlikely.
+const EDITORIAL_INSTRUCTION_RE = /\bbefore publication\b|\brequire review by\b|\bprovide this (?:framework|checklist|guide) as\b|\bfrom the content team\b|\b(?:writer|editor) should\b/i;
 
 function validateQuality({ content }) {
   if (!content || typeof content !== 'object') {
@@ -149,20 +132,14 @@ function validateQuality({ content }) {
   }
 
   const penalties = [];
+  // No standalone opening/answer-first paragraph is expected anymore
+  // (contentWriter.js no longer generates content.answerFirst, and both
+  // renderers no longer render it even if an older entry still has one) —
+  // so there is deliberately no "missing/too short" or "generic opener"
+  // penalty for it here. answerFirstText is still computed (always '' going
+  // forward) since it's harmlessly folded into this function's word-count
+  // total below.
   const answerFirstText = stripHtml(content.answerFirst);
-  if (!answerFirstText || answerFirstText.length < 30) {
-    penalties.push({
-      message: 'opening paragraph (the direct GEO/AEO answer to the H1) is missing or too short',
-      penalty: 15,
-      recommendation: 'Write a direct, ~40-60 word answer to the H1 question as the page\'s first body paragraph.',
-    });
-  } else if (GENERIC_OPENER_RE.test(answerFirstText)) {
-    penalties.push({
-      message: `opening paragraph starts with generic introductory language instead of directly answering the H1: "${answerFirstText.slice(0, 60)}..."`,
-      penalty: 15,
-      recommendation: 'Rewrite the opening paragraph to start with the direct answer itself, not an introduction to the article.',
-    });
-  }
 
   const sections = Array.isArray(content.sections) ? content.sections : [];
   if (!sections.length) {
@@ -234,8 +211,24 @@ function validateQuality({ content }) {
   const statMarkerCount = (allText.match(STAT_MARKER_RE) || []).length;
   if (statMarkerCount) {
     penalties.push({
-      message: `${statMarkerCount} unresolved [STAT: ...] placeholder(s) found — stripped silently at render time, never sourced (CLAUDE.md §14, pipeline step 5 doesn't exist yet)`,
+      message: `${statMarkerCount} unresolved [STAT: ...] placeholder(s) found in the SAVED content — stripped at render time by both renderers (renderPage.js/staticPageRenderer.js), never sourced (CLAUDE.md §14, pipeline step 5 doesn't exist yet), so this is informational only, not a publish-blocking defect`,
       penalty: Math.min(15, statMarkerCount * 3),
+    });
+  }
+
+  // Internal editorial/production instructions (e.g. "Before publication,
+  // require review by...", "Provide this framework as a downloadable
+  // checklist.") occasionally leak into the writer's actual prose instead of
+  // being treated as an internal note — confirmed on a real generated page.
+  // The primary fix is at the prompt level (contentWriter.js's
+  // buildSectionPrompt() now explicitly forbids this); this is the
+  // safety net that catches a regression.
+  const editorialLeakCount = (allText.match(new RegExp(EDITORIAL_INSTRUCTION_RE.source, 'gi')) || []).length;
+  if (editorialLeakCount) {
+    penalties.push({
+      message: `${editorialLeakCount} internal editorial/production instruction(s) leaked into the published content (e.g. "before publication...", "provide this framework as...") — these must be reader-facing content only`,
+      penalty: Math.min(30, editorialLeakCount * 15),
+      recommendation: 'Remove the internal instruction text entirely, or rewrite it as normal reader-facing prose.',
     });
   }
 
@@ -315,39 +308,17 @@ function validateSeo({ content, blueprint, entry, siteProfile }) {
     });
   }
 
-  // H1-as-question requirement (GEO/AEO): title also becomes the page's H1
-  // (renderPage.js/staticPageRenderer.js render it verbatim), and for an
-  // informational/how-to page the H1 must represent the primary question.
-  // Scoped narrowly — CLAUDE.md's own explicit caution: never force a
-  // question mark onto a page whose real intent isn't a question
-  // (comparison/landing pages), so this only ever fires for the page types
-  // where a question genuinely applies. looksLikeQuestion() is deliberately
-  // NOT a bare "?" check (a page could easily fail that while still reading
-  // as a real question, e.g. "How Should Manufacturers Identify Growth Gaps
-  // in Sales" without the trailing mark) — it also accepts a natural
-  // interrogative leading word.
-  //
-  // This is a HARD requirement, not just a scored nudge: previously a
-  // 5-point-out-of-100 penalty inside the `seo` category (itself only 30% of
-  // the overall weighted score) could NEVER fail overall validation on its
-  // own — confirmed by direct calculation, the same class of gap this
-  // codebase already found and fixed once before for word-count overshoot
-  // (see the MAX_TOTAL_WORDS penalty rescale above). A real, checkable
-  // requirement the SEO manager explicitly asked to be enforced must not be
-  // able to silently pass through scoring dilution. `isHardRequirement:
-  // true` is read by validatePage() below and pushed into the top-level
-  // `errors` array, which now genuinely gates `valid` (previously `errors`
-  // was populated only for the "content missing entirely" case and never
-  // actually consulted when computing `valid`).
-  const h1MustBeQuestion = title && INFORMATIONAL_PAGE_TYPE_RE.test(blueprint?.pageType || entry?.page_type || '') && !looksLikeQuestion(title);
-  if (h1MustBeQuestion) {
-    penalties.push({
-      message: `meta title/H1 ("${title}") is not phrased as a question, but this is an informational page type where the H1 must represent the primary search question`,
-      penalty: 15,
-      recommendation: 'Rephrase the meta title as a natural question representing the primary search intent (e.g. "How Should...", "What Is...").',
-      isHardRequirement: true,
-    });
-  }
+  // NOTE: there is deliberately no "H1 must be phrased as a question" check
+  // here anymore. The H1 is no longer content.meta.title at all — both
+  // renderers now derive it deterministically from entry.keyword (title-cased,
+  // see staticPageRenderer.js's toTitleCase()), the exact same primary
+  // keyword/topic the URL slug already comes from. There is nothing left for
+  // an AI-output validator to catch: the H1 can no longer drift from the
+  // primary keyword by construction, not by being checked after the fact.
+  // (A prior version of this check required a QUESTION-form H1 for
+  // informational pages — reverted per explicit correction: the H1 must be
+  // the primary keyword/topic itself, not an invented question; H2/H3
+  // headings may still be questions.)
 
   // Canonical/slug consistency — the page's URL slug (renderPage.js) is
   // derived directly from entry.keyword, and blueprint.primaryKeyword is

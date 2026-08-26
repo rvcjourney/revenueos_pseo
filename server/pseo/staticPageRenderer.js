@@ -22,6 +22,46 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;');
 }
 
+// Every [STAT: ...] marker (left in place by contentWriter.js, step 4) is a
+// literal "[STAT: ...]" bracket in the writer's text — confirmed on a real
+// live WordPress page, it renders as raw, visibly-broken placeholder text.
+// renderPage.js already strips this before rendering; this renderer (the one
+// wordpressAdapter.js and the GitHub-fallback path actually use) never did —
+// a real, confirmed gap, fixed here. Same regex/behavior as renderPage.js's
+// own stripStatMarkers(), duplicated rather than shared per this codebase's
+// small-per-file-helper convention (CLAUDE.md §10).
+function stripStatMarkers(html) {
+  if (!html) return html;
+  return html
+    .replace(/\s*\[STAT:[^\]]*\]\s*/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+([.,;:!?)])/g, '$1')
+    .replace(/\(\s*\)/g, '')
+    .trim();
+}
+
+// Title-cases a raw keyword/topic string into an H1-ready heading — e.g.
+// "how to identify growth gaps in a manufacturing business" ->
+// "How to Identify Growth Gaps in a Manufacturing Business". Standard
+// AP-style title case: the first and last word are always capitalized;
+// short "minor" words (articles, coordinating conjunctions, short
+// prepositions) stay lowercase everywhere else. Deterministic and pure — no
+// AI call, no risk of drifting from the actual primary keyword the URL slug
+// is also derived from (slugifyForFile() below already uses entry.keyword
+// directly; this is the same source of truth, just formatted for display).
+const TITLE_CASE_MINOR_WORDS = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'in', 'nor', 'of', 'on', 'or', 'so', 'the', 'to', 'up', 'yet']);
+export function toTitleCase(text) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return '';
+  return words
+    .map((word, i) => {
+      const lower = word.toLowerCase();
+      if (i !== 0 && i !== words.length - 1 && TITLE_CASE_MINOR_WORDS.has(lower)) return lower;
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    })
+    .join(' ');
+}
+
 // A URL-safe slug for the committed filename — independent of
 // renderPageTsx()'s own componentName/routePath scheme, since this render
 // path never touches an existing app's routing conventions at all.
@@ -41,7 +81,7 @@ export function renderFaqHtml(faq) {
       (f) => `
       <details class="faq-item">
         <summary><strong>${escapeHtml(f.question)}</strong></summary>
-        <div class="faq-answer">${applyBodyFontSize(f.answerHtml || '')}</div>
+        <div class="faq-answer">${applyBodyFontSize(stripStatMarkers(f.answerHtml || ''))}</div>
       </details>`
     )
     .join('\n');
@@ -94,7 +134,7 @@ function buildCtaHtml(cta) {
   return `
     <section class="pseo-cta">
       ${cta.headline ? `<h2>${escapeHtml(cta.headline)}</h2>` : ''}
-      ${applyBodyFontSize(cta.bodyHtml || '')}
+      ${applyBodyFontSize(stripStatMarkers(cta.bodyHtml || ''))}
       ${cta.primaryActionPath ? `<a class="pseo-cta-button" href="${escapeHtml(cta.primaryActionPath)}">Learn more</a>` : ''}
     </section>`;
 }
@@ -148,18 +188,18 @@ function applyBodyFontSize(html) {
 // there's still only one place that knows how to turn contentWriter.js's
 // output shape into FAQ/CTA HTML — never a third, hand-copied version.
 export function renderContentBodyHtml(content = {}) {
-  // Deliberately NO distinct class/styling — this is the page's literal
-  // first body paragraph (a direct GEO/AEO answer to the H1), not a
-  // separately-styled lead/intro block. Rendering it as a plain <p> with no
-  // class is also what prevents a destination WordPress theme's own CSS from
-  // being able to single it out and apply unwanted styling (e.g. a
-  // background highlight) to just this one paragraph — the exact real
-  // production issue this fix addresses.
-  const leadHtml = content.answerFirst ? `<p>${applyBodyFontSize(content.answerFirst)}</p>` : '';
+  // Never rendered — removed per explicit client direction: no free-standing
+  // paragraph between the H1 (the WordPress post title) and the first H2
+  // section, regardless of content. contentWriter.js no longer generates
+  // content.answerFirst either (always null going forward), but this stays
+  // unconditional so an OLDER already-saved entry that still has a real
+  // value here also stops showing it the next time this page is
+  // re-rendered/republished.
+  const leadHtml = '';
   const sectionsHtml = filterFaqLikeSections(content.sections)
     .map((s) => {
       const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
-      return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${applyBodyFontSize(s.bodyHtml || '')}\n</section>`;
+      return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${applyBodyFontSize(stripStatMarkers(s.bodyHtml || ''))}\n</section>`;
     })
     .join('\n');
   const body = [leadHtml, sectionsHtml, renderFaqHtml(content.faq), buildCtaHtml(content.cta)].filter(Boolean).join('\n');
@@ -177,14 +217,21 @@ export function renderContentBodyHtml(content = {}) {
 // "content is what it is, render what's there" convention as
 // renderPageTsx().
 export function renderStaticHtmlPage({ content = {}, entry = {}, companyName }) {
+  // `title` (the <title> tag / meta title / JSON-LD headline) can stay
+  // AI-written/SEO-optimized — that's a legitimate separate concern. The H1
+  // is a DIFFERENT value: it must reliably be the primary keyword/topic
+  // (entry.keyword), never an AI-generated field that could drift from it —
+  // the same source of truth slugifyForFile() below already uses for the
+  // URL. See toTitleCase()'s own comment above.
   const title = content?.meta?.title || entry?.keyword || 'Untitled Page';
+  const h1Title = toTitleCase(entry?.keyword) || title;
   const description = content?.meta?.description || '';
   const fileSlug = slugifyForFile(entry?.keyword || title);
 
   const sectionsHtml = filterFaqLikeSections(content.sections)
     .map((s) => {
       const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
-      return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${s.bodyHtml || ''}\n</section>`;
+      return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${stripStatMarkers(s.bodyHtml || '')}\n</section>`;
     })
     .join('\n');
 
@@ -192,7 +239,7 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName }) 
     ? `
     <section class="pseo-cta">
       ${content.cta.headline ? `<h2>${escapeHtml(content.cta.headline)}</h2>` : ''}
-      ${content.cta.bodyHtml || ''}
+      ${stripStatMarkers(content.cta.bodyHtml || '')}
       ${content.cta.primaryActionPath ? `<a class="pseo-cta-button" href="${escapeHtml(content.cta.primaryActionPath)}">Learn more</a>` : ''}
     </section>`
     : '';
@@ -244,8 +291,7 @@ ${renderFaqJsonLd(content.faq)}
 <main class="pseo-page">
   <div class="pseo-meta">Published ${escapeHtml(publishedAt.slice(0, 10))}${companyName ? ` &middot; ${escapeHtml(companyName)}` : ''}</div>
   <div class="pseo-hero">
-    <h1>${escapeHtml(title)}</h1>
-    ${content.answerFirst ? `<p>${content.answerFirst}</p>` : ''}
+    <h1>${escapeHtml(h1Title)}</h1>
   </div>
   ${sectionsHtml}
   ${renderFaqHtml(content.faq)}

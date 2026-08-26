@@ -447,6 +447,24 @@ test('wordpress: deployToWordpressTarget updates the existing post in place on r
   assert.match(result.message, /Updated/);
 });
 
+test('wordpress: the posted post title is the title-cased primary keyword, never the AI-generated content.meta.title (SEO manager fix — WordPress renders this title as the H1)', async () => {
+  let postedBody = null;
+  const fetchImpl = async (url, opts) => {
+    if (url.includes('/posts?slug=')) return jsonRes(200, []);
+    if (opts?.body) postedBody = JSON.parse(opts.body);
+    return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
+  };
+  const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
+  const content = { ...SAMPLE_CONTENT, meta: { ...SAMPLE_CONTENT.meta, title: 'What Does a Manufacturing Growth Gap Look Like?' } };
+  await deployToWordpressTarget({
+    target: t,
+    entry: { keyword: 'how to identify growth gaps in a manufacturing business' },
+    content,
+    fetchImpl,
+  });
+  assert.equal(postedBody.title, 'How to Identify Growth Gaps in a Manufacturing Business');
+});
+
 test('wordpress: deployToWordpressTarget fails cleanly when WordPress rejects the publish request (deployment failure)', async () => {
   const fetchImpl = async (url) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, []);

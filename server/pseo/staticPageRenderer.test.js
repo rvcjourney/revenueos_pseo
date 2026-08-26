@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renderFaqHtml, renderContentBodyHtml, renderStaticHtmlPage, slugifyForFile } from './staticPageRenderer.js';
+import { renderFaqHtml, renderContentBodyHtml, renderStaticHtmlPage, slugifyForFile, toTitleCase } from './staticPageRenderer.js';
 
 // No test file existed for this module before — a real gap: a live bug
 // (renderFaqHtml() calling an undefined function, a ReferenceError on every
@@ -38,7 +38,6 @@ test('renderContentBodyHtml (the WordPress post-content path) never throws and i
   assert.doesNotThrow(() => {
     html = renderContentBodyHtml(SAMPLE_CONTENT);
   });
-  assert.ok(html.includes('Lead paragraph text here'));
   assert.ok(html.includes('Section body text'));
   assert.ok(html.includes('How fast is delivery?'));
   assert.ok(html.includes('Get a quote'));
@@ -49,19 +48,11 @@ test('renderContentBodyHtml applies a real, scoped font-size to body paragraphs 
   // At least one styled <p> per real content area (section body, FAQ
   // answer, CTA body) — this is what actually overrides a destination
   // WordPress theme's own paragraph styling, confirmed necessary via live
-  // testing (staticPageRenderer.js's own module comment). The lead's own
-  // outer <p class="pseo-lead"> wrapper is deliberately excluded from this
-  // count: content.answerFirst already arrives as its own <p>...</p> string
-  // (contentWriter.js's own contract), so wrapping it in another <p> nests
-  // two <p> tags — a pre-existing, harmless quirk (browsers auto-close the
-  // outer one) — and only the INNER, visible paragraph is what actually
-  // needs (and gets) the font-size.
+  // testing (staticPageRenderer.js's own module comment). content.answerFirst
+  // is never rendered at all anymore (per explicit client direction), so
+  // there's no lead paragraph to account for here.
   const styledPTags = html.match(/<p[^>]*font-size\s*:\s*1\.125rem[^>]*>/g) || [];
   assert.ok(styledPTags.length >= 3, `expected at least 3 styled <p> tags (section/FAQ/CTA), found ${styledPTags.length}`);
-
-  // The lead's own inner, visible paragraph (from content.answerFirst) must
-  // still end up styled despite the nesting.
-  assert.ok(/<p[^>]*font-size\s*:\s*1\.125rem[^>]*>Lead paragraph text here/.test(html), 'the lead\'s visible inner paragraph must be styled');
 
   const liTags = html.match(/<li\b[^>]*>/g) || [];
   assert.ok(liTags.length >= 1);
@@ -90,7 +81,6 @@ test('renderStaticHtmlPage never throws and produces a complete standalone docum
   assert.ok(result.html.startsWith('<!doctype html>'));
   assert.ok(result.html.includes('<h1>'));
   assert.equal(result.fileSlug, 'best-cnc-machining');
-  assert.ok(result.html.includes('Lead paragraph text here'));
 });
 
 test('renderStaticHtmlPage sets an explicit body font-size without touching heading sizes', () => {
@@ -106,6 +96,41 @@ test('slugifyForFile produces a URL-safe, keyword-based slug', () => {
   assert.equal(slugifyForFile('Best CNC Machining Services!'), 'best-cnc-machining-services');
   assert.equal(slugifyForFile(''), 'page');
   assert.equal(slugifyForFile(undefined), 'page');
+});
+
+// ---- toTitleCase() — SEO manager's exact requirement: H1 = primary
+// keyword/topic, title-cased, never an AI-invented question ----
+
+test('toTitleCase: the SEO manager\'s own exact example', () => {
+  assert.equal(toTitleCase('how to identify growth gaps in a manufacturing business'), 'How to Identify Growth Gaps in a Manufacturing Business');
+});
+
+test('toTitleCase: minor words (a, in, to, the, for, ...) stay lowercase except first/last word', () => {
+  assert.equal(toTitleCase('what is the best crm software for real estate companies'), 'What Is the Best Crm Software for Real Estate Companies');
+  // A minor word ("a") as the FIRST word is still capitalized; a mid-sentence
+  // "the"/"to" stay lowercase. Acronyms (cnc) are not specially preserved —
+  // a known, acceptable limitation of this deterministic, non-NLP approach.
+  assert.equal(toTitleCase('a guide to the cnc machining process'), 'A Guide to the Cnc Machining Process');
+});
+
+test('toTitleCase: a minor word as the FIRST or LAST word is still capitalized', () => {
+  assert.equal(toTitleCase('to be or not to be'), 'To Be or Not to Be');
+});
+
+test('toTitleCase: handles empty/missing input gracefully', () => {
+  assert.equal(toTitleCase(''), '');
+  assert.equal(toTitleCase(undefined), '');
+  assert.equal(toTitleCase(null), '');
+});
+
+test('renderStaticHtmlPage: H1 is the title-cased entry.keyword, never the AI-generated meta.title', () => {
+  const content = { ...SAMPLE_CONTENT, meta: { title: 'An Unrelated AI-Generated Title', description: 'A guide.' } };
+  const { html } = renderStaticHtmlPage({ content, entry: { keyword: 'how to identify growth gaps in a manufacturing business' } });
+  assert.match(html, /<h1>How to Identify Growth Gaps in a Manufacturing Business<\/h1>/);
+  // content.meta.title legitimately still reaches the <title> tag/JSON-LD
+  // headline (a separate, still-AI-written SEO concern) — the requirement
+  // is only that it's never the <h1> content itself.
+  assert.ok(!/<h1>An Unrelated AI-Generated Title<\/h1>/.test(html), 'the H1 must never come from the AI-generated meta.title');
 });
 
 // ---- SEO-manager-driven pipeline fix ----
@@ -143,11 +168,11 @@ test('renderContentBodyHtml: an FAQ-shaped section (the real production bug) is 
   assert.ok(!html.includes('This must not render'));
 });
 
-test('renderStaticHtmlPage: the answer-first paragraph carries no distinguishing "lead" class', () => {
+test('renderStaticHtmlPage: content.answerFirst is never rendered at all (no starting paragraph before the first section)', () => {
   const { html } = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'best cnc machining' } });
   assert.ok(!/class="lead"/.test(html));
   assert.ok(!html.includes('pseo-lead'));
-  assert.ok(html.includes('Lead paragraph text here'), 'the text itself must still render, just unstyled');
+  assert.ok(!html.includes('Lead paragraph text here'), 'per explicit client direction, no starting paragraph at all');
 });
 
 test('renderStaticHtmlPage: an FAQ-shaped section is filtered out, leaving exactly one FAQ heading', () => {

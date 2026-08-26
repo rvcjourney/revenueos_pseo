@@ -445,13 +445,13 @@ test('FAQ uniqueness — genuinely different FAQ questions across pages are neve
 // ---- SEO-manager-driven pipeline fix: generic openers, duplicate FAQ
 // headings, and H1-as-question ----
 
-test('a generic introductory opener (instead of a direct answer) is flagged', () => {
+test('content.answerFirst is never scored — no penalty for a "generic opener," missing, or otherwise, since it is never rendered', () => {
   const content = buildValidContent({
     answerFirst: `<p>Learning how to choose CNC machining services starts with understanding your tolerances. ${FILLER}</p>`,
   });
   const result = validatePage({ content, blueprint: BLUEPRINT, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
 
-  assert.ok(result.quality.issues.some((i) => i.includes('generic introductory language')));
+  assert.ok(!result.quality.issues.some((i) => i.includes('generic introductory language')));
 });
 
 test('a direct-answer opening (no generic opener) is never flagged', () => {
@@ -489,67 +489,51 @@ test('normal body sections with no FAQ-shaped heading are never flagged for FAQ 
   assert.ok(!result.quality.issues.some((i) => i.includes('duplicate the FAQ heading')));
 });
 
-test('H1-as-question is a HARD requirement: an informational page with a non-question title FAILS validation outright, even though everything else is otherwise perfect', () => {
+// H1-as-a-question is deliberately NOT validated at all anymore (reverted):
+// the H1 is no longer content.meta.title — both renderers now derive it
+// deterministically from entry.keyword (see staticPageRenderer.js's
+// toTitleCase()), so there's nothing left for an AI-output validator to
+// catch. These tests confirm a non-question meta.title never gets flagged
+// or fails validation, for any page type.
+test('a non-question meta.title is never flagged or hard-failed, on any page type (H1 is derived from entry.keyword, not meta.title, so this is not a validation concern anymore)', () => {
   const content = buildValidContent({ meta: { title: 'CNC Machining Services Overview', description: buildValidContent().meta.description } });
-  const informationalBlueprint = { primaryKeyword: 'cnc machining services', pageType: 'blog' };
-  const result = validatePage({ content, blueprint: informationalBlueprint, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
-
-  // The whole point of this test: a single, narrow scored penalty (15/100
-  // inside just the `seo` category, itself only 30% of the overall weighted
-  // score) mathematically cannot drop the overall score below the 70
-  // threshold when every other category is otherwise perfect — confirmed by
-  // direct calculation before this fix. `valid` must still be false, because
-  // `errors` now gates it directly, independent of the score.
-  assert.equal(result.valid, false, 'a non-question H1 on an informational page must fail validation, not just lose a few points');
-  assert.ok(result.score >= DEFAULT_VALIDATION_THRESHOLD, 'sanity check: the weighted score alone would otherwise still pass, proving the hard gate is what actually catches this');
-  assert.ok(result.errors.some((e) => e.includes('not phrased as a question')));
-  assert.ok(result.seo.issues.some((i) => i.includes('not phrased as a question')));
+  for (const pageType of ['blog', 'article', 'guide', 'comparison', 'landing', undefined]) {
+    const result = validatePage({
+      content,
+      blueprint: { primaryKeyword: 'cnc machining services', pageType },
+      siteProfile: SITE_PROFILE,
+      entry: ENTRY,
+      companyDataText: COMPANY_DATA_TEXT,
+    });
+    assert.equal(result.valid, true, `pageType=${pageType} should not affect validity`);
+    assert.equal(result.errors.length, 0);
+    assert.ok(!result.seo.issues.some((i) => i.includes('not phrased as a question')));
+  }
 });
 
-test('H1-as-question: a question-form title on an informational page passes cleanly', () => {
+// ---- Editorial-instruction leak (SEO-manager-driven fix) ----
+
+test('an internal editorial/production instruction leaking into a section is flagged', () => {
   const content = buildValidContent({
-    meta: { title: 'How Should Aerospace Buyers Choose a CNC Machining Partner?', description: buildValidContent().meta.description },
+    sections: [
+      { heading: 'Why Choose Our CNC Machining Services', level: 'h2', bodyHtml: `<p>${FILLER}</p>` },
+      { heading: 'Materials and Capabilities', level: 'h2', bodyHtml: `<p>${FILLER} Before publication, require review by a named engineering specialist.</p>` },
+    ],
   });
-  const informationalBlueprint = { primaryKeyword: 'cnc machining services', pageType: 'blog' };
-  const result = validatePage({ content, blueprint: informationalBlueprint, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
+  const result = validatePage({ content, blueprint: BLUEPRINT, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
 
-  assert.equal(result.valid, true);
-  assert.equal(result.errors.length, 0);
-  assert.ok(!result.seo.issues.some((i) => i.includes('not phrased as a question')));
+  assert.ok(result.quality.issues.some((i) => i.includes('editorial/production instruction')));
 });
 
-test('H1-as-question: a question-form title WITHOUT a trailing "?" still passes (not a literal question-mark check)', () => {
-  const content = buildValidContent({
-    meta: { title: 'How Should Aerospace Buyers Choose a CNC Machining Partner', description: buildValidContent().meta.description },
-  });
-  const informationalBlueprint = { primaryKeyword: 'cnc machining services', pageType: 'blog' };
-  const result = validatePage({ content, blueprint: informationalBlueprint, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
-
-  assert.equal(result.valid, true);
-  assert.ok(!result.seo.issues.some((i) => i.includes('not phrased as a question')));
-});
-
-test('H1-as-question: a non-question title on a comparison/landing page type is never flagged (do not force a question mark)', () => {
-  const content = buildValidContent(); // "CNC Machining Services for Aerospace and Industrial Parts" — not a question
-  const comparisonBlueprint = { primaryKeyword: 'cnc machining services', pageType: 'comparison' };
-  const result = validatePage({ content, blueprint: comparisonBlueprint, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
-
-  assert.equal(result.valid, true);
-  assert.equal(result.errors.length, 0);
-  assert.ok(!result.seo.issues.some((i) => i.includes('not phrased as a question')));
-});
-
-test('H1-as-question: no pageType at all (legacy blueprint) is never flagged', () => {
+test('normal body content with no editorial-instruction phrasing is never flagged', () => {
   const result = validatePage({
     content: buildValidContent(),
-    blueprint: BLUEPRINT, // { primaryKeyword: ... } — no pageType
+    blueprint: BLUEPRINT,
     siteProfile: SITE_PROFILE,
     entry: ENTRY,
     companyDataText: COMPANY_DATA_TEXT,
   });
-  assert.equal(result.valid, true);
-  assert.equal(result.errors.length, 0);
-  assert.ok(!result.seo.issues.some((i) => i.includes('not phrased as a question')));
+  assert.ok(!result.quality.issues.some((i) => i.includes('editorial/production instruction')));
 });
 
 test('FAQ uniqueness — a page is never compared against its own FAQ (self-match excluded)', () => {

@@ -225,6 +225,52 @@ export async function finalizeKeywordsPseo({ projectId, planId, entryIds }) {
   return data;
 }
 
+// Loads one entry's already-generated content for editing (server/pseo/
+// pseoRoutes.js's GET /entry-content/:entryId). 400s if the entry hasn't
+// been published/generated yet.
+export async function fetchEntryContent(entryId) {
+  const res = await fetch(`${API_BASE}/api/pseo/entry-content/${entryId}`, { headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load page content');
+  return data;
+}
+
+// Saves an edited content object back onto the entry — a plain draft save,
+// never auto-publishes. Returns { ok, content }.
+export async function saveEntryContent(entryId, content) {
+  const res = await fetch(`${API_BASE}/api/pseo/entry-content/${entryId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ content }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to save changes');
+  return data;
+}
+
+// Regenerates ONE piece of already-written content (sectionId: "answerFirst",
+// "cta", "section:<index>", or "faq:<index>") via one AI call. Returns the
+// FULL, already-merged content object under `content` — replace local state
+// with it wholesale rather than splicing the piece back in by hand.
+export async function regenerateEntrySection({ entryId, sectionId, instruction }) {
+  const res = await fetch(`${API_BASE}/api/pseo/regenerate-section`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ entryId, sectionId, instruction }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to regenerate');
+  return data;
+}
+
+// Deletes a project and everything under it (server/routes/projects.js).
+export async function deleteProject(projectId) {
+  const res = await fetch(`${API_BASE}/api/projects/${projectId}`, { method: 'DELETE', headers: await authHeaders() });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to delete project');
+  return data;
+}
+
 // Polled by pages/PseoAgentRun.jsx to drive the sequential-progress UI.
 // Returns { project, publishTarget, plan, entries, running }.
 export async function fetchAutoRunStatus(projectId) {
