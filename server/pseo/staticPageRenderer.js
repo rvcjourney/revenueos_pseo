@@ -50,11 +50,27 @@ function stripStatMarkers(html) {
 // is also derived from (slugifyForFile() below already uses entry.keyword
 // directly; this is the same source of truth, just formatted for display).
 const TITLE_CASE_MINOR_WORDS = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'in', 'nor', 'of', 'on', 'or', 'so', 'the', 'to', 'up', 'yet']);
+
+// A token that's already fully uppercase in the ORIGINAL text (e.g. "AI",
+// "API", "CRM", "B2B", "SEO") is preserved exactly as written, instead of
+// being lowercased then re-capitalized down to just its first letter (the
+// old behavior turned "AI" into "Ai" — confirmed on a real generated page:
+// keyword "AI company search" rendered as H1 "Ai Company Search"). Generic
+// on purpose, no hardcoded acronym list: any word that is its own uppercase
+// form AND differs from its own lowercase form (i.e. contains at least one
+// letter) is treated as a deliberate acronym. A word with no letters at all
+// (e.g. "2024") has toUpperCase()===toLowerCase()===itself and is correctly
+// excluded, falling through to the normal path below unaffected.
+function isAllCapsAcronym(word) {
+  return word === word.toUpperCase() && word !== word.toLowerCase();
+}
+
 export function toTitleCase(text) {
   const words = String(text || '').trim().split(/\s+/).filter(Boolean);
   if (!words.length) return '';
   return words
     .map((word, i) => {
+      if (isAllCapsAcronym(word)) return word;
       const lower = word.toLowerCase();
       if (i !== 0 && i !== words.length - 1 && TITLE_CASE_MINOR_WORDS.has(lower)) return lower;
       return lower.charAt(0).toUpperCase() + lower.slice(1);

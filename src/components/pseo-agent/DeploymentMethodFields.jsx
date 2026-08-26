@@ -68,7 +68,15 @@ export function isDeploymentFormComplete(method, forms) {
   if (method === 'vercel') return Boolean(forms.vercel.projectId.trim() && forms.vercel.token.trim());
   if (method === 'vps') {
     const f = forms.vps;
-    return Boolean(f.sshHost.trim() && f.sshUsername.trim() && f.remotePath.trim() && f.hostKeyFingerprint.trim() && f.token.trim());
+    // pageUrlTemplate is now REQUIRED, not optional — the backend
+    // (vpsAdapter.js's verifyViaSftp()) refuses to connect a target without
+    // one, since remotePath alone (a server-side filesystem path) can never
+    // be turned into the public URL needed to verify a page actually went
+    // live. A target saved without it would otherwise upload successfully
+    // via SFTP and then run a guaranteed-to-fail 8-minute live-check.
+    return Boolean(
+      f.sshHost.trim() && f.sshUsername.trim() && f.remotePath.trim() && f.hostKeyFingerprint.trim() && f.pageUrlTemplate.trim() && f.token.trim()
+    );
   }
   if (method === 'wordpress') {
     const f = forms.wordpress;
@@ -148,6 +156,7 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
             value={forms.vps.remotePath}
             onChange={set('vps', 'remotePath')}
             disabled={disabled}
+            helperText="The server-side FILESYSTEM directory pages are uploaded to via SFTP — not a URL. Set the public URL separately below."
           />
           <Field
             label="Host key fingerprint"
@@ -158,11 +167,12 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
             helperText="Get this with: ssh-keyscan <host> | ssh-keygen -lf -"
           />
           <Field
-            label="Page URL template (optional)"
-            placeholder="https://mysite.com/insights/{slug}"
+            label="Page URL template"
+            placeholder="https://mysite.com/{filename}"
             value={forms.vps.pageUrlTemplate}
             onChange={set('vps', 'pageUrlTemplate')}
             disabled={disabled}
+            helperText='Required. This is the PUBLIC BROWSER URL the page is actually served at — never the same as "Remote path" above, which is only the server-side filesystem location the file is uploaded to. Use {filename} for the exact uploaded file (e.g. "my-page.html"), or {slug} for the bare slug with no extension.'
           />
           <Field
             label="SSH private key"

@@ -256,6 +256,31 @@ export function decidePublishVerificationOutcome({ verify, expectedUrl, publishR
   return { live: false, fields: { generation_status: 'committed', generation_error: errMsg } };
 }
 
+// Decides the URL to live-check against, given an adapter's own publish
+// result and which target method produced it. Extracted as a pure function
+// (no network/Supabase I/O) so this exact decision can be unit-tested
+// directly — same convention as decidePublishVerificationOutcome() below.
+//
+// deriveExpectedLiveUrl()'s source_url+filePath convention (liveCheck.js) is
+// specific to the GitHub external-target publisher's own pseo-pages/<slug>.html
+// file layout, where `filePath` IS itself a URL-shaped route. It must NEVER
+// be applied to any other method's `filePath` — confirmed a real production
+// bug for 'vps': that adapter's `filePath` is a server-side FILESYSTEM path
+// (e.g. "/var/www/example-pseo/page.html"), and blindly concatenating it
+// onto the site's domain produced a URL that could never resolve
+// ("https://example.com/var/www/example-pseo/page.html"), guaranteeing an
+// 8-minute live-check timeout on every single publish. Every non-github
+// adapter (vps/vercel/wordpress) is now REQUIRED to report its own real
+// public `url` directly (vpsAdapter.js's resolveVpsPublicUrl(), Vercel's own
+// deployment URL, WordPress's real post permalink) — if it doesn't, there is
+// no safe way to guess one, so the caller skips live-check entirely rather
+// than checking a wrong URL (see the `else` branch below).
+export function resolveExpectedLiveUrl({ publishResult, targetMethod, sourceUrl }) {
+  if (publishResult?.url) return publishResult.url;
+  if (targetMethod === 'github') return deriveExpectedLiveUrl(sourceUrl, publishResult?.filePath);
+  return null;
+}
+
 export async function publishToVerifiedTarget({ target, project, entry, content, blueprint, logTag }) {
   console.log(`${logTag} publishing via connected target — method=${target.method} projectId=${project.id}`);
   const publishResult = await publishViaTarget({ target, project, entry, content, blueprint });
@@ -281,11 +306,10 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
 
   const sourceUrl = project?.source_url || null;
   // Prefer the adapter's OWN reported URL (Vercel's deployment URL, a
-  // WordPress post's real permalink, or a configured pageUrlTemplate) —
-  // deriveExpectedLiveUrl()'s source_url+filePath convention is specific to
-  // the GitHub external-target publisher's own pseo-pages/ file layout, and
-  // is only used as a fallback for that method.
-  const expectedUrl = publishResult.url || deriveExpectedLiveUrl(sourceUrl, publishResult.filePath);
+  // WordPress post's real permalink, or a resolved VPS pageUrlTemplate) —
+  // see resolveExpectedLiveUrl()'s own comment above for why the
+  // deriveExpectedLiveUrl() fallback is scoped to the 'github' method only.
+  const expectedUrl = resolveExpectedLiveUrl({ publishResult, targetMethod: target.method, sourceUrl });
 
   let verify;
   if (expectedUrl) {

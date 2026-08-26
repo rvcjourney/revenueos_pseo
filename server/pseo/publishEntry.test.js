@@ -1,6 +1,58 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decidePublishVerificationOutcome } from './publishEntry.js';
+import { decidePublishVerificationOutcome, resolveExpectedLiveUrl } from './publishEntry.js';
+
+// resolveExpectedLiveUrl() — the fix for a confirmed production bug: a VPS
+// publish's `filePath` is a server-side FILESYSTEM path (e.g.
+// "/var/www/quickicp-pseo/ai-company-search.html"), but the old code always
+// fell back to deriveExpectedLiveUrl(sourceUrl, filePath) whenever an
+// adapter didn't report its own `url` — a fallback that only makes sense for
+// the GitHub external-target publisher's own pseo-pages/<slug>.html file
+// layout, where `filePath` genuinely IS a URL-shaped route. Applied to a VPS
+// filesystem path, it produced
+// "https://www.quickicp.com/var/www/quickicp-pseo/ai-company-search.html" —
+// a URL that can never resolve, guaranteeing every VPS publish's live-check
+// times out after 8 minutes. These tests pin the fix down directly: the
+// fallback is now scoped to 'github' only.
+
+test('resolveExpectedLiveUrl: prefers the adapter\'s own reported url, regardless of method', () => {
+  const url = resolveExpectedLiveUrl({
+    publishResult: { url: 'https://www.quickicp.com/ai-company-search.html', filePath: '/var/www/quickicp-pseo/ai-company-search.html' },
+    targetMethod: 'vps',
+    sourceUrl: 'https://www.quickicp.com',
+  });
+  assert.equal(url, 'https://www.quickicp.com/ai-company-search.html');
+});
+
+test('resolveExpectedLiveUrl: the QuickICP regression — a VPS filesystem filePath is NEVER glued onto sourceUrl when url is missing', () => {
+  const url = resolveExpectedLiveUrl({
+    publishResult: { url: null, filePath: '/var/www/quickicp-pseo/ai-company-search.html' },
+    targetMethod: 'vps',
+    sourceUrl: 'https://www.quickicp.com',
+  });
+  // Must be null (skip live-check), never the malformed concatenation.
+  assert.equal(url, null);
+});
+
+test('resolveExpectedLiveUrl: the deriveExpectedLiveUrl fallback still applies for the github method, unchanged', () => {
+  const url = resolveExpectedLiveUrl({
+    publishResult: { url: null, filePath: '/pseo-pages/best-cnc-guide.html' },
+    targetMethod: 'github',
+    sourceUrl: 'https://myshop.example',
+  });
+  assert.equal(url, 'https://myshop.example/pseo-pages/best-cnc-guide.html');
+});
+
+test('resolveExpectedLiveUrl: no url and no method-specific fallback (e.g. wordpress/vercel with a missing url) resolves to null, never a guess', () => {
+  assert.equal(
+    resolveExpectedLiveUrl({ publishResult: { url: null, filePath: null }, targetMethod: 'wordpress', sourceUrl: 'https://myshop.example' }),
+    null
+  );
+  assert.equal(
+    resolveExpectedLiveUrl({ publishResult: { url: null, filePath: 'my-site.vercel.app' }, targetMethod: 'vercel', sourceUrl: null }),
+    null
+  );
+});
 
 // decidePublishVerificationOutcome() is the pure "given verifyPageLive()'s
 // own result, what should be written to lpb_pseo_entries, and is this page

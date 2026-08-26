@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { encryptCredential } from '../../lib/credentialsCrypto.js';
 import { verifyVercelTarget, deployToVercelTarget } from './vercelAdapter.js';
 import { EventEmitter } from 'node:events';
-import { verifyVpsTarget, deployToVpsTarget, computeSha256Fingerprint, resolveContainedRemoteFile } from './vpsAdapter.js';
+import { verifyVpsTarget, deployToVpsTarget, computeSha256Fingerprint, resolveContainedRemoteFile, resolveVpsPublicUrl } from './vpsAdapter.js';
 import { verifyWordpressTarget, deployToWordpressTarget, fetchWithAuth } from './wordpressAdapter.js';
 import { verifyTargetCredentials, publishViaTarget, SUPPORTED_METHODS } from '../publishTargets.js';
 
@@ -276,11 +276,17 @@ function makeFakeSshClientFactory({ hostKey = FAKE_HOST_KEY, statResult, statErr
   };
 }
 
+// pageUrlTemplate included by default so every existing test below still
+// reaches its OWN intended failure point (host-key mismatch, write failure,
+// path-escape, etc.) rather than being short-circuited by the new
+// pageUrlTemplate-required gate — see the dedicated "pageUrlTemplate is
+// required" tests further down for that gate's own coverage.
 const SFTP_BASE_CONFIG = {
   sshHost: 'my-vps.example',
   sshUsername: 'deploy',
   remotePath: '/var/www/pseo-pages',
   hostKeyFingerprint: CORRECT_FINGERPRINT,
+  pageUrlTemplate: 'https://mysite.com/{filename}',
 };
 
 test('vps SFTP: computeSha256Fingerprint produces the standard OpenSSH "SHA256:<base64>" format, deterministically', () => {
@@ -298,6 +304,31 @@ test('vps SFTP: resolveContainedRemoteFile builds <remotePath>/<slug>.html and r
   assert.equal(resolveContainedRemoteFile('/var/www/pseo-pages', '../../etc/passwd'), null);
 });
 
+// ---- resolveVpsPublicUrl() — the fix for the confirmed production bug:
+// live-check was constructing "https://www.quickicp.com/var/www/quickicp-pseo/
+// ai-company-search.html" (a filesystem path glued onto the domain) instead
+// of "https://www.quickicp.com/ai-company-search.html" ----
+
+test('vps SFTP: resolveVpsPublicUrl — the exact confirmed QuickICP regression (remotePath is filesystem, pageUrlTemplate is the public URL)', () => {
+  const url = resolveVpsPublicUrl({ pageUrlTemplate: 'https://www.quickicp.com/{filename}', slug: 'ai-company-search' });
+  assert.equal(url, 'https://www.quickicp.com/ai-company-search.html');
+  // Must NEVER produce the malformed URL a filesystem-path fallback built.
+  assert.notEqual(url, 'https://www.quickicp.com/var/www/quickicp-pseo/ai-company-search.html');
+});
+
+test('vps SFTP: resolveVpsPublicUrl supports {slug} (no extension) for consistency with every other adapter\'s pageUrlTemplate convention', () => {
+  assert.equal(
+    resolveVpsPublicUrl({ pageUrlTemplate: 'https://mysite.com/insights/{slug}', slug: 'best-cnc-machining' }),
+    'https://mysite.com/insights/best-cnc-machining'
+  );
+});
+
+test('vps SFTP: resolveVpsPublicUrl returns null with no template configured — never guesses a URL from remotePath', () => {
+  assert.equal(resolveVpsPublicUrl({ pageUrlTemplate: null, slug: 'ai-company-search' }), null);
+  assert.equal(resolveVpsPublicUrl({ pageUrlTemplate: undefined, slug: 'ai-company-search' }), null);
+  assert.equal(resolveVpsPublicUrl({ pageUrlTemplate: '', slug: 'ai-company-search' }), null);
+});
+
 test('vps SFTP: verifyVpsTarget requires an absolute remotePath, a fingerprint, and a private key before ever connecting', async () => {
   const missingPath = await verifyVpsTarget({ config: { ...SFTP_BASE_CONFIG, remotePath: 'relative/path' }, token: 'key' });
   assert.equal(missingPath.ok, false);
@@ -310,6 +341,21 @@ test('vps SFTP: verifyVpsTarget requires an absolute remotePath, a fingerprint, 
   const missingKey = await verifyVpsTarget({ config: SFTP_BASE_CONFIG, token: null });
   assert.equal(missingKey.ok, false);
   assert.match(missingKey.error, /private key/i);
+});
+
+test('vps SFTP: verifyVpsTarget requires pageUrlTemplate before ever connecting, with an error distinguishing it from remotePath', async () => {
+  const { pageUrlTemplate, ...configWithoutTemplate } = SFTP_BASE_CONFIG;
+  let connected = false;
+  const sshClientFactory = () => {
+    connected = true;
+    return makeFakeSshClientFactory({})();
+  };
+  const result = await verifyVpsTarget({ config: configWithoutTemplate, token: 'fake-private-key-pem', sshClientFactory });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /pageUrlTemplate/);
+  assert.match(result.error, /filesystem/i);
+  assert.match(result.error, /public/i);
+  assert.equal(connected, false); // fails BEFORE ever opening an SSH connection
 });
 
 test('vps SFTP: verifyVpsTarget succeeds when the host key matches and remotePath is a real directory', async () => {
@@ -342,6 +388,49 @@ test('vps SFTP: deployToVpsTarget uploads the rendered page via SFTP to the corr
   assert.equal(result.provider, 'vps');
   assert.equal(result.filePath, '/var/www/pseo-pages/best-cnc-machining.html');
   assert.equal(result.url, 'https://mysite.com/insights/best-cnc-machining');
+});
+
+// ---- The exact confirmed production regression: SFTP writes to a
+// FILESYSTEM path, but the reported `url` must be the real PUBLIC URL, never
+// that filesystem path concatenated onto the domain ----
+
+test('vps SFTP: deployToVpsTarget — QuickICP regression — remotePath is filesystem, pageUrlTemplate resolves the real public URL', async () => {
+  const sshClientFactory = makeFakeSshClientFactory({});
+  const t = target('vps', {
+    sshHost: '72.60.99.90',
+    sshUsername: 'deploy',
+    remotePath: '/var/www/quickicp-pseo',
+    hostKeyFingerprint: CORRECT_FINGERPRINT,
+    pageUrlTemplate: 'https://www.quickicp.com/{filename}',
+  });
+  const result = await deployToVpsTarget({ target: t, entry: { keyword: 'AI company search' }, content: SAMPLE_CONTENT, sshClientFactory });
+
+  assert.equal(result.success, true);
+  // remotePath stays a pure filesystem path in filePath — untouched.
+  assert.equal(result.filePath, '/var/www/quickicp-pseo/ai-company-search.html');
+  // url is the real, browser-reachable address, resolved from pageUrlTemplate.
+  assert.equal(result.url, 'https://www.quickicp.com/ai-company-search.html');
+  assert.notEqual(result.url, 'https://www.quickicp.com/var/www/quickicp-pseo/ai-company-search.html');
+});
+
+test('vps SFTP: deployToVpsTarget refuses to publish when no pageUrlTemplate is configured, without ever opening an SSH connection', async () => {
+  const { pageUrlTemplate, ...configWithoutTemplate } = SFTP_BASE_CONFIG;
+  let connected = false;
+  const sshClientFactory = () => {
+    connected = true;
+    return makeFakeSshClientFactory({})();
+  };
+  const t = target('vps', configWithoutTemplate);
+  const result = await deployToVpsTarget({ target: t, entry: { keyword: 'x' }, content: SAMPLE_CONTENT, sshClientFactory });
+
+  assert.equal(result.success, false);
+  assert.equal(result.url, null);
+  assert.match(result.message, /pageUrlTemplate/);
+  assert.match(result.message, /filesystem/i);
+  // Fails instantly, BEFORE the wasted 8-minute live-check the old code
+  // guaranteed — proven here by confirming no SSH connection (and therefore
+  // no upload) was ever attempted.
+  assert.equal(connected, false);
 });
 
 test('vps SFTP: deployToVpsTarget never uploads anything when the host key does not match (fails before any write)', async () => {
@@ -463,6 +552,18 @@ test('wordpress: the posted post title is the title-cased primary keyword, never
     fetchImpl,
   });
   assert.equal(postedBody.title, 'How to Identify Growth Gaps in a Manufacturing Business');
+});
+
+test('wordpress: the posted post title preserves an all-caps acronym from entry.keyword (Bug #2 fix — confirmed production regression)', async () => {
+  let postedBody = null;
+  const fetchImpl = async (url, opts) => {
+    if (url.includes('/posts?slug=')) return jsonRes(200, []);
+    if (opts?.body) postedBody = JSON.parse(opts.body);
+    return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
+  };
+  const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
+  await deployToWordpressTarget({ target: t, entry: { keyword: 'AI company search' }, content: SAMPLE_CONTENT, fetchImpl });
+  assert.equal(postedBody.title, 'AI Company Search');
 });
 
 test('wordpress: deployToWordpressTarget fails cleanly when WordPress rejects the publish request (deployment failure)', async () => {

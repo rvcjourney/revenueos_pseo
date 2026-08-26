@@ -108,8 +108,13 @@ test('toTitleCase: the SEO manager\'s own exact example', () => {
 test('toTitleCase: minor words (a, in, to, the, for, ...) stay lowercase except first/last word', () => {
   assert.equal(toTitleCase('what is the best crm software for real estate companies'), 'What Is the Best Crm Software for Real Estate Companies');
   // A minor word ("a") as the FIRST word is still capitalized; a mid-sentence
-  // "the"/"to" stay lowercase. Acronyms (cnc) are not specially preserved —
-  // a known, acceptable limitation of this deterministic, non-NLP approach.
+  // "the"/"to" stay lowercase. A word that's an acronym in disguise but was
+  // typed in LOWERCASE in the original text ("cnc") is not specially
+  // preserved — see isAllCapsAcronym()'s own comment: only a token that was
+  // ALREADY fully uppercase in the original input is treated as a
+  // deliberate acronym, since there's no reliable way to detect a
+  // lowercase-typed acronym without a hardcoded list (which this
+  // deliberately avoids).
   assert.equal(toTitleCase('a guide to the cnc machining process'), 'A Guide to the Cnc Machining Process');
 });
 
@@ -121,6 +126,50 @@ test('toTitleCase: handles empty/missing input gracefully', () => {
   assert.equal(toTitleCase(''), '');
   assert.equal(toTitleCase(undefined), '');
   assert.equal(toTitleCase(null), '');
+});
+
+// ---- Acronym preservation (Bug #2 fix) — a real production bug: keyword
+// "AI company search" rendered H1 "Ai Company Search" (lowercased then
+// re-capitalized to just its first letter), while the H2 right below it
+// ("What Is AI Company Search?", written directly by the content writer,
+// never passed through toTitleCase()) correctly kept "AI" uppercase — a
+// visible, confirmed inconsistency on the same page. Fix: a word that is
+// ALREADY fully uppercase in the ORIGINAL text is preserved exactly as-is,
+// generically, with no hardcoded acronym list. ----
+
+test('toTitleCase: the exact confirmed production regression — "AI" stays uppercase', () => {
+  assert.equal(toTitleCase('AI company search'), 'AI Company Search');
+});
+
+test('toTitleCase: preserves multiple all-caps acronyms in one keyword, wherever they appear (first/mid/last word)', () => {
+  assert.equal(toTitleCase('best CRM software for B2B companies'), 'Best CRM Software for B2B Companies');
+  assert.equal(toTitleCase('API integration guide for SEO teams'), 'API Integration Guide for SEO Teams');
+  // "with" is not in this file's own minor-word list (TITLE_CASE_MINOR_WORDS),
+  // so it's correctly capitalized like any other normal word — unrelated to
+  // the acronym fix, "AI" (the last word) is what this test actually pins down.
+  assert.equal(toTitleCase('lead generation with AI'), 'Lead Generation With AI');
+});
+
+test('toTitleCase: normal (non-acronym) words are completely unaffected by the acronym fix', () => {
+  assert.equal(toTitleCase('company search'), 'Company Search');
+  assert.equal(toTitleCase('best manufacturing companies in India'), 'Best Manufacturing Companies in India');
+});
+
+test('toTitleCase: an all-caps acronym as a MINOR word (e.g. "OR") is still preserved uppercase, not lowercased', () => {
+  // Deliberate, generic behavior: acronym-preservation is checked before the
+  // minor-word rule, so a genuinely all-caps token in the original text is
+  // never silently lowercased just because it collides with a minor word.
+  assert.equal(toTitleCase('AI OR human review'), 'AI OR Human Review');
+});
+
+test('toTitleCase: a lone lowercase "a" (a real minor word) is never mistaken for an acronym', () => {
+  assert.equal(toTitleCase('a company search tool'), 'A Company Search Tool');
+});
+
+test('renderStaticHtmlPage: H1 preserves "AI" from entry.keyword (production regression, end to end through the renderer)', () => {
+  const { html } = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'AI company search' } });
+  assert.match(html, /<h1>AI Company Search<\/h1>/);
+  assert.ok(!/<h1>Ai Company Search<\/h1>/.test(html));
 });
 
 test('renderStaticHtmlPage: H1 is the title-cased entry.keyword, never the AI-generated meta.title', () => {

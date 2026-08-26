@@ -67,6 +67,13 @@ test('changing the keyword changes the H1 accordingly (generic, not hardcoded to
   assert.match(tsxSource, /<h1>\{"What Is the Best Crm Software for Real Estate Companies"\}<\/h1>/);
 });
 
+test('H1 preserves an all-caps acronym from entry.keyword (Bug #2 fix — confirmed production regression: "AI company search" rendered H1 "Ai Company Search")', () => {
+  const acronymEntry = { keyword: 'AI company search', page_type: 'blog' };
+  const { tsxSource } = renderPageTsx({ content: buildContent(), blueprint: {}, siteProfile: {}, entry: acronymEntry, slug: acronymEntry.keyword });
+  assert.match(tsxSource, /<h1>\{"AI Company Search"\}<\/h1>/);
+  assert.ok(!/<h1>\{"Ai Company Search"\}<\/h1>/.test(tsxSource));
+});
+
 test('FAQ questions are wrapped in semantic <strong> markup', () => {
   const { tsxSource } = renderPageTsx({ content: buildContent(), blueprint: {}, siteProfile: {}, entry: ENTRY, slug: ENTRY.keyword });
   assert.match(tsxSource, /<summary><strong>\{"What is the fastest way to find a sales gap\?"\}<\/strong><\/summary>/);

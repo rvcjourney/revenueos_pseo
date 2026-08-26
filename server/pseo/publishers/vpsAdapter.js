@@ -172,10 +172,44 @@ export function resolveContainedRemoteFile(remotePath, slug) {
   return file;
 }
 
+// Builds the PUBLIC BROWSER URL for a page published via SFTP, from the
+// target's own configured `pageUrlTemplate` — NEVER from `remotePath`.
+// `remotePath` is a server-side FILESYSTEM location (e.g.
+// "/var/www/example-pseo") with no reliable relationship to the site's
+// public URL structure; concatenating it onto the site's domain is exactly
+// the confirmed real production bug this function exists to prevent (a
+// live-check request for
+// "https://example.com/var/www/example-pseo/page.html", which can never
+// resolve, guaranteeing an 8-minute live-check timeout on every publish).
+//
+// Two placeholders are supported: "{filename}" -> the ACTUAL file written to
+// remotePath by deployViaSftp() below ("<slug>.html", extension included —
+// this is what a static file server actually serves at, confirmed against a
+// real deployment: `curl -I https://www.quickicp.com/ai-company-search.html`
+// -> 200), and "{slug}" -> the bare slug with no extension (kept for
+// consistency with every other adapter's own pageUrlTemplate convention,
+// e.g. vercelAdapter.js/wordpressAdapter.js, and with this SAME file's
+// webhook-mode template below). Returns null when no template is
+// configured — callers must treat that as "no verifiable public URL,"
+// never fall back to guessing one from remotePath.
+export function resolveVpsPublicUrl({ pageUrlTemplate, slug }) {
+  if (!pageUrlTemplate || !slug) return null;
+  return pageUrlTemplate.replace('{filename}', `${slug}.html`).replace('{slug}', slug);
+}
+
 async function verifyViaSftp({ config, token, clientFactory }) {
   if (!config.sshUsername) return { ok: false, error: 'An SSH username is required' };
   if (!config.remotePath || !path.posix.isAbsolute(config.remotePath)) {
     return { ok: false, error: 'remotePath must be an absolute path' };
+  }
+  if (!config.pageUrlTemplate) {
+    return {
+      ok: false,
+      error:
+        'pageUrlTemplate is required. remotePath ("' +
+        (config.remotePath || '(unset)') +
+        '") is only the server-side FILESYSTEM directory a page is uploaded to — it is never a public URL. pageUrlTemplate is the PUBLIC BROWSER URL used to confirm a published page is actually live, e.g. "https://example.com/{filename}" (where {filename} becomes "<slug>.html", matching the file this adapter actually writes). Without it, live verification can never succeed.',
+    };
   }
   if (!config.hostKeyFingerprint) {
     return { ok: false, error: "A host key fingerprint is required — obtain it with `ssh-keyscan <host> | ssh-keygen -lf -` (format: SHA256:...)" };
@@ -207,6 +241,28 @@ async function deployViaSftp({ target, entry, content, clientFactory }) {
   const config = target.config || {};
   const token = decryptCredential(target.encrypted_credentials);
   const LOG = '[pseo:publish:vps-target]';
+
+  // Same requirement as verifyViaSftp() above, re-checked here as a second,
+  // belt-and-suspenders layer (same convention as resolveContainedRemoteFile()'s
+  // own defense-in-depth) — this is what protects an ALREADY-CONNECTED
+  // target that was verified before this requirement existed: without this
+  // check, that target would still upload successfully via SFTP and then
+  // silently run a guaranteed-to-fail 8-minute live-check against a
+  // malformed URL on every single publish, exactly the confirmed production
+  // regression this fix closes. Fails instantly, before ever opening an SSH
+  // connection.
+  if (!config.pageUrlTemplate) {
+    return {
+      success: false,
+      provider: 'vps',
+      deploymentId: null,
+      url: null,
+      message:
+        'No pageUrlTemplate configured for this VPS target — remotePath ("' +
+        (config.remotePath || '(unset)') +
+        '") is only the server-side FILESYSTEM location files are uploaded to, never a public URL. Add a pageUrlTemplate (the PUBLIC BROWSER URL, e.g. "https://example.com/{filename}") under Manage connections before publishing — otherwise live verification can never succeed.',
+    };
+  }
 
   const slug = slugifyForFile(entry?.keyword || content?.meta?.title || 'page');
   const remoteFile = resolveContainedRemoteFile(config.remotePath, slug);
@@ -243,14 +299,14 @@ async function deployViaSftp({ target, entry, content, clientFactory }) {
   }
 
   console.log(`${LOG} SFTP upload complete — host=${config.sshHost} file=${remoteFile}`);
-  const pageUrl = config.pageUrlTemplate ? config.pageUrlTemplate.replace('{slug}', slug) : null;
+  const pageUrl = resolveVpsPublicUrl({ pageUrlTemplate: config.pageUrlTemplate, slug });
   return {
     success: true,
     provider: 'vps',
     deploymentId: null,
     url: pageUrl,
     filePath: remoteFile,
-    message: `Uploaded ${slug}.html to ${config.sshHost}:${remoteFile} via SFTP. Actual reachability is confirmed independently via live verification, not by this upload alone.`,
+    message: `Uploaded ${slug}.html to ${config.sshHost}:${remoteFile} via SFTP. Public URL: ${pageUrl}. Actual reachability is confirmed independently via live verification, not by this upload alone.`,
   };
 }
 
