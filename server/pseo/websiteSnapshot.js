@@ -66,8 +66,184 @@ function extractSameOriginLinks($, normalizedUrl) {
   return links;
 }
 
+function absolutize(url, base) {
+  if (!url) return null;
+  try {
+    return new URL(url, base).toString();
+  } catch {
+    return null;
+  }
+}
+
+// ---- externalChrome capture (site-aware PSEO rendering, CLAUDE.md's VPS/
+// SFTP + GitHub-fallback rendering pass) ----
+//
+// Captures the site's real header/nav/footer markup, stylesheet/font links,
+// and a best-effort logo — the "no buildable repo" counterpart to
+// readSite.js's detectRepoChrome() (which reuses actual component files for
+// a real repo). Deliberately does NOT fetch/parse the linked stylesheets'
+// own CSS content, and deliberately does NOT attempt a full color/typography
+// token extraction (`designTokens` stays null in this pass) — the captured
+// <link rel="stylesheet"> reference alone already carries the site's real
+// colors/fonts through into a generated page without this codebase needing
+// to re-derive them; parsing third-party CSS content is real added scope
+// this feature doesn't need to work.
+
+// Third-party HTML must never be trusted blindly (an explicit safety
+// requirement for this feature) — strips every <script>/<iframe>, every
+// inline event-handler attribute (onclick, onload, ...), and neutralizes
+// javascript:/data: hrefs and src attributes, so nothing captured here can
+// ever execute in a generated page. Uses cheerio (already a dependency)
+// rather than a dedicated HTML-sanitizer library — an allow-everything-
+// except-a-short-deny-list is enough for markup/CSS-class cloning, which is
+// all this feature needs; this is deliberately NOT a general-purpose
+// untrusted-HTML sanitizer for a wider security boundary. Loaded with
+// `isDocument: false` so serializing back never introduces a duplicate
+// <html>/<head>/<body> wrapper around the fragment.
+const EVENT_HANDLER_ATTR_RE = /^on/i;
+const DANGEROUS_URL_RE = /^\s*(javascript|data):/i;
+
+export function sanitizeCapturedHtml(html) {
+  if (!html) return html;
+  const $$ = cheerio.load(html, null, false);
+  $$('script, iframe').remove();
+  $$('*').each((_, el) => {
+    const attribs = el.attribs || {};
+    for (const name of Object.keys(attribs)) {
+      if (EVENT_HANDLER_ATTR_RE.test(name)) $$(el).removeAttr(name);
+    }
+    if (attribs.href && DANGEROUS_URL_RE.test(attribs.href)) $$(el).removeAttr('href');
+    if (attribs.src && DANGEROUS_URL_RE.test(attribs.src)) $$(el).removeAttr('src');
+  });
+  return $$.root().html() || '';
+}
+
+// Hostnames that serve web fonts, not general stylesheets — classified
+// separately per the requested externalChrome schema (stylesheetUrls vs.
+// fontUrls), even though both are plain <link rel="stylesheet"> tags in the
+// wild (confirmed on a real site: Google Fonts is linked exactly this way).
+const FONT_HOST_RE = /fonts\.(googleapis|gstatic)\.com|use\.typekit\.net|fonts\.adobe\.com/i;
+
+// Shared by both the plain-fetch DOM and the Playwright-rendered DOM below
+// — one place that knows how to turn a loaded DOM into externalChrome,
+// regardless of which mechanism produced it. Returns null when no chrome at
+// all is found (the caller treats that as "nothing to capture," same
+// null-means-absent convention as readSite.js's themeTokens).
+function extractChromeFromDom($, normalizedUrl) {
+  const header = $('header').first();
+  const footer = $('footer').first();
+  // Only a genuinely separate top-level <nav> is reported here — one
+  // already nested inside the captured <header> (the common case, confirmed
+  // on a real site) is already part of headerHtml, and reporting it again
+  // would just duplicate markup for anything that renders both.
+  const nav = $('nav')
+    .filter((_, el) => !header.length || !$(el).closest('header').length)
+    .first();
+
+  const headerHtml = header.length ? sanitizeCapturedHtml($.html(header)) : null;
+  const footerHtml = footer.length ? sanitizeCapturedHtml($.html(footer)) : null;
+  const navHtml = nav.length ? sanitizeCapturedHtml($.html(nav)) : null;
+
+  if (!headerHtml && !footerHtml && !navHtml) return null;
+
+  const stylesheetUrls = [];
+  const fontUrls = [];
+  $('link[rel="stylesheet"]').each((_, el) => {
+    const abs = absolutize($(el).attr('href'), normalizedUrl);
+    if (!abs) return;
+    (FONT_HOST_RE.test(abs) ? fontUrls : stylesheetUrls).push(abs);
+  });
+
+  let logoUrl = null;
+  if (header.length) {
+    logoUrl = absolutize(header.find('img').first().attr('src'), normalizedUrl);
+  }
+  if (!logoUrl && footer.length) {
+    logoUrl = absolutize(footer.find('img').first().attr('src'), normalizedUrl);
+  }
+
+  let assetBaseUrl = null;
+  try {
+    assetBaseUrl = new URL(normalizedUrl).origin;
+  } catch {
+    // leave null — normalizedUrl was already validated by intakeWebsiteUrl()
+    // upstream, so this branch is not expected to actually fire.
+  }
+
+  return {
+    headerHtml,
+    navHtml,
+    footerHtml,
+    stylesheetUrls: [...new Set(stylesheetUrls)],
+    fontUrls: [...new Set(fontUrls)],
+    logoUrl,
+    assetBaseUrl,
+    // Deliberately not fetched/parsed in this pass — see module comment.
+    designTokens: null,
+  };
+}
+
+// Lazily launches (and reuses, for this process's lifetime) a headless
+// Chromium instance — same lazy-singleton shape as liveCheck.js's own
+// getBrowser(), but a genuinely separate instance/module-level variable
+// (not imported from liveCheck.js) so this file's browser lifecycle stays
+// independent of live-check's, matching this codebase's small-per-file-
+// helper convention rather than cross-file coupling for a shared instance.
+let browserPromise = null;
+async function getBrowser() {
+  if (!browserPromise) {
+    browserPromise = import('playwright')
+      .then(({ chromium }) => chromium.launch())
+      .catch((err) => {
+        browserPromise = null; // don't cache a permanent failure — let the next call retry
+        throw err;
+      });
+  }
+  return browserPromise;
+}
+
+// The REAL Playwright-backed fallback — used only when a plain fetch's
+// static HTML has no usable header/nav/footer at all (a genuinely
+// client-rendered site with no SSR; confirmed necessary elsewhere in this
+// codebase for exactly this class of site, liveCheck.js's own
+// renderAndCheckContent()). Exported so readSite.js's buildExternalSiteProfile()
+// can pass it explicitly as readWebsiteSnapshot()'s renderExternalChromeImpl
+// option for a real project read — deliberately NOT wired as this file's
+// own default (see readWebsiteSnapshot()'s own comment on that option) so
+// this module never launches a real browser on its own, keeping every test
+// in this file hermetic regardless of whether it exercises the fallback
+// path. Never throws — a launch/navigation failure degrades to
+// { chrome: null }, same "describe what happened, don't crash the caller"
+// convention as every other best-effort PSEO extraction step.
+export async function renderExternalChromeViaPlaywright(normalizedUrl) {
+  let browser;
+  try {
+    browser = await getBrowser();
+  } catch (err) {
+    return { chrome: null, error: `headless browser unavailable: ${err.message}` };
+  }
+
+  let page;
+  try {
+    page = await browser.newPage();
+    await page.goto(normalizedUrl, { waitUntil: 'networkidle', timeout: 20000 });
+    await page.waitForTimeout(500); // let client-side rendering settle after navigation resolves
+    const html = await page.content();
+    const $ = cheerio.load(html);
+    return { chrome: extractChromeFromDom($, normalizedUrl), error: null };
+  } catch (err) {
+    return { chrome: null, error: `headless render failed: ${err.message}` };
+  } finally {
+    if (page) await page.close().catch(() => {});
+  }
+}
+
 export async function readWebsiteSnapshot(input = {}, options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
+  // Optional — see renderExternalChromeViaPlaywright()'s own comment above
+  // for why this has no default here. Only ever called when the static
+  // fetch below finds no chrome at all.
+  const renderExternalChromeImpl = options.renderExternalChromeImpl || null;
   const intakeResult = await intakeWebsiteUrl(input);
 
   if (intakeResult.status !== 'success') {
@@ -110,6 +286,21 @@ export async function readWebsiteSnapshot(input = {}, options = {}) {
     // linked from, so this has to run first or it'd see none of them.
     const links = extractSameOriginLinks($, normalizedUrl);
 
+    // externalChrome is ALSO captured before the strip below (nav/svg would
+    // otherwise already be gone from a captured header/footer that contains
+    // them — confirmed on a real site, whose footer uses inline <svg> social
+    // icons). Static HTML first; only escalate to the (real, only-if-
+    // provided) Playwright fallback when nothing was found here at all.
+    let externalChrome = extractChromeFromDom($, normalizedUrl);
+    if (!externalChrome && renderExternalChromeImpl) {
+      const rendered = await renderExternalChromeImpl(normalizedUrl);
+      if (rendered?.chrome) {
+        externalChrome = rendered.chrome;
+      } else if (rendered?.error) {
+        warnings.push(`could not capture site chrome via headless render: ${rendered.error}`);
+      }
+    }
+
     $('script, style, noscript, nav, svg, iframe').remove();
 
     const headings = $('h1, h2, h3')
@@ -137,6 +328,7 @@ export async function readWebsiteSnapshot(input = {}, options = {}) {
         bodyText,
         links,
         normalizedUrl,
+        externalChrome,
       },
       warnings,
       errors,
@@ -153,6 +345,7 @@ export async function readWebsiteSnapshot(input = {}, options = {}) {
         bodyText: '',
         links: [],
         normalizedUrl,
+        externalChrome: null,
       },
       warnings: [...warnings, 'could not read website content'],
       errors: [...errors, error.message || 'Failed to read website content'],

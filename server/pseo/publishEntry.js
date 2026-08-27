@@ -281,9 +281,9 @@ export function resolveExpectedLiveUrl({ publishResult, targetMethod, sourceUrl 
   return null;
 }
 
-export async function publishToVerifiedTarget({ target, project, entry, content, blueprint, logTag }) {
+export async function publishToVerifiedTarget({ target, project, entry, content, blueprint, siteProfile, logTag }) {
   console.log(`${logTag} publishing via connected target — method=${target.method} projectId=${project.id}`);
-  const publishResult = await publishViaTarget({ target, project, entry, content, blueprint });
+  const publishResult = await publishViaTarget({ target, project, entry, content, blueprint, siteProfile });
 
   // Adapters added for "Final Stage: Deployment Integration"
   // (vercel/vps/wordpress, server/pseo/publishers/) never throw on a failed
@@ -390,10 +390,10 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
 // "not live" result) — there's no point calling a deployment adapter with
 // no commit for it to deploy, same "can't proceed without a real prerequisite"
 // principle as every other hard failure in this pipeline.
-async function publishToDeploymentTarget({ sourceTarget, deploymentTarget, project, entry, content, blueprint, logTag }) {
+async function publishToDeploymentTarget({ sourceTarget, deploymentTarget, project, entry, content, blueprint, siteProfile, logTag }) {
   if (deploymentTarget.method === 'vercel' && sourceTarget) {
     console.log(`${logTag} committing via the connected GitHub source target before Vercel deployment — entryId=${entry.id}`);
-    const commitResult = await publishViaTarget({ target: sourceTarget, project, entry, content, blueprint });
+    const commitResult = await publishViaTarget({ target: sourceTarget, project, entry, content, blueprint, siteProfile });
     if (!commitResult.ok) {
       throw new Error(commitResult.message || 'Committing via the connected GitHub source target failed');
     }
@@ -402,13 +402,13 @@ async function publishToDeploymentTarget({ sourceTarget, deploymentTarget, proje
       ...deploymentTarget,
       config: { ...deploymentTarget.config, gitCommit: { owner, repo, branch: branch || 'main', sha: commitResult.commitSha } },
     };
-    return publishToVerifiedTarget({ target: syntheticTarget, project, entry, content, blueprint, logTag });
+    return publishToVerifiedTarget({ target: syntheticTarget, project, entry, content, blueprint, siteProfile, logTag });
   }
   // vps/wordpress (git coordinates irrelevant to them either way), or a
   // vercel deployment target with no connected source (falls back to
   // vercelAdapter.js's own Deploy-Hook-trigger/poll-latest path — see that
   // module's own comment).
-  return publishToVerifiedTarget({ target: deploymentTarget, project, entry, content, blueprint, logTag });
+  return publishToVerifiedTarget({ target: deploymentTarget, project, entry, content, blueprint, siteProfile, logTag });
 }
 
 // Determines and runs the correct connected-target publish path for a
@@ -428,15 +428,15 @@ async function publishToDeploymentTarget({ sourceTarget, deploymentTarget, proje
 // documented limitation, not a silent bug. The SOURCE lookup (github) is
 // NOT scoped this way — it's the exact same lookup/behavior this codebase
 // already had before multi-connection support existed.
-export async function publishViaConnectedTargets({ project, entry, content, blueprint, logTag }) {
+export async function publishViaConnectedTargets({ project, entry, content, blueprint, siteProfile, logTag }) {
   const sourceTarget = await getVerifiedSourceTarget(project.id);
   const deploymentTarget = project.source_url ? await getVerifiedDeploymentTarget(project.id) : null;
 
   if (deploymentTarget) {
-    return publishToDeploymentTarget({ sourceTarget, deploymentTarget, project, entry, content, blueprint, logTag });
+    return publishToDeploymentTarget({ sourceTarget, deploymentTarget, project, entry, content, blueprint, siteProfile, logTag });
   }
   if (sourceTarget) {
-    return publishToVerifiedTarget({ target: sourceTarget, project, entry, content, blueprint, logTag });
+    return publishToVerifiedTarget({ target: sourceTarget, project, entry, content, blueprint, siteProfile, logTag });
   }
   return null;
 }
@@ -541,7 +541,7 @@ export async function publishEntry({ project, entry, regenerate, logTag }) {
   // no-publishing-integration fallback" true. publishViaConnectedTargets()
   // only ever uses a target whose last verification actually succeeded, so
   // a saved-but-unverified or failed target is never silently used here.
-  const targetResult = await publishViaConnectedTargets({ project, entry, content, blueprint, logTag });
+  const targetResult = await publishViaConnectedTargets({ project, entry, content, blueprint, siteProfile, logTag });
   if (targetResult) {
     return { ...targetResult, usedSavedContent, validation };
   }

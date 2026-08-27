@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readSiteProfile, detectWebsiteTechnology } from './readSite.js';
+import { readSiteProfile, detectWebsiteTechnology, detectRepoChrome } from './readSite.js';
 import { renderPageTsx } from './renderPage.js';
 
 // Mocks the tree-fetch call detectWebsiteTechnology() makes (GET .../git/
@@ -58,12 +58,21 @@ test('external website project — builds a compatible site profile from a live 
 test('external website project — empty/partial site still returns a valid, non-crashing profile', async () => {
   const html = '<html><head></head><body></body></html>';
   const project = { id: 'empty-site', source_url: 'https://empty.example/' };
-  const options = { fetchImpl: async () => ({ ok: true, status: 200, text: async () => html }) };
+  // This HTML has no header/nav/footer at all, so buildExternalSiteProfile()
+  // would otherwise fall through to its REAL default Playwright fallback
+  // (renderExternalChromeViaPlaywright) — overridden here with a no-op so
+  // this test never launches a real browser, same convention
+  // websiteSnapshot.test.js already established for its own tests.
+  const options = {
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => html }),
+    renderExternalChromeImpl: async () => ({ chrome: null }),
+  };
 
   const profile = await readSiteProfile(project, options);
 
   assert.deepEqual(profile.existingPages, []);
   assert.equal(profile.externalContentText, '');
+  assert.equal(profile.externalChrome, null);
   assert.ok(profile.errors.length > 0);
   assert.ok(profile.errors.some((e) => e.includes('No same-origin links')));
   assert.ok(profile.errors.some((e) => e.includes('No visible text')));
@@ -197,4 +206,154 @@ test('detectWebsiteTechnology — a failed tree fetch degrades to unknown/low ra
     assert.equal(result.confidence, 'low');
     assert.match(result.reason, /Failed to fetch the repo tree/);
   });
+});
+
+// ---- detectRepoChrome() — pulled out of readSiteProfile()'s own internal
+// branch specifically so publishers/githubTargetPublisher.js can reuse the
+// exact same header/footer/layout/theme-token detection for an externally
+// connected repo, not a second implementation ("site-aware PSEO rendering"
+// pass). No prior automated test exercised this detection against real file
+// content at all (the existing "normal LPB project" test above only covers
+// the no-github_repo early exit) — these are the first, and also serve as
+// the regression pin for the extraction itself.
+
+// Mocks the GitHub Contents API (.../contents/{path}?ref=...) that
+// fetchFileText() calls — keyed by path so different files can return
+// different content, matching a real repo. Returns 404 for anything not in
+// `filesByPath`.
+function mockContentsFetch(t, filesByPath) {
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const match = String(url).match(/\/contents\/(.+?)\?ref=/);
+    const path = match ? decodeURIComponent(match[1]) : null;
+    const content = path ? filesByPath[path] : undefined;
+    if (content === undefined) return { ok: false, status: 404 };
+    return { ok: true, json: async () => ({ type: 'file', content: Buffer.from(content, 'utf8').toString('base64') }) };
+  });
+}
+
+test('detectRepoChrome — detects header/footer/layout components, their export shapes, theme tokens, and chromeComposition from real file content', async (t) => {
+  const relPaths = [
+    'package.json',
+    'tailwind.config.js',
+    'src/App.tsx',
+    'src/components/Header.tsx',
+    'src/components/Footer.tsx',
+    'src/components/Layout.tsx',
+  ];
+  mockContentsFetch(t, {
+    'tailwind.config.js': `module.exports = { theme: { extend: { colors: { primary: '#4f46e5', accent: "#22c55e" } } } };`,
+    'src/components/Header.tsx': `export default function Header() { return null; }`,
+    'src/components/Footer.tsx': `export function Footer() { return null; }`,
+    'src/components/Layout.tsx': `export default function Layout() { return null; }`,
+  });
+
+  const chrome = await detectRepoChrome({ org: 'acme', repoName: 'site', ref: 'main', headers: {}, appDir: '', relPaths, deps: {} });
+
+  assert.equal(chrome.stylingApproach, 'tailwind');
+  assert.equal(chrome.themeTokens.source, 'tailwind.config');
+  assert.ok(chrome.themeTokens.hexColors.includes('#4f46e5'));
+  assert.equal(chrome.headerComponentPath, 'src/components/Header.tsx');
+  assert.deepEqual(chrome.headerExport, { style: 'default', name: null });
+  assert.equal(chrome.footerComponentPath, 'src/components/Footer.tsx');
+  assert.deepEqual(chrome.footerExport, { style: 'named', name: 'Footer' });
+  assert.equal(chrome.layoutComponentPath, 'src/components/Layout.tsx');
+  assert.deepEqual(chrome.layoutExport, { style: 'default', name: null });
+  // A detected Layout wrapper always wins chromeComposition, regardless of
+  // routerText — mirrors readSiteProfile()'s own original precedence.
+  assert.equal(chrome.chromeComposition, 'layout-wrapper');
+  assert.equal(chrome.errors.length, 0);
+});
+
+test('detectRepoChrome — falls back to CSS custom properties when no tailwind config exists', async (t) => {
+  const relPaths = ['package.json', 'src/index.css'];
+  mockContentsFetch(t, {
+    'src/index.css': `:root { --primary: #111827; --background: #ffffff; }`,
+  });
+
+  const chrome = await detectRepoChrome({ org: 'acme', repoName: 'site', ref: 'main', headers: {}, appDir: '', relPaths, deps: {} });
+
+  assert.equal(chrome.stylingApproach, 'plain-css');
+  assert.equal(chrome.themeTokens.source, 'css-custom-properties');
+  assert.equal(chrome.themeTokens.customProperties.primary, '#111827');
+  assert.equal(chrome.headerComponentPath, null);
+  assert.equal(chrome.footerComponentPath, null);
+  assert.equal(chrome.layoutComponentPath, null);
+  assert.equal(chrome.chromeComposition, 'per-page');
+});
+
+test('detectRepoChrome — detects routing-level chromeComposition when Header/Footer are rendered in the routing file, not a Layout wrapper', async (t) => {
+  const relPaths = ['package.json', 'src/App.tsx', 'src/components/Navbar.tsx', 'src/components/Footer.tsx'];
+  mockContentsFetch(t, {
+    'src/components/Navbar.tsx': `export default function Navbar() { return null; }`,
+    'src/components/Footer.tsx': `export default function Footer() { return null; }`,
+  });
+  const routerText = `
+    import Navbar from './components/Navbar';
+    import Footer from './components/Footer';
+    export default function App() {
+      return (<><Navbar /><Switch>{/* routes */}</Switch><Footer /></>);
+    }
+  `;
+
+  const chrome = await detectRepoChrome({
+    org: 'acme',
+    repoName: 'site',
+    ref: 'main',
+    headers: {},
+    appDir: '',
+    relPaths,
+    deps: {},
+    routerText,
+    routingFileRel: 'src/App.tsx',
+  });
+
+  assert.equal(chrome.layoutComponentPath, null);
+  assert.equal(chrome.chromeComposition, 'routing-level');
+});
+
+test('detectRepoChrome — no header/footer/layout/theme found anywhere degrades to a valid, non-crashing result (never throws)', async (t) => {
+  mockContentsFetch(t, {});
+  const chrome = await detectRepoChrome({ org: 'acme', repoName: 'site', ref: 'main', headers: {}, appDir: '', relPaths: ['package.json'], deps: {} });
+
+  assert.equal(chrome.themeTokens, null);
+  assert.equal(chrome.headerComponentPath, null);
+  assert.equal(chrome.footerComponentPath, null);
+  assert.equal(chrome.layoutComponentPath, null);
+  assert.equal(chrome.chromeComposition, 'per-page');
+  assert.ok(chrome.errors.length > 0);
+});
+
+test('readSiteProfile (internal LPB branch) — regression: still surfaces header/footer/layout/themeTokens on its returned profile after the detectRepoChrome() extraction', async (t) => {
+  const paths = [
+    'package.json',
+    'vite.config.ts',
+    'tailwind.config.js',
+    'src/App.tsx',
+    'src/components/Header.tsx',
+    'src/components/Footer.tsx',
+  ];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = String(url);
+    if (u.includes('/git/trees/')) return { ok: true, json: async () => ({ tree: paths.map((path) => ({ path })) }) };
+    const match = u.match(/\/contents\/(.+?)\?ref=/);
+    const path = match ? decodeURIComponent(match[1]) : null;
+    const files = {
+      'package.json': JSON.stringify({ dependencies: { react: '^18.0.0', vite: '^5.0.0' } }),
+      'tailwind.config.js': `module.exports = { theme: { colors: { primary: '#000000' } } };`,
+      'src/App.tsx': `export default function App() { return null; }`,
+      'src/components/Header.tsx': `export default function Header() { return null; }`,
+      'src/components/Footer.tsx': `export default function Footer() { return null; }`,
+    };
+    const content = path ? files[path] : undefined;
+    if (content === undefined) return { ok: false, status: 404 };
+    return { ok: true, json: async () => ({ type: 'file', content: Buffer.from(content, 'utf8').toString('base64') }) };
+  });
+
+  const project = { id: 'proj-1', github_repo: 'acme/site', last_pushed_commit: 'main', app_dir: '' };
+  const profile = await readSiteProfile(project);
+
+  assert.equal(profile.headerComponentPath, 'src/components/Header.tsx');
+  assert.equal(profile.footerComponentPath, 'src/components/Footer.tsx');
+  assert.equal(profile.themeTokens.source, 'tailwind.config');
+  assert.equal(profile.stylingApproach, 'tailwind');
 });

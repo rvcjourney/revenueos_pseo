@@ -246,7 +246,11 @@ const CORRECT_FINGERPRINT = computeSha256Fingerprint(FAKE_HOST_KEY);
 // the REAL hostVerifier function it's given — exercising vpsAdapter.js's own
 // makeHostVerifier()/computeSha256Fingerprint() wiring end-to-end, not just
 // this fake's own bookkeeping.
-function makeFakeSshClientFactory({ hostKey = FAKE_HOST_KEY, statResult, statError, writeFileError, connectError } = {}) {
+// `onWrite` (optional) — lets a test inspect exactly what deployViaSftp()
+// actually uploaded, e.g. to confirm siteProfile reached renderStaticHtmlPage()
+// end to end (site-aware PSEO rendering pass). Existing callers omit it,
+// completely unaffected.
+function makeFakeSshClientFactory({ hostKey = FAKE_HOST_KEY, statResult, statError, writeFileError, connectError, onWrite } = {}) {
   return () => {
     const emitter = new EventEmitter();
     emitter.connect = (opts) => {
@@ -267,6 +271,7 @@ function makeFakeSshClientFactory({ hostKey = FAKE_HOST_KEY, statResult, statErr
         },
         writeFile: (p, data, writeCb) => {
           if (writeFileError) return writeCb(new Error(writeFileError));
+          if (onWrite) onWrite(p, data);
           writeCb(null);
         },
       });
@@ -388,6 +393,47 @@ test('vps SFTP: deployToVpsTarget uploads the rendered page via SFTP to the corr
   assert.equal(result.provider, 'vps');
   assert.equal(result.filePath, '/var/www/pseo-pages/best-cnc-machining.html');
   assert.equal(result.url, 'https://mysite.com/insights/best-cnc-machining');
+});
+
+// ---- Site-aware PSEO rendering pass — siteProfile.externalChrome must
+// actually reach the uploaded HTML end to end through deployToVpsTarget() ----
+
+test('vps SFTP: deployToVpsTarget threads siteProfile through to renderStaticHtmlPage() — captured chrome appears in the uploaded HTML', async () => {
+  let uploadedHtml = null;
+  const sshClientFactory = makeFakeSshClientFactory({ onWrite: (path, data) => { uploadedHtml = data.toString('utf8'); } });
+  const t = target('vps', { ...SFTP_BASE_CONFIG, pageUrlTemplate: 'https://www.quickicp.com/{filename}' });
+  const siteProfile = {
+    externalChrome: {
+      headerHtml: '<header><a href="/">QuickICP Home</a></header>',
+      navHtml: null,
+      footerHtml: '<footer>Copyright QuickICP</footer>',
+      stylesheetUrls: ['https://www.quickicp.com/assets/styles.css'],
+      fontUrls: [],
+      logoUrl: null,
+      assetBaseUrl: 'https://www.quickicp.com',
+      designTokens: null,
+    },
+  };
+
+  const result = await deployToVpsTarget({ target: t, entry: { keyword: 'AI company search' }, content: SAMPLE_CONTENT, siteProfile, sshClientFactory });
+
+  assert.equal(result.success, true);
+  assert.ok(uploadedHtml, 'expected the uploaded HTML to have been captured');
+  assert.match(uploadedHtml, /QuickICP Home/);
+  assert.match(uploadedHtml, /Copyright QuickICP/);
+  assert.match(uploadedHtml, /<link rel="stylesheet" href="https:\/\/www\.quickicp\.com\/assets\/styles\.css" \/>/);
+});
+
+test('vps SFTP: deployToVpsTarget with no siteProfile still uploads the original fallback template unchanged (regression)', async () => {
+  let uploadedHtml = null;
+  const sshClientFactory = makeFakeSshClientFactory({ onWrite: (path, data) => { uploadedHtml = data.toString('utf8'); } });
+  const t = target('vps', { ...SFTP_BASE_CONFIG, pageUrlTemplate: 'https://mysite.com/{filename}' });
+
+  const result = await deployToVpsTarget({ target: t, entry: { keyword: 'x' }, content: SAMPLE_CONTENT, sshClientFactory });
+
+  assert.equal(result.success, true);
+  assert.match(uploadedHtml, /class="pseo-page"/);
+  assert.ok(!uploadedHtml.includes('pseo-generated-content'));
 });
 
 // ---- The exact confirmed production regression: SFTP writes to a
@@ -564,6 +610,49 @@ test('wordpress: the posted post title preserves an all-caps acronym from entry.
   const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
   await deployToWordpressTarget({ target: t, entry: { keyword: 'AI company search' }, content: SAMPLE_CONTENT, fetchImpl });
   assert.equal(postedBody.title, 'AI Company Search');
+});
+
+// ---- Site-aware PSEO rendering pass — WordPress must NEVER receive
+// captured header/footer/nav markup, even when a siteProfile carrying it is
+// passed through the generic publishViaTarget()-style dispatch. WordPress's
+// own active theme already supplies the site's chrome for every post
+// regardless of what created it — injecting captured chrome into post
+// content would duplicate that theme's header/footer, not preserve it. ----
+
+test('wordpress: deployToWordpressTarget ignores siteProfile.externalChrome entirely — no captured header/nav/footer markup ever reaches the posted content', async () => {
+  let postedBody = null;
+  const fetchImpl = async (url, opts) => {
+    if (url.includes('/posts?slug=')) return jsonRes(200, []);
+    if (opts?.body) postedBody = JSON.parse(opts.body);
+    return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
+  };
+  const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
+  const siteProfile = {
+    externalChrome: {
+      headerHtml: '<header id="captured-header-marker">Distinctive Site Header</header>',
+      navHtml: '<nav id="captured-nav-marker">Distinctive Nav</nav>',
+      footerHtml: '<footer id="captured-footer-marker">Distinctive Site Footer</footer>',
+      stylesheetUrls: ['https://myshop.example/styles.css'],
+      fontUrls: [],
+      logoUrl: 'https://myshop.example/logo.png',
+      assetBaseUrl: 'https://myshop.example',
+      designTokens: null,
+    },
+  };
+
+  // deployToWordpressTarget()'s own signature doesn't even accept
+  // siteProfile — passed here anyway (as an extra, ignored property) to
+  // prove that even if the generic dispatch forwards it, nothing here reads
+  // it. See publishTargets.js's publishViaTarget() for the real dispatch.
+  await deployToWordpressTarget({ target: t, entry: { keyword: 'x' }, content: SAMPLE_CONTENT, siteProfile, fetchImpl });
+
+  assert.ok(!postedBody.content.includes('captured-header-marker'));
+  assert.ok(!postedBody.content.includes('captured-nav-marker'));
+  assert.ok(!postedBody.content.includes('captured-footer-marker'));
+  assert.ok(!postedBody.content.includes('Distinctive Site Header'));
+  assert.ok(!postedBody.content.includes('Distinctive Site Footer'));
+  assert.ok(!postedBody.content.includes('<header'));
+  assert.ok(!postedBody.content.includes('<footer'));
 });
 
 test('wordpress: deployToWordpressTarget fails cleanly when WordPress rejects the publish request (deployment failure)', async () => {

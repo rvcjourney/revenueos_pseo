@@ -237,7 +237,7 @@ async function verifyViaSftp({ config, token, clientFactory }) {
   }
 }
 
-async function deployViaSftp({ target, entry, content, clientFactory }) {
+async function deployViaSftp({ target, entry, content, siteProfile, clientFactory }) {
   const config = target.config || {};
   const token = decryptCredential(target.encrypted_credentials);
   const LOG = '[pseo:publish:vps-target]';
@@ -270,7 +270,14 @@ async function deployViaSftp({ target, entry, content, clientFactory }) {
     return { success: false, provider: 'vps', deploymentId: null, url: null, message: 'Computed remote file path escaped the configured remotePath — refusing to write' };
   }
 
-  const { html } = renderStaticHtmlPage({ content, entry });
+  // siteProfile (site-aware PSEO rendering pass) — when its externalChrome
+  // is usable, renderStaticHtmlPage() wraps this page in the destination
+  // site's own captured header/footer/stylesheet instead of the generic
+  // standalone template; when it isn't (or siteProfile is absent — e.g. an
+  // older caller, or a normal LPB project with no external chrome to
+  // capture), renderStaticHtmlPage() falls back to its original,
+  // byte-identical behavior unchanged.
+  const { html } = renderStaticHtmlPage({ content, entry, siteProfile });
 
   const upload = async () => {
     let conn;
@@ -324,11 +331,14 @@ export async function verifyVpsTarget({ config, token, fetchImpl = fetch, sshCli
 }
 
 // Never throws — same "describe what happened, don't crash the caller"
-// convention as every other adapter here.
-export async function deployToVpsTarget({ target, entry, content, fetchImpl = fetch, sshClientFactory = () => new Client() }) {
+// convention as every other adapter here. `siteProfile` (optional,
+// site-aware PSEO rendering pass) is only meaningful in SFTP mode — webhook
+// mode never renders anything itself (the user's own deploy endpoint owns
+// that), so it's simply not threaded into deployViaWebhook() at all.
+export async function deployToVpsTarget({ target, entry, content, siteProfile, fetchImpl = fetch, sshClientFactory = () => new Client() }) {
   const config = target.config || {};
   if (config.sshHost) {
-    return deployViaSftp({ target, entry, content, clientFactory: sshClientFactory });
+    return deployViaSftp({ target, entry, content, siteProfile, clientFactory: sshClientFactory });
   }
   const token = decryptCredential(target.encrypted_credentials);
   return deployViaWebhook({ config, token, entry, fetchImpl });

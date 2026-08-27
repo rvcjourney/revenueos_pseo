@@ -225,13 +225,25 @@ export async function deletePublishTarget(id, userId) {
 // getVerifiedDeploymentTarget() above — decryption happens inside the
 // method-specific publisher, never here, so this dispatcher itself never
 // touches the plaintext secret.
-export async function publishViaTarget({ target, project, entry, content, blueprint }) {
+// `siteProfile` (optional, site-aware PSEO rendering pass) is only actually
+// consumed by the 'vps' adapter today (deployToVpsTarget() -> deployViaSftp()
+// -> renderStaticHtmlPage()) — threaded through generically to every method
+// here regardless, so a future adapter that needs it never requires a second
+// change to this dispatcher. 'github' never needs it: publishToGithubTarget()
+// computes its own repo chrome directly via detectRepoChrome() against the
+// CONNECTED target repo, which is a more accurate source than the project's
+// own siteProfile (which may describe a different site than the repo this
+// specific target points at). 'vercel' has no rendering role of its own
+// (deploys whatever the connected GitHub source already committed).
+// 'wordpress' deliberately never receives externalChrome for injection — see
+// wordpressAdapter.js and renderContentBodyHtml()'s own comments.
+export async function publishViaTarget({ target, project, entry, content, blueprint, siteProfile }) {
   if (target.method === 'github') {
     return publishToGithubTarget({ target, project, entry, content, blueprint });
   }
   const adapter = METHOD_ADAPTERS[target.method];
   if (!adapter) throw new Error(`Unsupported publish target method: "${target.method}"`);
-  return adapter.deploy({ target, project, entry, content, blueprint });
+  return adapter.deploy({ target, project, entry, content, blueprint, siteProfile });
 }
 
 export { SUPPORTED_METHODS, SOURCE_METHODS, DEPLOYMENT_METHODS };

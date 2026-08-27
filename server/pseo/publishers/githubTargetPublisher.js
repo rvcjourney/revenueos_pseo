@@ -2,7 +2,7 @@ import { decryptCredential } from '../../lib/credentialsCrypto.js';
 import { runExclusiveForProject } from '../../lib/githubSync.js';
 import { commitFilesToRepo, fetchFileText, injectPostIntoPostsArray, insertPageImport, insertOrReplaceRoute } from '../publishPage.js';
 import { renderStaticHtmlPage } from '../staticPageRenderer.js';
-import { readRepoBlogStructure, detectWebsiteTechnology } from '../readSite.js';
+import { readRepoBlogStructure, detectWebsiteTechnology, detectRepoChrome } from '../readSite.js';
 import { detectHostingProvider } from '../hostingDetection.js';
 import { selectDeploymentAdapter } from '../deploymentAdapterSelection.js';
 import { renderPageTsx } from '../renderPage.js';
@@ -103,20 +103,52 @@ async function tryPublishIntoSiteRouting({ owner, repo, branch, headers, project
     return null;
   }
 
-  // Minimal siteProfile — renderPageTsx() only ever reads appDir/
-  // existingPages/layoutComponentPath/headerComponentPath/
-  // footerComponentPath/chromeComposition, every one of them optional-
-  // chained and already designed to gracefully omit Navbar/Footer/Layout
-  // when not provided (CLAUDE.md §14's page-renderer notes). This target
-  // repo's own Layout (if any) isn't detected here — a real, honest
-  // trade-off: the generated page renders correctly and compiles, but
-  // won't carry the site's own nav/footer chrome unless a future pass adds
-  // that detection too (same "acceptable for now" status CLAUDE.md already
-  // gives this renderer's plain-<a>-tag internal links).
+  // siteProfile enriched with the SAME header/footer/layout/theme-token
+  // detection this app's own internal LPB projects already get
+  // (detectRepoChrome(), readSite.js) — reused, not a second
+  // implementation ("site-aware PSEO rendering" pass). readRepoBlogStructure()
+  // (above) already computed relPaths/routerText/routingFileRel for its own
+  // blogStructure detection and now returns them too, specifically so this
+  // never needs a second GitHub tree fetch. `deps` is deliberately omitted
+  // (defaults to {} inside detectRepoChrome()) — this repo's package.json
+  // isn't otherwise needed here, so stylingApproach's narrower
+  // styled-components/emotion detection is skipped for this path (Tailwind
+  // and CSS-custom-property theme-token detection are both unaffected by
+  // this, since neither depends on `deps`); a small, deliberate, documented
+  // trade-off rather than adding a fetch nothing else here needs.
+  const chrome = await detectRepoChrome({
+    org: owner,
+    repoName: repo,
+    ref: branch,
+    headers,
+    appDir: structure.appDir,
+    relPaths: structure.relPaths,
+    routerText: structure.routerText,
+    routingFileRel: structure.routingFileRel,
+  });
+  if (chrome.headerComponentPath || chrome.footerComponentPath || chrome.layoutComponentPath) {
+    console.log(
+      `${LOG} detected site chrome — header=${chrome.headerComponentPath || 'none'} footer=${chrome.footerComponentPath || 'none'} layout=${chrome.layoutComponentPath || 'none'} chromeComposition=${chrome.chromeComposition}`
+    );
+  } else {
+    console.log(`${LOG} no header/footer/layout component detected for ${owner}/${repo} — generated page will render without site chrome`);
+  }
+
   const rendered = renderPageTsx({
     content,
     blueprint,
-    siteProfile: { appDir: structure.appDir, existingPages: [] },
+    siteProfile: {
+      appDir: structure.appDir,
+      existingPages: [],
+      headerComponentPath: chrome.headerComponentPath,
+      headerExport: chrome.headerExport,
+      footerComponentPath: chrome.footerComponentPath,
+      footerExport: chrome.footerExport,
+      layoutComponentPath: chrome.layoutComponentPath,
+      layoutExport: chrome.layoutExport,
+      chromeComposition: chrome.chromeComposition,
+      themeTokens: chrome.themeTokens,
+    },
     entry,
     slug: entry?.keyword,
     companyName: project?.company_name,

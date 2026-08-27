@@ -242,3 +242,94 @@ test('renderStaticHtmlPage: FAQ questions are wrapped in <strong>', () => {
   const { html } = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'x' } });
   assert.match(html, /<summary><strong>How fast is delivery\?<\/strong><\/summary>/);
 });
+
+// ---- Site-aware PSEO rendering pass — externalChrome-consuming mode ----
+
+const EXTERNAL_CHROME = {
+  headerHtml: '<header><a href="/">Home</a><a href="/pricing">Pricing</a></header>',
+  navHtml: null,
+  footerHtml: '<footer>Copyright QuickICP</footer>',
+  stylesheetUrls: ['https://www.quickicp.com/assets/styles-abc123.css'],
+  fontUrls: ['https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans'],
+  logoUrl: 'https://www.quickicp.com/assets/logo.png',
+  assetBaseUrl: 'https://www.quickicp.com',
+  designTokens: null,
+};
+
+test('renderStaticHtmlPage: with no siteProfile at all, output is byte-identical to the original (no siteProfile parameter) behavior', () => {
+  const { html: withoutParam } = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'best cnc machining' }, companyName: 'Acme' });
+  const { html: withNullSiteProfile } = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'best cnc machining' }, companyName: 'Acme', siteProfile: null });
+  const { html: withEmptyExternalChrome } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'best cnc machining' },
+    companyName: 'Acme',
+    siteProfile: { externalChrome: null },
+  });
+  // Byte-identical except for the one field that's expected to vary between
+  // calls made microseconds apart: articleJsonLd.datePublished (new
+  // Date().toISOString(), computed fresh every render). Every other
+  // character — the entire <style> block, the .pseo-page structure, every
+  // tag — must match exactly.
+  const normalize = (h) => h.replace(/"datePublished":"[^"]*"/, '"datePublished":"X"');
+  assert.equal(normalize(withoutParam), normalize(withNullSiteProfile));
+  assert.equal(normalize(withoutParam), normalize(withEmptyExternalChrome));
+  assert.ok(!withoutParam.includes('usedExternalChrome'));
+});
+
+test('renderStaticHtmlPage: chrome with only stylesheetUrls/logoUrl (no header/footer) is not usable — still falls back to the generic template', () => {
+  const { html, usedExternalChrome } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: { headerHtml: null, footerHtml: null, navHtml: null, stylesheetUrls: ['https://x.com/a.css'], fontUrls: [], logoUrl: 'https://x.com/logo.png', assetBaseUrl: 'https://x.com', designTokens: null } },
+  });
+  assert.equal(usedExternalChrome, undefined);
+  assert.match(html, /class="pseo-page"/); // the original fallback structure
+  assert.ok(!html.includes('pseo-generated-content'));
+});
+
+test('renderStaticHtmlPage: with a usable externalChrome, wraps content in the captured header/footer and links its stylesheet/font URLs', () => {
+  const { html, usedExternalChrome } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+  });
+
+  assert.equal(usedExternalChrome, true);
+  assert.match(html, /<header><a href="\/">Home<\/a><a href="\/pricing">Pricing<\/a><\/header>/);
+  assert.match(html, /<footer>Copyright QuickICP<\/footer>/);
+  assert.match(html, /<link rel="stylesheet" href="https:\/\/www\.quickicp\.com\/assets\/styles-abc123\.css" \/>/);
+  assert.match(html, /<link rel="stylesheet" href="https:\/\/fonts\.googleapis\.com\/css2\?family=Plus\+Jakarta\+Sans" \/>/);
+  assert.match(html, /<base href="https:\/\/www\.quickicp\.com\/" \/>/);
+  // Generated content still appears, scoped under the new content wrapper,
+  // never the old .pseo-page class (that's the fallback-only structure).
+  assert.match(html, /class="pseo-generated-content"/);
+  assert.ok(!html.includes('class="pseo-page"'));
+  // H1 is still the deterministic title-cased keyword, unaffected by chrome mode.
+  assert.match(html, /<h1>AI Company Search<\/h1>/);
+  // The site's own header/footer styling is never overridden — no
+  // :root/body-level color/background rules in chrome mode.
+  assert.ok(!html.includes(':root { color-scheme: light; }'));
+  assert.ok(!html.includes('background: #ffffff'));
+});
+
+test('renderStaticHtmlPage: header/footer HTML is re-sanitized at render time even if it somehow still contains a script tag', () => {
+  const dirtyChrome = {
+    ...EXTERNAL_CHROME,
+    headerHtml: '<header><script>alert(1)</script><a href="/">Home</a></header>',
+    footerHtml: '<footer onclick="steal()">Copyright</footer>',
+  };
+  const { html } = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'x' }, siteProfile: { externalChrome: dirtyChrome } });
+  assert.ok(!html.includes('<script>alert'));
+  assert.ok(!html.includes('onclick'));
+  assert.match(html, /Home/);
+  assert.match(html, /Copyright/);
+});
+
+test('renderStaticHtmlPage: with a usable externalChrome but no assetBaseUrl, omits the <base> tag rather than emitting a broken one', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, assetBaseUrl: null } },
+  });
+  assert.ok(!html.includes('<base'));
+});

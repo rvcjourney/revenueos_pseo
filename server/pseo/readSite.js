@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { GITHUB_API, githubHeaders } from '../lib/githubSync.js';
 import { scoreAppDirCandidates } from '../lib/validate.js';
-import { readWebsiteSnapshot } from './websiteSnapshot.js';
+import { readWebsiteSnapshot, renderExternalChromeViaPlaywright } from './websiteSnapshot.js';
 
 const LOG = '[pseo:read-site]';
 
@@ -64,6 +64,10 @@ function emptyProfile(errors) {
     routingFile: null,
     existingPages: [],
     componentConventions: null,
+    // The markup/CSS-link-based counterpart to headerComponentPath/etc.
+    // above — only ever populated by buildExternalSiteProfile() for a
+    // project with no buildable repo (site-aware PSEO rendering pass).
+    externalChrome: null,
     metaHandling: {
       approach: 'none-detected',
       componentPath: null,
@@ -766,7 +770,15 @@ async function buildExternalSiteProfile(project, options = {}) {
   console.log(`${LOG} building external site profile — projectId=${project?.id} url=${project?.source_url}`);
 
   const errors = [];
-  const snapshot = await readWebsiteSnapshot({ websiteUrl: project?.source_url }, options);
+  // renderExternalChromeImpl defaults to the REAL Playwright-backed
+  // fallback here (a real project read) — never inside websiteSnapshot.js
+  // itself, so that module stays hermetic for its own tests regardless of
+  // whether they exercise this path. A caller (e.g. this file's own tests)
+  // can still override it via `options`, same as `fetchImpl` already can.
+  const snapshot = await readWebsiteSnapshot(
+    { websiteUrl: project?.source_url },
+    { ...options, renderExternalChromeImpl: options.renderExternalChromeImpl || renderExternalChromeViaPlaywright }
+  );
   if (snapshot.warnings?.length) errors.push(...snapshot.warnings);
   if (snapshot.errors?.length) errors.push(...snapshot.errors);
 
@@ -783,6 +795,11 @@ async function buildExternalSiteProfile(project, options = {}) {
     ...emptyProfile(errors),
     existingPages,
     externalContentText,
+    // The markup/CSS-link-based counterpart to the repo-based chrome fields
+    // above (headerComponentPath/etc., which stay null for an external
+    // project — see detectRepoChrome()) — null when the site read found
+    // nothing usable, same convention as themeTokens.
+    externalChrome: data.externalChrome || null,
   };
   // These two nested `notes` fields default (via emptyProfile) to phrasing
   // meant for a genuinely FAILED GitHub scan ("profile extraction failed
@@ -810,6 +827,132 @@ async function buildExternalSiteProfile(project, options = {}) {
 // `fetchImpl` option) — the GitHub-based path ignores it entirely, so this
 // is additive and changes nothing about that path's behavior or signature
 // for every existing caller that only ever passes one argument.
+// Detects a React/Vite repo's reusable UI chrome — header/footer/layout
+// component paths (+ export shape) and theme/design tokens (Tailwind colors
+// or CSS custom properties). Pulled out of readSiteProfile()'s own internal
+// branch (below) into its own function specifically so
+// publishers/githubTargetPublisher.js's tryPublishIntoSiteRouting() can
+// enrich the siteProfile it passes to renderPageTsx() with the SAME
+// detection this app's own internal LPB projects already get for their own
+// generated pages — one implementation, reused, not a second copy (the
+// "site-aware PSEO rendering" pass).
+//
+// Every input is already-fetched data the caller has in scope — this
+// function does its own file-content fetches for chrome-specific files
+// (tailwind config, global CSS, the header/footer/layout components
+// themselves), but never its own tree or package.json fetch. readSiteProfile()'s
+// internal branch already computes relPaths/deps/routerText for its own
+// purposes; readRepoBlogStructure() (githubTargetPublisher.js's own site-read
+// step) was extended to also return relPaths/routerText/routingFileRel
+// alongside its existing appDir/routingFile/blogStructure specifically so
+// this never needs a second GitHub tree fetch either — see that function's
+// own comment.
+//
+// `routerText`/`routingFileRel` are optional — chromeComposition's
+// 'routing-level' detection needs them, but everything else here works fine
+// without them (falls back to 'per-page', same as readSiteProfile() already
+// did before this extraction whenever no routing file was found).
+export async function detectRepoChrome({ org, repoName, ref, headers = githubHeaders(), appDir, relPaths, deps = {}, routerText = null, routingFileRel = null }) {
+  const errors = [];
+
+  const tailwindConfigPath = findShallowest(relPaths, (p) => /^tailwind\.config\.(js|ts|cjs|mjs)$/.test(p));
+  const globalCssPath = findShallowest(
+    relPaths,
+    (p) => p.endsWith('.css') && p.startsWith('src/') && /index|app|global/i.test(basenameNoExt(p))
+  );
+
+  let stylingApproach = 'unknown';
+  if (tailwindConfigPath) stylingApproach = 'tailwind';
+  else if (deps['styled-components']) stylingApproach = 'styled-components';
+  else if (deps['@emotion/styled'] || deps['@emotion/react']) stylingApproach = 'emotion';
+  else if (relPaths.some((p) => p.endsWith('.module.css'))) stylingApproach = 'css-modules';
+  else if (globalCssPath) stylingApproach = 'plain-css';
+  else errors.push('Could not determine a styling approach — no tailwind config, CSS modules, or global CSS found');
+
+  let themeTokens = null;
+  if (tailwindConfigPath) {
+    const twText = await fetchFileText(org, repoName, ref, toAbsolute(appDir, tailwindConfigPath), headers);
+    if (twText) {
+      themeTokens = {
+        source: 'tailwind.config',
+        colorsBlock: extractBalancedBlock(twText, /colors\s*:\s*\{/),
+        hexColors: [...new Set(twText.match(/#[0-9a-fA-F]{3,8}\b/g) || [])],
+      };
+    } else {
+      errors.push(`Found ${tailwindConfigPath} but could not fetch its contents`);
+    }
+  }
+  if (!themeTokens && globalCssPath) {
+    const cssText = await fetchFileText(org, repoName, ref, toAbsolute(appDir, globalCssPath), headers);
+    if (cssText) {
+      const customProperties = {};
+      const re = /--([\w-]+)\s*:\s*([^;]+);/g;
+      let m;
+      while ((m = re.exec(cssText))) customProperties[m[1]] = m[2].trim();
+      if (Object.keys(customProperties).length) {
+        themeTokens = { source: 'css-custom-properties', customProperties };
+      }
+    }
+  }
+  if (!themeTokens) errors.push('No theme tokens found (no tailwind config colors or CSS custom properties)');
+
+  const headerComponentPathRel = findComponentPath(relPaths, HEADER_NAME_RE);
+  const footerComponentPathRel = findComponentPath(relPaths, /footer/i);
+  if (!headerComponentPathRel) errors.push('No header component found');
+  if (!footerComponentPathRel) errors.push('No footer component found');
+
+  // Checked independently of header/footer above — a site can have both a
+  // Layout wrapper AND standalone Header/Footer files (Layout likely
+  // composes them internally), so this isn't an either/or detection.
+  const layoutComponentPathRel = findComponentPath(relPaths, LAYOUT_NAME_RE);
+  if (!layoutComponentPathRel) {
+    errors.push('No Layout component found — a generated page will fall back to raw Navbar/Footer composition');
+  }
+
+  const headerExport = headerComponentPathRel
+    ? detectExportShape(await fetchFileText(org, repoName, ref, toAbsolute(appDir, headerComponentPathRel), headers))
+    : { style: 'unknown', name: null };
+  const footerExport = footerComponentPathRel
+    ? detectExportShape(await fetchFileText(org, repoName, ref, toAbsolute(appDir, footerComponentPathRel), headers))
+    : { style: 'unknown', name: null };
+  const layoutExport = layoutComponentPathRel
+    ? detectExportShape(await fetchFileText(org, repoName, ref, toAbsolute(appDir, layoutComponentPathRel), headers))
+    : { style: 'unknown', name: null };
+
+  const headerComponentPath = headerComponentPathRel ? toAbsolute(appDir, headerComponentPathRel) : null;
+  const footerComponentPath = footerComponentPathRel ? toAbsolute(appDir, footerComponentPathRel) : null;
+  const layoutComponentPath = layoutComponentPathRel ? toAbsolute(appDir, layoutComponentPathRel) : null;
+
+  // Chrome composition — where Navbar/Footer actually get rendered from,
+  // which renderPage.js needs in order to decide whether a generated page
+  // should render its own Navbar/Footer at all. See readSiteProfile()'s own
+  // (now relocated here) comment history for the three possibilities this
+  // classifies between.
+  let chromeComposition = 'per-page';
+  if (layoutComponentPath) {
+    chromeComposition = 'layout-wrapper';
+  } else if (headerComponentPathRel && footerComponentPathRel && routingFileRel && routerText) {
+    const headerInRouting = detectsChromeInRoutingFile(routerText, headerComponentPathRel, routingFileRel, relPaths);
+    const footerInRouting = detectsChromeInRoutingFile(routerText, footerComponentPathRel, routingFileRel, relPaths);
+    if (headerInRouting && footerInRouting) {
+      chromeComposition = 'routing-level';
+    }
+  }
+
+  return {
+    stylingApproach,
+    themeTokens,
+    headerComponentPath,
+    headerExport,
+    footerComponentPath,
+    footerExport,
+    layoutComponentPath,
+    layoutExport,
+    chromeComposition,
+    errors,
+  };
+}
+
 export async function readSiteProfile(project, options = {}) {
   // External-website projects (project.source_url set, CLAUDE.md §14) are
   // checked FIRST, before the github_repo check below — an external project
@@ -881,76 +1024,6 @@ export async function readSiteProfile(project, options = {}) {
     errors.push('package.json not found or unreadable in the app directory');
   }
 
-  const tailwindConfigPath = findShallowest(relPaths, (p) => /^tailwind\.config\.(js|ts|cjs|mjs)$/.test(p));
-  const globalCssPath = findShallowest(
-    relPaths,
-    (p) => p.endsWith('.css') && p.startsWith('src/') && /index|app|global/i.test(basenameNoExt(p))
-  );
-
-  let stylingApproach = 'unknown';
-  if (tailwindConfigPath) stylingApproach = 'tailwind';
-  else if (deps['styled-components']) stylingApproach = 'styled-components';
-  else if (deps['@emotion/styled'] || deps['@emotion/react']) stylingApproach = 'emotion';
-  else if (relPaths.some((p) => p.endsWith('.module.css'))) stylingApproach = 'css-modules';
-  else if (globalCssPath) stylingApproach = 'plain-css';
-  else errors.push('Could not determine a styling approach — no tailwind config, CSS modules, or global CSS found');
-
-  let themeTokens = null;
-  if (tailwindConfigPath) {
-    const twText = await fetchFileText(org, repoName, ref, toAbsolute(appDir, tailwindConfigPath));
-    if (twText) {
-      themeTokens = {
-        source: 'tailwind.config',
-        colorsBlock: extractBalancedBlock(twText, /colors\s*:\s*\{/),
-        hexColors: [...new Set(twText.match(/#[0-9a-fA-F]{3,8}\b/g) || [])],
-      };
-    } else {
-      errors.push(`Found ${tailwindConfigPath} but could not fetch its contents`);
-    }
-  }
-  if (!themeTokens && globalCssPath) {
-    const cssText = await fetchFileText(org, repoName, ref, toAbsolute(appDir, globalCssPath));
-    if (cssText) {
-      const customProperties = {};
-      const re = /--([\w-]+)\s*:\s*([^;]+);/g;
-      let m;
-      while ((m = re.exec(cssText))) customProperties[m[1]] = m[2].trim();
-      if (Object.keys(customProperties).length) {
-        themeTokens = { source: 'css-custom-properties', customProperties };
-      }
-    }
-  }
-  if (!themeTokens) errors.push('No theme tokens found (no tailwind config colors or CSS custom properties)');
-
-  const headerComponentPath = findComponentPath(relPaths, HEADER_NAME_RE);
-  const footerComponentPath = findComponentPath(relPaths, /footer/i);
-  if (!headerComponentPath) errors.push('No header component found');
-  if (!footerComponentPath) errors.push('No footer component found');
-
-  // Checked independently of header/footer above — a site can have both a
-  // Layout wrapper AND standalone Header/Footer files (Layout likely
-  // composes them internally), so this isn't an either/or detection.
-  const layoutComponentPath = findComponentPath(relPaths, LAYOUT_NAME_RE);
-  if (!layoutComponentPath) {
-    errors.push('No Layout component found — a generated page will fall back to raw Navbar/Footer composition');
-  }
-
-  // Export shape (default vs. named) for each component actually found —
-  // one extra content fetch per found component, same "fetch content only
-  // for what needs inspecting" cost profile as tailwindConfigPath/
-  // globalCssPath above. See detectExportShape()'s own comment for why this
-  // exists — renderPage.js can no longer assume every site's Navbar/Footer/
-  // Layout is a default export.
-  const headerExport = headerComponentPath
-    ? detectExportShape(await fetchFileText(org, repoName, ref, toAbsolute(appDir, headerComponentPath)))
-    : { style: 'unknown', name: null };
-  const footerExport = footerComponentPath
-    ? detectExportShape(await fetchFileText(org, repoName, ref, toAbsolute(appDir, footerComponentPath)))
-    : { style: 'unknown', name: null };
-  const layoutExport = layoutComponentPath
-    ? detectExportShape(await fetchFileText(org, repoName, ref, toAbsolute(appDir, layoutComponentPath)))
-    : { style: 'unknown', name: null };
-
   const routingFileRel =
     findShallowest(relPaths, (p) => /\.(jsx|tsx|js|ts)$/.test(p) && /^(routes?|router)$/i.test(basenameNoExt(p))) ||
     ['src/App.tsx', 'src/App.jsx'].find((p) => relPaths.includes(p)) ||
@@ -969,29 +1042,12 @@ export async function readSiteProfile(project, options = {}) {
     errors.push('No routing file found (looked for routes.*/router.* and src/App.*)');
   }
 
-  // Chrome composition — where Navbar/Footer actually get rendered from,
-  // which renderPage.js needs in order to decide whether a generated page
-  // should render its own Navbar/Footer at all. Three possibilities: a
-  // detected <Layout> wrapper (existing signal, layoutComponentPath); the
-  // routing file itself rendering Navbar/Footer directly around its
-  // <Switch>/<Routes> — confirmed as a real, third pattern on motsb2b (no
-  // Layout component, but App.tsx imports and renders <Navbar
-  // />...<Footer /> itself, and no individual page renders its own); or,
-  // only as a last resort with no real evidence for it on any site checked
-  // so far, 'per-page' — the original assumed fallback, kept only so a
-  // site where neither of the above can be confirmed doesn't lose the
-  // (untested but previously working) behavior it had before this signal
-  // existed.
-  let chromeComposition = 'per-page';
-  if (layoutComponentPath) {
-    chromeComposition = 'layout-wrapper';
-  } else if (headerComponentPath && footerComponentPath && routingFileRel) {
-    const headerInRouting = detectsChromeInRoutingFile(routerText, headerComponentPath, routingFileRel, relPaths);
-    const footerInRouting = detectsChromeInRoutingFile(routerText, footerComponentPath, routingFileRel, relPaths);
-    if (headerInRouting && footerInRouting) {
-      chromeComposition = 'routing-level';
-    }
-  }
+  // Header/footer/layout/theme-token detection — see detectRepoChrome()'s
+  // own comment above for why this is a shared function now, not inline
+  // here: publishers/githubTargetPublisher.js's tryPublishIntoSiteRouting()
+  // calls the exact same function for an externally-connected repo.
+  const chrome = await detectRepoChrome({ org, repoName, ref, headers: githubHeaders(), appDir, relPaths, deps, routerText, routingFileRel });
+  errors.push(...chrome.errors);
 
   const componentsDir = ['src/components', 'src/Components'].find((d) => relPaths.some((p) => p.startsWith(`${d}/`))) || null;
   const componentConventions = {
@@ -1008,15 +1064,15 @@ export async function readSiteProfile(project, options = {}) {
   const profile = {
     appDir,
     framework,
-    stylingApproach,
-    themeTokens,
-    headerComponentPath: headerComponentPath ? toAbsolute(appDir, headerComponentPath) : null,
-    headerExport,
-    footerComponentPath: footerComponentPath ? toAbsolute(appDir, footerComponentPath) : null,
-    footerExport,
-    layoutComponentPath: layoutComponentPath ? toAbsolute(appDir, layoutComponentPath) : null,
-    layoutExport,
-    chromeComposition,
+    stylingApproach: chrome.stylingApproach,
+    themeTokens: chrome.themeTokens,
+    headerComponentPath: chrome.headerComponentPath,
+    headerExport: chrome.headerExport,
+    footerComponentPath: chrome.footerComponentPath,
+    footerExport: chrome.footerExport,
+    layoutComponentPath: chrome.layoutComponentPath,
+    layoutExport: chrome.layoutExport,
+    chromeComposition: chrome.chromeComposition,
     routingFile,
     existingPages,
     metaHandling,
@@ -1168,14 +1224,14 @@ export async function readRepoBlogStructure({ owner, repoName, ref = 'HEAD', hea
   const paths = await fetchTree(org, repoName, ref, headers);
   if (!paths) {
     console.error(`${tag} failed to fetch the repo tree`);
-    return { appDir: null, routingFile: null, blogStructure: EMPTY_BLOG_STRUCTURE('Failed to fetch the repo tree from GitHub') };
+    return { appDir: null, routingFile: null, blogStructure: EMPTY_BLOG_STRUCTURE('Failed to fetch the repo tree from GitHub'), relPaths: [], routerText: null, routingFileRel: null };
   }
 
   const detected = await scoreAppDirCandidates(paths, org, repoName, ref, logId || `${org}/${repoName}`, headers);
   const appDir = detected.appDir;
   if (appDir == null) {
     console.error(`${tag} scoreAppDirCandidates found no vite.config.* anywhere in the repo`);
-    return { appDir: null, routingFile: null, blogStructure: EMPTY_BLOG_STRUCTURE('Could not locate the app directory (no vite.config.* found in the repo)') };
+    return { appDir: null, routingFile: null, blogStructure: EMPTY_BLOG_STRUCTURE('Could not locate the app directory (no vite.config.* found in the repo)'), relPaths: [], routerText: null, routingFileRel: null };
   }
   console.log(`${tag} app dir — "${appDir || '(repo root)'}" (${detected.confidence})`);
 
@@ -1197,5 +1253,11 @@ export async function readRepoBlogStructure({ owner, repoName, ref = 'HEAD', hea
   const routingFile = routingFileRel ? toAbsolute(appDir, routingFileRel) : null;
   console.log(`${tag} blog structure — ${blogStructure.detected ? 'detected' : 'not detected'} (${blogStructure.notes})`);
 
-  return { appDir, routingFile, blogStructure };
+  // relPaths/routerText/routingFileRel were already computed above for this
+  // function's own blogStructure detection — returned here too (additive,
+  // every existing caller destructuring {appDir, routingFile, blogStructure}
+  // is unaffected) specifically so a caller can also run detectRepoChrome()
+  // against this same repo read without a second GitHub tree fetch (the
+  // "site-aware PSEO rendering" pass — see githubTargetPublisher.js).
+  return { appDir, routingFile, blogStructure, relPaths, routerText, routingFileRel };
 }

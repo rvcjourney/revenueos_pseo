@@ -10,9 +10,24 @@
 // "content is already written, this step is pure assembly" principle as
 // renderPageTsx() itself.
 //
-// Output is one COMPLETE, self-contained HTML document (inline <style>, no
-// external assets, no build step) — safe to write directly into any repo
-// and safe to render directly in a sandboxed <ifram> for preview.
+// Output is one COMPLETE, self-contained HTML document — safe to write
+// directly into any repo and safe to render directly in a sandboxed
+// <iframe> for preview. Two modes (site-aware PSEO rendering pass):
+// - No usable siteProfile.externalChrome (the original, still-default
+//   behavior): one inline <style> block, fully self-contained, no external
+//   assets, no build step — byte-identical to this file's original output.
+// - A usable siteProfile.externalChrome (readSite.js's
+//   buildExternalSiteProfile(), for a project with no buildable repo):
+//   generated content is wrapped in the site's OWN captured header/footer
+//   markup and linked to its OWN stylesheet(s), so the page visually
+//   belongs to that site — the VPS/SFTP + GitHub-fallback counterpart to
+//   renderPage.js's real component-import mechanism for repo-based targets.
+//   Captured HTML is re-sanitized here too (sanitizeCapturedHtml(),
+//   websiteSnapshot.js) as a second, defense-in-depth layer on top of
+//   capture-time sanitization — never trust captured third-party HTML
+//   blindly, even from this codebase's own earlier stage.
+
+import { sanitizeCapturedHtml } from './websiteSnapshot.js';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -203,6 +218,19 @@ function applyBodyFontSize(html) {
 // above and the same CTA assembly renderStaticHtmlPage() itself uses, so
 // there's still only one place that knows how to turn contentWriter.js's
 // output shape into FAQ/CTA HTML — never a third, hand-copied version.
+//
+// Deliberately does NOT accept a `siteProfile` parameter (site-aware PSEO
+// rendering pass) — WordPress's own active theme already supplies the
+// site's header/nav/footer/branding for every post regardless of what
+// content this function produces, so injecting siteProfile.externalChrome's
+// captured header/footer HTML here would duplicate WordPress's own chrome,
+// not preserve it. externalChrome.designTokens is also always null today
+// (websiteSnapshot.js deliberately doesn't fetch/parse third-party CSS
+// content in this pass, see its own comment), so there's nothing real yet
+// for even an optional content-area color-coordination mode to consume —
+// adding an unused parameter for that now would be speculative. If
+// designTokens is ever populated in a future pass, this signature is the
+// place to extend, not before.
 export function renderContentBodyHtml(content = {}) {
   // Never rendered — removed per explicit client direction: no free-standing
   // paragraph between the H1 (the WordPress post title) and the first H2
@@ -226,13 +254,29 @@ export function renderContentBodyHtml(content = {}) {
   return `<div style="${PSEO_CONTENT_INLINE_STYLE}">\n${body}\n</div>`;
 }
 
+// siteProfile.externalChrome is only usable when there's at least a header
+// or footer to wrap content with — a stylesheet/logo alone isn't reason
+// enough to abandon the safe, fully self-contained fallback template.
+function usableExternalChrome(siteProfile) {
+  const chrome = siteProfile?.externalChrome;
+  if (!chrome) return null;
+  return chrome.headerHtml || chrome.footerHtml ? chrome : null;
+}
+
+function buildChromeStylesheetLinks(chrome) {
+  const urls = [...(chrome.stylesheetUrls || []), ...(chrome.fontUrls || [])];
+  return urls.map((url) => `<link rel="stylesheet" href="${escapeHtml(url)}" />`).join('\n');
+}
+
 // Renders one entry's already-written content (contentWriter.js's output
 // shape — see CLAUDE.md §14: meta/answerFirst/sections/faq/cta) into a
-// complete standalone HTML page. Never throws — a missing/malformed piece
-// degrades to an empty section rather than failing the whole render, same
-// "content is what it is, render what's there" convention as
-// renderPageTsx().
-export function renderStaticHtmlPage({ content = {}, entry = {}, companyName }) {
+// complete HTML page. Never throws — a missing/malformed piece degrades to
+// an empty section rather than failing the whole render, same "content is
+// what it is, render what's there" convention as renderPageTsx().
+//
+// `siteProfile` is optional (site-aware PSEO rendering pass) — see this
+// file's own header comment for the two modes this produces.
+export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, siteProfile = null }) {
   // `title` (the <title> tag / meta title / JSON-LD headline) can stay
   // AI-written/SEO-optimized — that's a legitimate separate concern. The H1
   // is a DIFFERENT value: it must reliably be the primary keyword/topic
@@ -270,6 +314,77 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName }) 
     ...(companyName ? { author: { '@type': 'Organization', name: companyName }, publisher: { '@type': 'Organization', name: companyName } } : {}),
   };
 
+  const chrome = usableExternalChrome(siteProfile);
+
+  if (chrome) {
+    // Site-aware mode: wrap generated content in the site's OWN captured
+    // header/footer, link its OWN stylesheet(s)/font(s) instead of the
+    // generic inline template, and resolve any remaining relative URLs
+    // left in the captured markup (and the generated content's own
+    // internal-link paths, correctly — both belong to the same destination
+    // site) via a single <base> tag rather than rewriting every href/src by
+    // hand. Captured HTML is re-sanitized here too (sanitizeCapturedHtml(),
+    // websiteSnapshot.js) as a second, defense-in-depth layer — never trust
+    // captured third-party HTML blindly, even from this codebase's own
+    // earlier stage.
+    const headerHtml = sanitizeCapturedHtml(chrome.headerHtml || '');
+    const footerHtml = sanitizeCapturedHtml(chrome.footerHtml || '');
+    const stylesheetLinks = buildChromeStylesheetLinks(chrome);
+    const baseTag = chrome.assetBaseUrl ? `<base href="${escapeHtml(chrome.assetBaseUrl)}/" />` : '';
+
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+${baseTag}
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${escapeHtml(title)}</title>
+<meta name="description" content="${escapeHtml(description)}" />
+<script type="application/ld+json">${JSON.stringify(articleJsonLd).replace(/</g, '\\u003c')}</script>
+${renderFaqJsonLd(content.faq)}
+${stylesheetLinks}
+<style>
+  /* Only the generated-content region is styled here — the site's own
+     linked stylesheet(s) above already style the captured header/footer,
+     and this must never override that (no :root/body-level rules here,
+     unlike the fallback template below). */
+  .pseo-generated-content { max-width: 760px; margin: 0 auto; padding: 3rem 1.5rem 4rem; font-size: 1.125rem; line-height: 1.75; }
+  .pseo-generated-content .pseo-hero { border-left: 3px solid #6366f1; padding-left: 1rem; margin-bottom: 2.5rem; }
+  .pseo-generated-content .pseo-hero h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); margin: 0 0 1rem; }
+  .pseo-generated-content .pseo-section { margin: 2.5rem 0; }
+  .pseo-generated-content .pseo-section h2 { font-size: 1.5rem; border-bottom: 2px solid #e2e8f0; padding-bottom: 0.4rem; }
+  .pseo-generated-content .pseo-section h3 { font-size: 1.2rem; }
+  .pseo-generated-content .pseo-faq { margin-top: 3rem; }
+  .pseo-generated-content .faq-item { border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 0.9rem 1.1rem; margin-bottom: 0.75rem; }
+  .pseo-generated-content .faq-item summary { cursor: pointer; font-weight: 600; }
+  .pseo-generated-content .faq-answer { margin-top: 0.6rem; }
+  .pseo-generated-content .pseo-cta { margin-top: 3rem; padding: 2rem; border-radius: 1rem; background: rgba(99, 102, 241, 0.08); text-align: center; }
+  .pseo-generated-content .pseo-cta-button { display: inline-block; margin-top: 1rem; padding: 0.7rem 1.6rem; border-radius: 999px; background: #4f46e5; color: #fff; text-decoration: none; font-weight: 600; }
+</style>
+</head>
+<body>
+${headerHtml}
+<main class="pseo-generated-content">
+  <div class="pseo-hero">
+    <h1>${escapeHtml(h1Title)}</h1>
+  </div>
+  ${sectionsHtml}
+  ${renderFaqHtml(content.faq)}
+  ${ctaHtml}
+</main>
+${footerHtml}
+</body>
+</html>`;
+
+    return { html, fileSlug, title, usedExternalChrome: true };
+  }
+
+  // Fallback — fully self-contained, byte-identical to this function's
+  // original (pre-site-aware-rendering) output. Every existing caller with
+  // no siteProfile, or a siteProfile with no usable externalChrome (e.g.
+  // githubTargetPublisher.js's own fallback path when repo structure can't
+  // be detected, or an external site whose chrome couldn't be captured at
+  // all), keeps getting exactly this.
   const html = `<!doctype html>
 <html lang="en">
 <head>
