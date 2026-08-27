@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { encryptCredential } from '../../lib/credentialsCrypto.js';
 import { verifyVercelTarget, deployToVercelTarget } from './vercelAdapter.js';
 import { EventEmitter } from 'node:events';
-import { verifyVpsTarget, deployToVpsTarget, computeSha256Fingerprint, resolveContainedRemoteFile, resolveVpsPublicUrl } from './vpsAdapter.js';
+import { verifyVpsTarget, deployToVpsTarget, computeSha256Fingerprint, resolveContainedRemoteFile, resolveVpsPublicUrl, hasUrlPlaceholder } from './vpsAdapter.js';
 import { verifyWordpressTarget, deployToWordpressTarget, fetchWithAuth } from './wordpressAdapter.js';
 import { verifyTargetCredentials, publishViaTarget, SUPPORTED_METHODS } from '../publishTargets.js';
 
@@ -334,6 +334,45 @@ test('vps SFTP: resolveVpsPublicUrl returns null with no template configured —
   assert.equal(resolveVpsPublicUrl({ pageUrlTemplate: '', slug: 'ai-company-search' }), null);
 });
 
+// ---- The bare-template regression: a pageUrlTemplate present but
+// containing NEITHER {filename} nor {slug} previously made every published
+// page silently resolve to the SAME (wrong) URL — confirmed in real
+// production logs as pageUrlTemplate="https://quickicp.com/" always
+// resolving to "https://quickicp.com/" (the homepage) regardless of slug.
+// hasUrlPlaceholder()/resolveVpsPublicUrl() must now reject this instead of
+// silently returning the unchanged template. ----
+
+test('hasUrlPlaceholder: true for a template containing {filename} or {slug}, false for one containing neither', () => {
+  assert.equal(hasUrlPlaceholder('https://example.com/{filename}'), true);
+  assert.equal(hasUrlPlaceholder('https://example.com/insights/{slug}'), true);
+  assert.equal(hasUrlPlaceholder('https://quickicp.com/'), false);
+  assert.equal(hasUrlPlaceholder('https://quickicp.com'), false);
+  assert.equal(hasUrlPlaceholder(null), false);
+  assert.equal(hasUrlPlaceholder(undefined), false);
+  assert.equal(hasUrlPlaceholder(''), false);
+});
+
+test('vps SFTP: resolveVpsPublicUrl — the exact confirmed bare-template production regression — a template with no placeholder is rejected (null), never returned unchanged', () => {
+  // Before the fix this returned "https://quickicp.com/" verbatim,
+  // identical for every slug — exactly the bug that made live-check poll
+  // the homepage instead of the actual generated page.
+  assert.equal(resolveVpsPublicUrl({ pageUrlTemplate: 'https://quickicp.com/', slug: 'best-way-to-find-procurement-manager-contacts' }), null);
+  assert.equal(resolveVpsPublicUrl({ pageUrlTemplate: 'https://motsb2b.com/', slug: 'b2b-lead-generation-for-precision-component-manufacturers' }), null);
+  // A template with literal text but still no placeholder at all — same rejection.
+  assert.equal(resolveVpsPublicUrl({ pageUrlTemplate: 'https://example.com/blog', slug: 'x' }), null);
+});
+
+test('vps SFTP: resolveVpsPublicUrl still works correctly with {filename} and {slug} templates (no regression from the placeholder check)', () => {
+  assert.equal(
+    resolveVpsPublicUrl({ pageUrlTemplate: 'https://www.quickicp.com/{filename}', slug: 'ai-company-search' }),
+    'https://www.quickicp.com/ai-company-search.html'
+  );
+  assert.equal(
+    resolveVpsPublicUrl({ pageUrlTemplate: 'https://mysite.com/insights/{slug}', slug: 'best-cnc-machining' }),
+    'https://mysite.com/insights/best-cnc-machining'
+  );
+});
+
 test('vps SFTP: verifyVpsTarget requires an absolute remotePath, a fingerprint, and a private key before ever connecting', async () => {
   const missingPath = await verifyVpsTarget({ config: { ...SFTP_BASE_CONFIG, remotePath: 'relative/path' }, token: 'key' });
   assert.equal(missingPath.ok, false);
@@ -360,6 +399,23 @@ test('vps SFTP: verifyVpsTarget requires pageUrlTemplate before ever connecting,
   assert.match(result.error, /pageUrlTemplate/);
   assert.match(result.error, /filesystem/i);
   assert.match(result.error, /public/i);
+  assert.equal(connected, false); // fails BEFORE ever opening an SSH connection
+});
+
+test('vps SFTP: verifyVpsTarget rejects a pageUrlTemplate with no {filename}/{slug} placeholder before ever connecting (bare-template regression)', async () => {
+  let connected = false;
+  const sshClientFactory = () => {
+    connected = true;
+    return makeFakeSshClientFactory({})();
+  };
+  const result = await verifyVpsTarget({
+    config: { ...SFTP_BASE_CONFIG, pageUrlTemplate: 'https://quickicp.com/' },
+    token: 'fake-private-key-pem',
+    sshClientFactory,
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /pageUrlTemplate/);
+  assert.match(result.error, /\{filename\}/);
   assert.equal(connected, false); // fails BEFORE ever opening an SSH connection
 });
 
@@ -476,6 +532,25 @@ test('vps SFTP: deployToVpsTarget refuses to publish when no pageUrlTemplate is 
   // Fails instantly, BEFORE the wasted 8-minute live-check the old code
   // guaranteed — proven here by confirming no SSH connection (and therefore
   // no upload) was ever attempted.
+  assert.equal(connected, false);
+});
+
+test('vps SFTP: deployToVpsTarget refuses to publish when pageUrlTemplate has no {filename}/{slug} placeholder, without ever opening an SSH connection (bare-template regression)', async () => {
+  let connected = false;
+  const sshClientFactory = () => {
+    connected = true;
+    return makeFakeSshClientFactory({})();
+  };
+  const t = target('vps', { ...SFTP_BASE_CONFIG, pageUrlTemplate: 'https://quickicp.com/' });
+  const result = await deployToVpsTarget({ target: t, entry: { keyword: 'best way to find procurement manager contacts' }, content: SAMPLE_CONTENT, sshClientFactory });
+
+  assert.equal(result.success, false);
+  assert.equal(result.url, null);
+  assert.match(result.message, /pageUrlTemplate/);
+  assert.match(result.message, /\{filename\}/);
+  // Same "fail before ever touching SSH" guarantee as the missing-template
+  // case above — no upload, no wasted 8-minute live-check against the wrong
+  // (bare-homepage) URL this config would otherwise have produced.
   assert.equal(connected, false);
 });
 

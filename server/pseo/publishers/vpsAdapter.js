@@ -192,8 +192,25 @@ export function resolveContainedRemoteFile(remotePath, slug) {
 // webhook-mode template below). Returns null when no template is
 // configured — callers must treat that as "no verifiable public URL,"
 // never fall back to guessing one from remotePath.
+//
+// A template containing NEITHER placeholder is equally invalid, just less
+// obviously so: confirmed a real production case (pageUrlTemplate =
+// "https://quickicp.com/", no placeholder at all) where the two .replace()
+// calls below are silent no-ops, so this function returned that bare URL
+// UNCHANGED for every single published page. publishEntry.js's
+// resolveExpectedLiveUrl() then prefers this truthy-but-wrong url over any
+// fallback, so live-check spent 8 minutes polling the homepage instead of
+// the actual generated page, every time. hasUrlPlaceholder() below is the
+// one place this "does the template actually target a specific page" check
+// lives — verifyViaSftp()/deployViaSftp() both call it too, so a
+// structurally invalid template is rejected before ever using it, not just
+// silently substituted wrong.
+export function hasUrlPlaceholder(pageUrlTemplate) {
+  return typeof pageUrlTemplate === 'string' && (pageUrlTemplate.includes('{filename}') || pageUrlTemplate.includes('{slug}'));
+}
+
 export function resolveVpsPublicUrl({ pageUrlTemplate, slug }) {
-  if (!pageUrlTemplate || !slug) return null;
+  if (!pageUrlTemplate || !slug || !hasUrlPlaceholder(pageUrlTemplate)) return null;
   return pageUrlTemplate.replace('{filename}', `${slug}.html`).replace('{slug}', slug);
 }
 
@@ -209,6 +226,13 @@ async function verifyViaSftp({ config, token, clientFactory }) {
         'pageUrlTemplate is required. remotePath ("' +
         (config.remotePath || '(unset)') +
         '") is only the server-side FILESYSTEM directory a page is uploaded to — it is never a public URL. pageUrlTemplate is the PUBLIC BROWSER URL used to confirm a published page is actually live, e.g. "https://example.com/{filename}" (where {filename} becomes "<slug>.html", matching the file this adapter actually writes). Without it, live verification can never succeed.',
+    };
+  }
+  if (!hasUrlPlaceholder(config.pageUrlTemplate)) {
+    return {
+      ok: false,
+      error:
+        `pageUrlTemplate ("${config.pageUrlTemplate}") does not contain {filename} or {slug} — without one of those placeholders, EVERY published page would resolve to this exact same URL (e.g. just the site's homepage), not a page-specific one. Use e.g. "https://example.com/{filename}".`,
     };
   }
   if (!config.hostKeyFingerprint) {
@@ -261,6 +285,16 @@ async function deployViaSftp({ target, entry, content, siteProfile, clientFactor
         'No pageUrlTemplate configured for this VPS target — remotePath ("' +
         (config.remotePath || '(unset)') +
         '") is only the server-side FILESYSTEM location files are uploaded to, never a public URL. Add a pageUrlTemplate (the PUBLIC BROWSER URL, e.g. "https://example.com/{filename}") under Manage connections before publishing — otherwise live verification can never succeed.',
+    };
+  }
+  if (!hasUrlPlaceholder(config.pageUrlTemplate)) {
+    return {
+      success: false,
+      provider: 'vps',
+      deploymentId: null,
+      url: null,
+      message:
+        `pageUrlTemplate ("${config.pageUrlTemplate}") for this VPS target does not contain {filename} or {slug} — without one of those placeholders, EVERY published page would resolve to this exact same URL (e.g. just the site's homepage) instead of a page-specific one. Update it under Manage connections to include {filename} (e.g. "https://example.com/{filename}") before publishing.`,
     };
   }
 
