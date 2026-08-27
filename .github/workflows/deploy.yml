@@ -1,4 +1,4 @@
-name: Deploy to VPS
+name: Deploy PSEO Agent to VPS
 
 on:
   push:
@@ -8,8 +8,9 @@ on:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Deploy to VPS via SSH
+      - name: Deploy PSEO Agent to VPS via SSH
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -18,13 +19,20 @@ jobs:
           script_stop: true
           script: |
             set -e
-            cd /opt/landing-page-builder
+
+            cd /opt/landing-page-builder/pseo-agent
+
             git fetch origin main
             git reset --hard origin/main
-            cd server && npm install --omit=dev || npm install
-            cd ../client && npm install && npm run build
-            systemctl restart landing-page-builder
-            echo "Deploy script completed successfully on the VPS"
+
+            npm install --omit=dev || npm install
+
+            npm run build
+
+            pm2 restart pseo-server
+
+            echo "PSEO Agent deployment completed successfully on the VPS"
 
       - name: Report success
-        run: echo "✅ Deployed to VPS successfully"
+        run: echo "✅ PSEO Agent deployed successfully"
+        
