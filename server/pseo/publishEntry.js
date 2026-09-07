@@ -10,6 +10,7 @@ import { mergeAndDedupeResearch } from './contentMergeDedupe.js';
 import { validatePage } from './seoValidation.js';
 import { getVerifiedSourceTarget, getVerifiedDeploymentTarget, publishViaTarget } from './publishTargets.js';
 import { deriveExpectedLiveUrl, verifyPageLive } from './liveCheck.js';
+import { isStopRequested } from './runCancellation.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
 // server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
@@ -70,7 +71,14 @@ export function buildAiConfig(project) {
   return { provider: project?.ai_provider || null, model: project?.ai_model || null };
 }
 
-export async function getContentForEntry({ project, entry, regenerate, logTag, revisionNotes }) {
+// `shouldStop` (optional) — defaults to reading the project-scoped
+// cooperative-cancellation flag (runCancellation.js) rather than requiring
+// every caller to pass one in explicitly, since `project` is already in
+// scope everywhere this function is called. Threaded into writePageContent()
+// below so a Stop clicked mid-generation can actually interrupt the
+// section/FAQ writing loops between AI calls, not just at this function's
+// own entry/exit.
+export async function getContentForEntry({ project, entry, regenerate, logTag, revisionNotes, shouldStop = () => isStopRequested(project.id) }) {
   const aiConfig = buildAiConfig(project);
   const siteProfile = await readSiteProfile(project);
 
@@ -139,12 +147,19 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     competitorInsights: rawCompetitorInsights,
   });
 
-  const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig });
-  const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig });
+  // Resource-Based CTA feature, Phase 2. `project.resource_map` is Phase
+  // 1's already-crawled, already-stored resource list — read straight off
+  // the project row already in scope here, never re-crawled or
+  // re-extracted. Undefined for any project created before Phase 1 existed,
+  // which both planPage()/writePageContent() already treat as "no resources
+  // available" (formatAvailableResources()/buildValidResourceUrlSet()
+  // degrade gracefully), so this is a no-op for every pre-existing project.
+  const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap: project.resource_map });
+  const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig, shouldStop, resourceMap: project.resource_map });
 
   const { error: saveError } = await supabase
     .from('lpb_pseo_entries')
-    .update({ page_blueprint: blueprint, generated_content: content })
+    .update({ page_blueprint: blueprint, generated_content: content, last_edited_at: new Date().toISOString() })
     .eq('id', entry.id);
   if (saveError) {
     // The content was generated successfully — a Supabase write failure here
@@ -237,6 +252,17 @@ async function fetchExistingPublishedPages(projectId, excludeEntryId) {
 // always that function's own return value, passed straight through.
 export function decidePublishVerificationOutcome({ verify, expectedUrl, publishResult }) {
   const nowIso = new Date().toISOString();
+  // Checked FIRST, ahead of the live/definitive/ambiguous outcomes below —
+  // a user-requested stop mid-verification is never a failure and must never
+  // be misreported as 'committed' (ambiguous timeout) just because
+  // verify.live also happens to be false in this case.
+  if (verify.stoppedByUser) {
+    return {
+      live: false,
+      stopped: true,
+      fields: { generation_status: 'stopped', generation_error: null, stopped_by_user: true, stopped_at_stage: 'verifying' },
+    };
+  }
   if (verify.live) {
     return {
       live: true,
@@ -249,6 +275,20 @@ export function decidePublishVerificationOutcome({ verify, expectedUrl, publishR
         generation_status: 'live',
         generation_error: null,
       },
+    };
+  }
+  // A DEFINITIVE, non-retryable failure (liveCheck.js's classifyDefiniteFailure()
+  // reproduced across 2 consecutive attempts — e.g. a real 404 or a
+  // client-side-routed "not found" page) — distinct from the ambiguous
+  // embedded-below fallback, which only ever means "ran out of retries,
+  // inconclusive." Never auto-retried by a batch run (autoRunner.js's
+  // SUCCESS_STATUSES) — the user must fix the underlying issue and click
+  // Re-publish.
+  if (verify.definitive) {
+    const context = publishResult.message || `Publish via ${publishResult.provider || 'the connected target'} reported success`;
+    return {
+      live: false,
+      fields: { generation_status: 'verification_failed', generation_error: `${context} — but live verification failed: ${verify.detail || 'unknown reason'}` },
     };
   }
   const context = publishResult.message || `Publish via ${publishResult.provider || 'the connected target'} reported success`;
@@ -281,7 +321,7 @@ export function resolveExpectedLiveUrl({ publishResult, targetMethod, sourceUrl 
   return null;
 }
 
-export async function publishToVerifiedTarget({ target, project, entry, content, blueprint, siteProfile, logTag }) {
+export async function publishToVerifiedTarget({ target, project, entry, content, blueprint, siteProfile, logTag, shouldStop = () => isStopRequested(project.id) }) {
   console.log(`${logTag} publishing via connected target — method=${target.method} projectId=${project.id}`);
   const publishResult = await publishViaTarget({ target, project, entry, content, blueprint, siteProfile });
 
@@ -313,12 +353,19 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
 
   let verify;
   if (expectedUrl) {
+    // 'verifying' is written eagerly here, right before the (up to 8-minute)
+    // live-check loop starts — so the UI shows a distinct state for this
+    // window instead of it being indistinguishable from the much faster
+    // commit step above under the old single 'publishing' value.
+    const { error: verifyingError } = await supabase.from('lpb_pseo_entries').update({ generation_status: 'verifying' }).eq('id', entry.id);
+    if (verifyingError) console.error(`${logTag} Supabase update of generation_status='verifying' failed:`, verifyingError);
     verify = await verifyPageLive({
       url: expectedUrl,
       entryId: entry.id,
       homepageUrl: sourceUrl,
       expectedMarkers: [entry?.keyword, content?.meta?.title, publishResult.filePath].filter(Boolean),
       logTag: '[pseo:live-check]',
+      shouldStop,
     });
   } else {
     console.warn(
@@ -362,9 +409,10 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
     }
     console.log(`${logTag} LIVE confirmed — entryId=${entry.id} url=${expectedUrl} attempts=${verify.attempts} elapsedMs=${verify.elapsedMs}`);
   } else {
-    console.warn(`${logTag} committed but NOT confirmed live — entryId=${entry.id} expectedUrl=${expectedUrl || '(none)'} — ${verify.detail}`);
+    const outcomeLabel = decision.stopped ? 'stopped by user' : decision.fields.generation_status === 'verification_failed' ? 'verification failed (definitive)' : 'committed but NOT confirmed live';
+    console.warn(`${logTag} ${outcomeLabel} — entryId=${entry.id} expectedUrl=${expectedUrl || '(none)'} — ${verify.detail}`);
     const { error: updateError } = await supabase.from('lpb_pseo_entries').update(decision.fields).eq('id', entry.id);
-    if (updateError) console.error(`${logTag} Supabase update of generation_status='committed' failed:`, updateError);
+    if (updateError) console.error(`${logTag} Supabase update of generation_status='${decision.fields.generation_status}' failed:`, updateError);
   }
 
   // `committed` normalizes across every adapter's own field naming
@@ -372,7 +420,18 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
   // boolean callers (autoRunner.js) can rely on regardless of which target
   // method actually ran — true whenever the underlying deploy operation
   // itself succeeded, independent of whether live-verification confirmed it.
-  return { ...publishResult, committed: operationSucceeded, live: decision.live, liveUrl: decision.live ? expectedUrl : null, expectedUrl, verify };
+  // `stopped` lets processEntriesSequentially() (autoRunner.js) distinguish
+  // an intentional user Stop from either a genuine failure or the ordinary
+  // ambiguous-timeout 'committed' outcome.
+  return {
+    ...publishResult,
+    committed: operationSucceeded,
+    live: decision.live,
+    stopped: Boolean(decision.stopped),
+    liveUrl: decision.live ? expectedUrl : null,
+    expectedUrl,
+    verify,
+  };
 }
 
 // Combines a project's SOURCE connection (method='github' — commits the
@@ -499,7 +558,7 @@ export async function publishEntry({ project, entry, regenerate, logTag }) {
 
     try {
       const existingPublishedPages = await fetchExistingPublishedPages(project.id, entry.id);
-      validation = validatePage({ content, blueprint, siteProfile, entry, companyDataText, knowledgeBase, existingPublishedPages });
+      validation = validatePage({ content, blueprint, siteProfile, entry, companyDataText, knowledgeBase, existingPublishedPages, resourceMap: project.resource_map });
       console.log(
         `${logTag} SEO validation (attempt ${attemptNum}/${MAX_VALIDATION_ATTEMPTS}) — score=${validation.score} valid=${validation.valid} issues=${validation.issues.length}`
       );

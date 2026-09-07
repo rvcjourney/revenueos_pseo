@@ -278,11 +278,39 @@ alter table lpb_pseo_publish_targets add constraint lpb_pseo_publish_targets_pro
 -- completely untouched by this additive workflow. Values: 'idle' (default —
 -- not part of an auto-run, or hasn't started yet), 'queued', 'generating',
 -- 'generated' (content+render done — this is the "optional preview"
--- checkpoint), 'publishing', 'committed' (pushed to an external target but
--- deployment/liveness could not be independently confirmed), 'live'
--- (confirmed reachable), 'failed'.
+-- checkpoint), 'publishing', 'verifying' (commit/upload succeeded, now
+-- independently confirming the page is actually reachable — can run up to
+-- several minutes, shown as its own state so it isn't indistinguishable from
+-- the much faster 'publishing' commit step), 'committed' (pushed but
+-- liveness could not be independently confirmed within the timeout — an
+-- honest, ambiguous non-failure), 'verification_failed' (liveness check
+-- returned a DEFINITIVE, non-retryable failure — e.g. a 404/client-side-
+-- routing-not-found that reproduced twice in a row — distinct from
+-- 'committed', which only ever means "timed out, inconclusive"), 'live'
+-- (confirmed reachable), 'stopped' (the user clicked Stop mid-run — an
+-- intentional pause, never auto-retried, never treated as a failure), or
+-- 'failed' (a genuine error).
 alter table lpb_pseo_entries add column if not exists generation_status text not null default 'idle';
 alter table lpb_pseo_entries add column if not exists generation_error text;
+-- Stop/Resume support: `stopped_by_user` distinguishes an intentional Stop
+-- from a genuine failure even though both can otherwise look similar in
+-- generation_error text; `stopped_at_stage` records which stage was
+-- interrupted ('generating'/'publishing'/'verifying') purely for display
+-- ("Stopped at: Publishing") — resume logic itself never reads this column,
+-- it only ever looks at generation_status + whether generated_content is
+-- already populated (getContentForEntry()'s own cache check), so a stale or
+-- missing value here can never cause incorrect resume behavior.
+alter table lpb_pseo_entries add column if not exists stopped_by_user boolean not null default false;
+alter table lpb_pseo_entries add column if not exists stopped_at_stage text;
+-- "Last edited" timestamp — set whenever generated_content actually changes,
+-- whether by a full regeneration, a manual save in the page editor, or a
+-- single-piece AI rewrite (all three write sites are documented at each
+-- column's own use, see PATCH /entry-content/:entryId and POST
+-- /regenerate-section in pseoRoutes.js, and getContentForEntry() in
+-- publishEntry.js). Distinct from created_at (plan-generation time) and from
+-- published_at/verified_at below (which already existed and only ever
+-- reflect a successful live publish).
+alter table lpb_pseo_entries add column if not exists last_edited_at timestamptz;
 
 -- AI provider/model selection, per PROJECT (not global, not per-request) —
 -- a project can have several websites, each choosing its own provider (e.g.
@@ -298,3 +326,20 @@ alter table lpb_pseo_entries add column if not exists generation_error text;
 -- other status/enum-ish column in this file.
 alter table lpb_projects add column if not exists ai_provider text;
 alter table lpb_projects add column if not exists ai_model text;
+
+-- Resource-Based CTA feature, Phase 1 (setup-time collection only — no CTA
+-- generation yet, see server/pseo/resourceExtraction.js). An OPTIONAL page
+-- the user points at during setup (e.g. "https://example.com/resources") —
+-- null for every project that didn't provide one, which must behave exactly
+-- like a project created before this feature existed. Crawled and extracted
+-- ONCE at setup time (POST /analyze-and-run, pseoRoutes.js), not re-crawled
+-- per page, so a later "Add Pages to Existing Project" run reuses the same
+-- resource_map with zero extra network/AI cost. resource_map's shape:
+-- [{ title, url, topic, description }, ...] — every url is one the crawl
+-- actually found on the resource page itself, never invented; defaults to
+-- an empty array (not null) so every downstream reader can iterate it
+-- without a null check, same convention as this file's other jsonb columns
+-- that are meant to always be array-shaped (e.g. lpb_pseo_entries.faqs-style
+-- fields elsewhere in this schema).
+alter table lpb_projects add column if not exists resource_page_url text;
+alter table lpb_projects add column if not exists resource_map jsonb not null default '[]'::jsonb;

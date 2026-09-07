@@ -130,6 +130,7 @@ export async function analyzeAndRunPseo({
   keywordInput,
   aiProvider,
   aiModel,
+  resourcePageUrl,
 }) {
   const res = await fetch(`${API_BASE}/api/pseo/analyze-and-run`, {
     method: 'POST',
@@ -147,6 +148,10 @@ export async function analyzeAndRunPseo({
       keywordInput: keywordInput || undefined,
       aiProvider: aiProvider || undefined,
       aiModel: aiModel || undefined,
+      // Resource-Based CTA feature, Phase 1 (optional — crawled once at
+      // setup time server-side, see pseoRoutes.js's POST /analyze-and-run).
+      // No CTA generation happens from this yet.
+      resourcePageUrl: resourcePageUrl || undefined,
     }),
   });
   const data = await res.json();
@@ -165,6 +170,45 @@ export async function fetchPseoPlans(projectId) {
   const res = await fetch(`${API_BASE}/api/pseo/plans/${projectId}`, { headers: await authHeaders() });
   if (!res.ok) throw new Error('Failed to load content plan');
   return res.json();
+}
+
+// "Add Pages to Existing Project" (pages/PseoAgentAddPages.jsx): plans a new
+// batch of CANDIDATE keywords for a project that already exists — the same
+// POST /plans route the older manual Content Plan flow already used,
+// extended (server/pseo/pseoRoutes.js) to accept an optional keywordInput
+// (skips automatic gap-analysis discovery in favor of analyzing the given
+// input, same as analyzeAndRunPseo's own keywordInput) and pagesToGenerate.
+// Does NOT create a project, does NOT touch publishing configuration, and
+// does NOT start generation — same mandatory-review-gate contract as
+// analyzeAndRunPseo: the caller navigates to /projects/:id/review with the
+// returned { plan, entries } before anything is generated or published.
+export async function planNextPseoBatch({ projectId, keywordInput, pagesToGenerate }) {
+  const res = await fetch(`${API_BASE}/api/pseo/plans`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({
+      projectId,
+      keywordInput: keywordInput || undefined,
+      pagesToGenerate,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to plan new pages');
+  return data;
+}
+
+// Every page a publish actually completed for, across all of a project's
+// plans — the existing GET /published-pages/:projectId route (extended,
+// server/pseo/pseoRoutes.js, to filter on generation_status rather than the
+// coarser status column so a 'committed'-but-unconfirmed page is included
+// too, not silently dropped). Returns { pages, total }; each page's liveUrl
+// is exactly what the backend has stored from its own live verification —
+// never derived here.
+export async function fetchPublishedPages(projectId) {
+  const res = await fetch(`${API_BASE}/api/pseo/published-pages/${projectId}`, { headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load published pages');
+  return data;
 }
 
 // Edits one candidate keyword's editable fields (keyword/topic/page_type)
@@ -277,6 +321,22 @@ export async function fetchAutoRunStatus(projectId) {
   const res = await fetch(`${API_BASE}/api/pseo/auto-run-status/${projectId}`, { headers: await authHeaders() });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to load progress');
+  return data;
+}
+
+// Requests a cooperative stop of whatever's currently running for this
+// project — a tracked sequential run, or a single ad-hoc publish/rerender
+// call (server/pseo/pseoRoutes.js's POST /stop-run). Returns immediately;
+// the actual 'stopped' status lands on the next poll (fetchAutoRunStatus)
+// once the in-flight work reaches its next cooperative checkpoint.
+export async function stopPseoRun(projectId) {
+  const res = await fetch(`${API_BASE}/api/pseo/stop-run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to stop');
   return data;
 }
 

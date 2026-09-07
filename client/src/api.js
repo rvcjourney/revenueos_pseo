@@ -360,6 +360,37 @@ export async function fetchAutoRunStatus(projectId) {
   return data;
 }
 
+// Requests a cooperative stop of whatever's currently running for this
+// project (a tracked sequential run, or a single ad-hoc publish/rerender
+// call) — server/pseo/pseoRoutes.js's POST /stop-run. Returns immediately;
+// the actual 'stopped' status lands on the next poll (fetchAutoRunStatus)
+// once the in-flight work reaches its next cooperative checkpoint.
+export async function stopPseoRun(projectId) {
+  const res = await fetch('/api/pseo/stop-run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to stop');
+  return data;
+}
+
+// Continues a sequential run from the earliest non-terminal entry (the
+// route already exists server-side, pseoRoutes.js's POST /resume-run — this
+// was the missing client wrapper). Fire-and-forget on the server side too;
+// poll fetchAutoRunStatus() for progress.
+export async function resumeAutoRunPseo(projectId) {
+  const res = await fetch('/api/pseo/resume-run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to resume');
+  return data;
+}
+
 // The OPTIONAL preview action — renders an entry's already-generated content
 // as a self-contained HTML document. Never generates or publishes anything;
 // 400s with a clear message if the page hasn't been generated yet.

@@ -2,6 +2,7 @@ import { supabase } from '../lib/supabase.js';
 import { GITHUB_API, githubHeaders, runExclusiveForProject } from '../lib/githubSync.js';
 import { deployViaVpsService, checkLive } from '../lib/deploy.js';
 import { extractBalancedArrayFrom } from './readSite.js';
+import { isStopRequested } from './runCancellation.js';
 
 const LOG = '[pseo:publish]';
 const BRANCH = 'main';
@@ -618,7 +619,13 @@ export function insertOrReplaceRoute(appTsxText, { routePath, componentName, bef
 // `blogStructure`, and `content` (step 4's output) is what the posts-array
 // path maps into the site's own metadata fields (meta description, an
 // estimated read time from wordCountEstimate, ...).
-export async function publishPage({ project, rendered, entry, siteProfile, content }) {
+// `shouldStop` (optional) defaults to reading the project-scoped
+// cooperative-cancellation flag (runCancellation.js), same convention as
+// getContentForEntry()/publishToVerifiedTarget() in publishEntry.js —
+// threaded into checkLive() below so a Stop clicked during this path's own
+// (up to ~60s) live-check window is honored, matching the connected-target
+// publish path's behavior.
+export async function publishPage({ project, rendered, entry, siteProfile, content, shouldStop = () => isStopRequested(project.id) }) {
   console.log(`${LOG} starting — project=${project?.id} keyword="${entry?.keyword}" routePath=${rendered?.routePath}`);
 
   if (!project?.github_repo) {
@@ -793,15 +800,67 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
   // the main pipeline, CLAUDE.md §7).
   const pageUrl = `https://${subdomain}${targetRoutePath}`;
   console.log(`${LOG} live-checking — ${pageUrl}`);
-  const reachable = await checkLive(pageUrl);
+  // 'verifying' written eagerly here, before the (up to ~60s) checkLive()
+  // retry loop, same reasoning as publishEntry.js's connected-target path:
+  // gives the UI a distinct in-flight state instead of it being
+  // indistinguishable from the (much faster) commit/deploy step above.
+  const { error: verifyingError } = await supabase.from('lpb_pseo_entries').update({ generation_status: 'verifying' }).eq('id', entry.id);
+  if (verifyingError) console.error(`${LOG} Supabase update of generation_status='verifying' failed:`, verifyingError);
+
+  const { reachable, stopped } = await checkLive(pageUrl, undefined, shouldStop);
+
+  if (stopped) {
+    console.log(`${LOG} stopped by user request — entryId=${entry.id} — commit already landed (commitSha=${commitSha}), live-check interrupted`);
+    const { error: updateError } = await supabase
+      .from('lpb_pseo_entries')
+      .update({ generation_status: 'stopped', generation_error: null, stopped_by_user: true, stopped_at_stage: 'verifying' })
+      .eq('id', entry.id);
+    if (updateError) console.error(`${LOG} Supabase update of generation_status='stopped' failed:`, updateError);
+    // live/committed/stopped are always explicit booleans here (never left
+    // undefined) — matches publishToVerifiedTarget()'s return shape exactly,
+    // since callers (processEntriesSequentially in autoRunner.js, and the
+    // frontend's `result.live !== false` check) rely on `live`/`committed`
+    // being real, present booleans, not "absent means live" the way this
+    // function's result used to work before this fix. `committed` is true
+    // here because the git commit + deploy trigger already succeeded before
+    // this live-check even started — only the live-CONFIRMATION step was
+    // interrupted.
+    return { ok: true, live: false, committed: true, stopped: true, commitSha, routePath: targetRoutePath };
+  }
+
   if (!reachable) {
-    throw new Error(`[live-check] deployed but ${pageUrl} did not respond OK after retries`);
+    // Soft, non-throwing outcome — matches the connected-target publish
+    // path's own "committed" (ambiguous-timeout) convention: the commit
+    // genuinely landed, only live-confirmation is inconclusive, which is not
+    // the same failure class as the commit itself failing. checkLive()'s
+    // signal here is boolean-only (no HTTP status/reason to classify), so
+    // this path can only ever produce the ambiguous outcome, never the
+    // definitive 'verification_failed' one — that classification is scoped
+    // to liveCheck.js's richer signal (server/pseo/liveCheck.js), used by
+    // the connected-target path instead.
+    const errMsg = `Deployed, but ${pageUrl} did not respond OK within the retry window.`;
+    console.warn(`${LOG} committed but NOT confirmed live — ${errMsg}`);
+    const { error: updateError } = await supabase
+      .from('lpb_pseo_entries')
+      .update({ generation_status: 'committed', generation_error: errMsg })
+      .eq('id', entry.id);
+    if (updateError) console.error(`${LOG} Supabase update of generation_status='committed' failed:`, updateError);
+    return { ok: true, live: false, committed: true, stopped: false, commitSha, routePath: targetRoutePath };
   }
   console.log(`${LOG} confirmed live — ${pageUrl}`);
 
+  const nowIso = new Date().toISOString();
   const { error: updateError } = await supabase
     .from('lpb_pseo_entries')
-    .update({ status: 'published', live_url: pageUrl, page_path: targetRoutePath, published_at: new Date().toISOString() })
+    .update({
+      status: 'published',
+      live_url: pageUrl,
+      page_path: targetRoutePath,
+      published_at: nowIso,
+      verified_at: nowIso,
+      generation_status: 'live',
+      generation_error: null,
+    })
     .eq('id', entry.id);
   if (updateError) {
     // The page IS genuinely live at this point — a Supabase write failure
@@ -812,5 +871,5 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
   }
 
   console.log(`${LOG} done — routePath=${targetRoutePath} liveUrl=${pageUrl} commitSha=${commitSha}`);
-  return { ok: true, liveUrl: pageUrl, commitSha, routePath: targetRoutePath };
+  return { ok: true, live: true, committed: true, stopped: false, liveUrl: pageUrl, commitSha, routePath: targetRoutePath };
 }

@@ -73,10 +73,10 @@ export default function ProjectSwitcher({ currentProject }) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-2 text-left px-2.5 py-1.5 rounded-lg hover:bg-white/5 transition-colors max-w-[16rem]"
+        className="flex items-center gap-2 text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 transition-colors max-w-[16rem]"
       >
         <div className="min-w-0">
-          <p className="text-sm font-medium text-white truncate">{currentProject?.company_name || 'Select a website'}</p>
+          <p className="text-sm font-medium text-slate-900 truncate">{currentProject?.company_name || 'Select a website'}</p>
           {currentProject?.source_url && (
             <p className="text-[11px] text-slate-400 truncate">{currentProject.source_url.replace(/^https?:\/\//, '')}</p>
           )}

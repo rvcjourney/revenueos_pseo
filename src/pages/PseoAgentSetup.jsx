@@ -85,6 +85,10 @@ export default function PseoAgentSetup() {
   const [websiteUrl, setWebsiteUrl] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [keywordInput, setKeywordInput] = useState('');
+  // Resource-Based CTA feature, Phase 1 — optional. Crawled once server-side
+  // at submit time and stored on the project; no CTA generation happens
+  // from this yet (see pseoRoutes.js's POST /analyze-and-run).
+  const [resourcePageUrl, setResourcePageUrl] = useState('');
 
   const [publishMethod, setPublishMethod] = useState('github');
   const [owner, setOwner] = useState('');
@@ -199,6 +203,7 @@ export default function PseoAgentSetup() {
         keywordInput: keywordInput.trim() || undefined,
         aiProvider,
         aiModel,
+        resourcePageUrl: resourcePageUrl.trim() || undefined,
       });
       if (!result?.project?.id) throw new Error('Analysis started but no project was created — check the server logs.');
       setConnectionState('connected');
@@ -287,6 +292,17 @@ export default function PseoAgentSetup() {
                   onChange={(e) => setKeywordInput(e.target.value)}
                   disabled={submitting}
                   helperText='Leave blank to use automatic keyword discovery from your site. If provided, we analyze what kind of input this is first — a service/industry/location combination becomes several keyword opportunities; a specific question or problem becomes one page (more only if genuinely different intents apply). Either way, you review and finalize the keywords before anything is generated.'
+                />
+
+                <Field
+                  label="Resource Page URL (optional)"
+                  type="url"
+                  inputMode="url"
+                  placeholder="https://example.com/resources"
+                  value={resourcePageUrl}
+                  onChange={(e) => setResourcePageUrl(e.target.value)}
+                  disabled={submitting}
+                  helperText="If you have a page listing guides, tools, or other resources, we'll analyze it once to find resources relevant to your generated content. Leave blank to skip this."
                 />
               </div>
 

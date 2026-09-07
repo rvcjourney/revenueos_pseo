@@ -274,7 +274,7 @@ function validateQuality({ content }) {
 
 // ---- SEO ----
 
-function validateSeo({ content, blueprint, entry, siteProfile }) {
+function validateSeo({ content, blueprint, entry, siteProfile, resourceMap }) {
   if (!content || typeof content !== 'object') {
     return { score: 0, issues: ['content is missing entirely'], recommendations: [] };
   }
@@ -455,6 +455,28 @@ function validateSeo({ content, blueprint, entry, siteProfile }) {
       penalties.push({
         message: `${invalidLinks.length} internal link(s) point to a path not found on the site: ${invalidLinks.map((l) => l.toPath).join(', ')}`,
         penalty: Math.min(15, invalidLinks.length * 5),
+      });
+    }
+  }
+
+  // Resource-Based CTA feature, Phase 2. Second, independent safety net on
+  // top of contentWriter.js's validateResourceCta() — that's the PRIMARY
+  // gate (an invalid url is already dropped to null before content is ever
+  // saved), this re-checks the same rule again here rather than assuming
+  // the earlier gate can never be bypassed or drift out of sync. A missing/
+  // null resourceCta is explicitly NOT penalized — unlike the company's own
+  // `cta` above, a resource match is never guaranteed to exist for a given
+  // page, so "no relevant resource" is a normal, valid outcome, not a
+  // defect.
+  const resourceCta = content.resourceCta;
+  if (resourceCta) {
+    const validResourceUrls = new Set((Array.isArray(resourceMap) ? resourceMap : []).map((r) => r?.url).filter(Boolean));
+    if (!resourceCta.title || !resourceCta.url) {
+      penalties.push({ message: 'resourceCta is present but missing a title or url', penalty: 10 });
+    } else if (!validResourceUrls.has(resourceCta.url)) {
+      penalties.push({
+        message: `resourceCta url "${resourceCta.url}" does not match any url in this project's resource_map — it should have been dropped to null`,
+        penalty: 15,
       });
     }
   }
@@ -789,6 +811,7 @@ export function validatePage({
   knowledgeBase,
   existingPublishedPages = [],
   threshold = DEFAULT_VALIDATION_THRESHOLD,
+  resourceMap,
 }) {
   const validatedAt = new Date().toISOString();
   console.log(`${LOG} starting — entryId=${entry?.id || 'unknown'} threshold=${threshold}`);
@@ -801,7 +824,7 @@ export function validatePage({
     }
 
     const qualityResult = validateQuality({ content });
-    const seoResult = validateSeo({ content, blueprint, entry, siteProfile });
+    const seoResult = validateSeo({ content, blueprint, entry, siteProfile, resourceMap });
     const factualResult = validateFactual({ content, companyDataText, knowledgeBase });
     if (factualResult.warning) warnings.push(factualResult.warning);
     const duplicateResult = validateDuplicate({ content, entry, siteProfile, existingPublishedPages });

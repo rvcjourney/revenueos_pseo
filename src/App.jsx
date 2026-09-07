@@ -4,9 +4,11 @@ import { useAuth } from './hooks/useAuth.js';
 import Login from './pages/Login.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import PseoAgentSetup from './pages/PseoAgentSetup.jsx';
+import PseoAgentAddPages from './pages/PseoAgentAddPages.jsx';
 import PseoAgentReview from './pages/PseoAgentReview.jsx';
 import PseoAgentRun from './pages/PseoAgentRun.jsx';
 import PseoAgentConnections from './pages/PseoAgentConnections.jsx';
+import PseoAgentPublishedPages from './pages/PseoAgentPublishedPages.jsx';
 
 function RequireAuth({ children }) {
   const { user, loading } = useAuth();
@@ -52,6 +54,14 @@ export default function App() {
           }
         />
         <Route
+          path="/projects/:id/add-pages"
+          element={
+            <RequireAuth>
+              <PseoAgentAddPages />
+            </RequireAuth>
+          }
+        />
+        <Route
           path="/projects/:id/review"
           element={
             <RequireAuth>
@@ -72,6 +82,14 @@ export default function App() {
           element={
             <RequireAuth>
               <PseoAgentConnections />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/projects/:id/published-pages"
+          element={
+            <RequireAuth>
+              <PseoAgentPublishedPages />
             </RequireAuth>
           }
         />

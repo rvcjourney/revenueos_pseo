@@ -3,6 +3,7 @@ import { generatePlan } from './plannerAgent.js';
 import { readSiteProfile } from './readSite.js';
 import { analyzeContentGaps } from './contentGapAnalysis.js';
 import { getContentForEntry, publishEntry, buildAiConfig } from './publishEntry.js';
+import { isStopRequested, clearStopRequest } from './runCancellation.js';
 
 // The PSEO Agent workflow: "Analyze -> plan -> Page 1 (generate -> publish ->
 // verify live/committed) -> ONLY THEN Page 2 -> Page 3 -> ...". Strictly
@@ -35,8 +36,13 @@ export function isAutoRunActive(projectId) {
   return activeRuns.has(projectId);
 }
 
-async function setEntryStatus(entryId, generation_status, generation_error = null) {
-  const { error } = await supabase.from('lpb_pseo_entries').update({ generation_status, generation_error }).eq('id', entryId);
+// `extraFields` (optional) merges additional columns into the same update —
+// added specifically so the new stop-related bookkeeping (stopped_by_user,
+// stopped_at_stage) can go through this one existing writer instead of a
+// second, parallel direct-Supabase-update path. Every existing 2-arg/3-arg
+// call site is unaffected (extraFields defaults to {}).
+async function setEntryStatus(entryId, generation_status, generation_error = null, extraFields = {}) {
+  const { error } = await supabase.from('lpb_pseo_entries').update({ generation_status, generation_error, ...extraFields }).eq('id', entryId);
   if (error) console.error(`[pseo:auto-run] failed to update entry ${entryId} status to "${generation_status}":`, error);
 }
 
@@ -59,7 +65,13 @@ async function setEntryStatus(entryId, generation_status, generation_error = nul
 // already handles both "failed at generation" (regenerates from scratch) and
 // "failed at publish" (reuses saved content) correctly.
 export async function resumeInterruptedAutoRuns() {
-  const STUCK_STATUSES = ['queued', 'generating', 'publishing'];
+  // 'verifying' added alongside the original three — same crash-artifact
+  // reasoning: a server restart mid-live-check leaves a row stranded there
+  // exactly as it would at 'generating'/'publishing'. 'stopped' is
+  // deliberately NOT included — that's a resolved, intentional state (the
+  // user asked for it), not something a restart could have interrupted mid-
+  // flight in a way that needs recovering from.
+  const STUCK_STATUSES = ['queued', 'generating', 'publishing', 'verifying'];
   const { data: stuckEntries, error } = await supabase
     .from('lpb_pseo_entries')
     .select('id, project_id, keyword, generation_status')
@@ -83,13 +95,21 @@ export async function resumeInterruptedAutoRuns() {
   }
 }
 
-// A page is done-for-good once it reaches either of these — never
-// regenerated or republished again by any run (fresh or resumed).
-// 'committed' counts as a completed, non-failure outcome (CLAUDE.md §16: a
-// GitHub commit landing but not being independently confirmed live within
-// the timeout is a normal, honest outcome for a target with no visible
-// CI/CD, not a pipeline failure) — only 'failed' stops a run.
-const SUCCESS_STATUSES = new Set(['live', 'committed']);
+// A page is done-for-good once it reaches any of these — never regenerated
+// or republished again automatically by any run (fresh or resumed); a human
+// must explicitly click Re-publish. Read this as "auto-run should not touch
+// this row again," not as "this page is definitely live" — 'committed' and
+// 'verification_failed' both belong here despite NOT being confirmed live,
+// exactly like 'live' does. 'committed' counts as a completed, non-failure
+// outcome (CLAUDE.md §16: a GitHub commit landing but not being
+// independently confirmed live within the timeout is a normal, honest
+// outcome for a target with no visible CI/CD, not a pipeline failure).
+// 'verification_failed' (a DEFINITIVE, non-retryable verification failure —
+// e.g. a reproduced 404/client-side-routing-not-found, liveCheck.js) is the
+// same kind of "don't auto-retry, a human needs to look at this" outcome —
+// only 'failed' stops a run outright; 'stopped' is deliberately excluded
+// from this set so a project-level Resume naturally picks it back up.
+const SUCCESS_STATUSES = new Set(['live', 'committed', 'verification_failed']);
 
 async function defaultFetchEntry(id) {
   const { data, error } = await supabase.from('lpb_pseo_entries').select('*').eq('id', id).single();
@@ -171,6 +191,15 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
     const entry = entries[i];
     const progress = `${i + 1}/${entries.length}`;
 
+    // Checked at the top of every iteration — the cleanest, zero-risk
+    // cancellation checkpoint: nothing about this entry has been touched
+    // yet, so it stays at whatever generation_status it already had, and no
+    // extra write is needed here.
+    if (isStopRequested(project.id)) {
+      console.log(`${logTag} [${progress}] stop requested — halting before this page, ${entries.length - i} page(s) untouched`);
+      return { stopped: true, stoppedAt: i, reason: 'user-stop' };
+    }
+
     const freshEntry = await deps.fetchEntry(entry.id);
     if (!freshEntry) {
       console.error(`${logTag} [${progress}] could not re-fetch entry — stopping run`);
@@ -191,9 +220,32 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
       await deps.getContentForEntry({ project, entry: freshEntry, regenerate: false, logTag });
       await deps.setEntryStatus(freshEntry.id, 'generated');
     } catch (err) {
+      if (err?.stoppedByUser) {
+        // A genuine Stop mid-generation (contentWriter.js's per-section/FAQ
+        // loop checkpoints) — nothing usable was persisted (writePageContent
+        // never returns partial content), so there's nothing to save beyond
+        // the stop bookkeeping itself. 'generating' is left behind, but
+        // never marked 'generated' or 'failed' — a later Continue/Resume
+        // will call getContentForEntry() again, which correctly finds no
+        // cached content and regenerates from scratch (the only safe option
+        // once a Claude call chain was interrupted mid-way).
+        console.log(`${logTag} [${progress}] stopped by user during generation`);
+        await deps.setEntryStatus(freshEntry.id, 'stopped', null, { stopped_by_user: true, stopped_at_stage: 'generating' });
+        return { stopped: true, stoppedAt: i, reason: 'user-stop' };
+      }
       console.error(`${logTag} [${progress}] generation failed — stopping run, later pages will not be generated:`, err);
       await deps.setEntryStatus(freshEntry.id, 'failed', String(err.message || err));
       return { stopped: true, stoppedAt: i, reason: 'generation-failed' };
+    }
+
+    // A stop requested WHILE generation was running can also land here,
+    // cleanly, right after generation finished successfully — the entry is
+    // already at 'generated' (an existing status), so there's nothing extra
+    // to write; a later Continue/Re-publish skips straight to publishing,
+    // exactly as if the user had stopped it deliberately at this boundary.
+    if (isStopRequested(project.id)) {
+      console.log(`${logTag} [${progress}] stop requested after generation, before publishing — halting here`);
+      return { stopped: true, stoppedAt: i, reason: 'user-stop' };
     }
 
     // Re-fetch so publishEntry() sees the generated_content/page_blueprint
@@ -218,13 +270,25 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
       // terminal state whenever the commit succeeded but the page never
       // became reachable within the live-check's bounded timeout, and it
       // does NOT stop the run — only a genuine 'failed' does.
+      // publishEntry() itself is now the sole writer of generation_status
+      // for BOTH publish paths (publishToVerifiedTarget() AND, since the
+      // Stop/verification-classification fix, publishPage()'s own internal
+      // path too — see publishPage.js) — this block only needs to read back
+      // what was already written, via `result`'s now-uniform live/
+      // committed/stopped booleans, never assume a blind fallback. Checked
+      // in this exact order: a user-requested stop first (never a failure,
+      // never conflated with the ambiguous 'committed' timeout outcome or
+      // silently overwritten with 'live'), then the two genuine outcomes.
       let finalStatus;
       let finalError = null;
+      let stoppedDuringPublish = false;
       if (result.published === false) {
         // publishEntry()'s own "no connected integration at all" branch —
         // content was generated but there was truly nowhere to publish it.
         finalStatus = 'failed';
         finalError = result.message || 'No publishing integration connected';
+      } else if (result.stopped) {
+        stoppedDuringPublish = true;
       } else if (result.live) {
         finalStatus = 'live';
         liveCount++;
@@ -233,13 +297,26 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
         finalError = result.verify?.detail || result.message || 'Committed, but live verification did not succeed within the timeout.';
         committedCount++;
       } else {
-        // The internal publishPage.js path (normal LPB-generated projects) —
-        // that function already independently verifies liveness itself
-        // before ever returning ok, so a successful, non-target result here
-        // is already fully live, matching its existing guarantee.
-        finalStatus = 'live';
-        liveCount++;
+        // Every real publish path (publishToVerifiedTarget() and
+        // publishPage()) now always reports one of live/committed/stopped
+        // explicitly — reaching here means an unrecognized/malformed result
+        // shape. Treated as a failure rather than silently assumed live
+        // (the previous behavior here was exactly the bug this fix closes,
+        // per CLAUDE.md's own "never trust a success report alone"
+        // principle) — never guess success from an absence of signal.
+        finalStatus = 'failed';
+        finalError = 'Publish returned an unrecognized result shape (no live/committed/stopped field) — treating as a failure.';
       }
+
+      if (stoppedDuringPublish) {
+        // generation_status/stopped_by_user/stopped_at_stage were already
+        // written by publishEntry()'s own publish path (publishEntry.js's
+        // decidePublishVerificationOutcome() or publishPage.js's own stop
+        // branch) — nothing further to write here.
+        console.log(`${logTag} [${progress}] stopped by user during publishing/verification`);
+        return { stopped: true, stoppedAt: i, reason: 'user-stop' };
+      }
+
       await deps.setEntryStatus(entryForPublish.id, finalStatus, finalError);
       console.log(`${logTag} [${progress}] result — status=${finalStatus} liveUrl=${result.liveUrl || '(none)'}`);
 
@@ -248,6 +325,11 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
         return { stopped: true, stoppedAt: i, reason: 'publish-failed' };
       }
     } catch (err) {
+      if (err?.stoppedByUser) {
+        console.log(`${logTag} [${progress}] stopped by user during publishing (forced content revision)`);
+        await deps.setEntryStatus(entryForPublish.id, 'stopped', null, { stopped_by_user: true, stopped_at_stage: 'publishing' });
+        return { stopped: true, stoppedAt: i, reason: 'user-stop' };
+      }
       console.error(`${logTag} [${progress}] publish threw — stopping run, later pages will not be generated or published:`, err);
       await deps.setEntryStatus(entryForPublish.id, 'failed', String(err.message || err));
       return { stopped: true, stoppedAt: i, reason: 'publish-threw' };
@@ -290,6 +372,10 @@ export function startAutoRun({ project, userId, pagesToGenerate }) {
     console.log(`[pseo:auto-run] projectId=${project.id} — a run is already active, ignoring duplicate start`);
     return;
   }
+  // Clears any stop flag left over from a PREVIOUS run for this project —
+  // without this, a fresh run started right after an earlier Stop would be
+  // killed at its very first checkpoint before doing any work at all.
+  clearStopRequest(project.id);
   activeRuns.add(project.id);
   runFreshAutoRun({ project, userId, pagesToGenerate })
     .catch((err) => {
@@ -411,6 +497,10 @@ export function startResumeRun({ project, deps = defaultDeps }) {
     console.log(`[pseo:auto-run] projectId=${project.id} — a run is already active, ignoring duplicate resume`);
     return { started: false, reason: 'already-running' };
   }
+  // Same reasoning as startAutoRun() above — a Resume click is exactly the
+  // moment a stale stop flag (from whichever run was stopped before) must be
+  // cleared, or this resumed run would halt at its first checkpoint too.
+  clearStopRequest(project.id);
   activeRuns.add(project.id);
   runResumeAutoRun({ project, deps })
     .catch((err) => {

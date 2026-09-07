@@ -182,16 +182,23 @@ export function resolveContainedRemoteFile(remotePath, slug) {
 // "https://example.com/var/www/example-pseo/page.html", which can never
 // resolve, guaranteeing an 8-minute live-check timeout on every publish).
 //
-// Two placeholders are supported: "{filename}" -> the ACTUAL file written to
-// remotePath by deployViaSftp() below ("<slug>.html", extension included —
-// this is what a static file server actually serves at, confirmed against a
-// real deployment: `curl -I https://www.quickicp.com/ai-company-search.html`
-// -> 200), and "{slug}" -> the bare slug with no extension (kept for
-// consistency with every other adapter's own pageUrlTemplate convention,
-// e.g. vercelAdapter.js/wordpressAdapter.js, and with this SAME file's
-// webhook-mode template below). Returns null when no template is
-// configured — callers must treat that as "no verifiable public URL,"
-// never fall back to guessing one from remotePath.
+// Clean extensionless URLs: "{filename}" and "{slug}" are now BOTH the bare
+// slug, with no `.html` — the physical file written to remotePath by
+// deployViaSftp() below is still literally "<slug>.html"
+// (resolveContainedRemoteFile() is unchanged), but the PUBLIC url this
+// function reports is extensionless, e.g. "/ai-company-search" rather than
+// "/ai-company-search.html". This relies on the hosting layer (Caddy)
+// internally serving "<slug>.html" for a request to "/<slug>" — see the
+// per-site Caddy config comments (CLAUDE.md) for exactly how that's wired;
+// this function itself never needs to know. "{filename}" is kept as a
+// distinct placeholder name (rather than being removed/aliased away)
+// purely for backward compatibility with every already-saved target config
+// that already uses it — collapsing its behavior to match "{slug}" here
+// means every EXISTING target (there is no per-target migration needed)
+// automatically gets an extensionless URL the next time it publishes, with
+// zero database changes. Returns null when no template is configured —
+// callers must treat that as "no verifiable public URL," never fall back to
+// guessing one from remotePath.
 //
 // A template containing NEITHER placeholder is equally invalid, just less
 // obviously so: confirmed a real production case (pageUrlTemplate =
@@ -211,7 +218,7 @@ export function hasUrlPlaceholder(pageUrlTemplate) {
 
 export function resolveVpsPublicUrl({ pageUrlTemplate, slug }) {
   if (!pageUrlTemplate || !slug || !hasUrlPlaceholder(pageUrlTemplate)) return null;
-  return pageUrlTemplate.replace('{filename}', `${slug}.html`).replace('{slug}', slug);
+  return pageUrlTemplate.replace('{filename}', slug).replace('{slug}', slug);
 }
 
 async function verifyViaSftp({ config, token, clientFactory }) {
@@ -261,7 +268,7 @@ async function verifyViaSftp({ config, token, clientFactory }) {
   }
 }
 
-async function deployViaSftp({ target, entry, content, siteProfile, clientFactory }) {
+async function deployViaSftp({ target, project, entry, content, siteProfile, clientFactory }) {
   const config = target.config || {};
   const token = decryptCredential(target.encrypted_credentials);
   const LOG = '[pseo:publish:vps-target]';
@@ -310,8 +317,12 @@ async function deployViaSftp({ target, entry, content, siteProfile, clientFactor
   // standalone template; when it isn't (or siteProfile is absent — e.g. an
   // older caller, or a normal LPB project with no external chrome to
   // capture), renderStaticHtmlPage() falls back to its original,
-  // byte-identical behavior unchanged.
-  const { html } = renderStaticHtmlPage({ content, entry, siteProfile });
+  // byte-identical behavior unchanged. companyName (project.company_name)
+  // is threaded through too — staticPageRenderer.js's chrome-wrapped
+  // fallback header uses it as visible text when no logo was captured
+  // (confirmed real gap: a footer-only capture with no logo used to render
+  // as a fully empty, invisible header with nothing for a visitor to see).
+  const { html } = renderStaticHtmlPage({ content, entry, siteProfile, companyName: project?.company_name });
 
   const upload = async () => {
     let conn;
@@ -369,10 +380,10 @@ export async function verifyVpsTarget({ config, token, fetchImpl = fetch, sshCli
 // site-aware PSEO rendering pass) is only meaningful in SFTP mode — webhook
 // mode never renders anything itself (the user's own deploy endpoint owns
 // that), so it's simply not threaded into deployViaWebhook() at all.
-export async function deployToVpsTarget({ target, entry, content, siteProfile, fetchImpl = fetch, sshClientFactory = () => new Client() }) {
+export async function deployToVpsTarget({ target, project, entry, content, siteProfile, fetchImpl = fetch, sshClientFactory = () => new Client() }) {
   const config = target.config || {};
   if (config.sshHost) {
-    return deployViaSftp({ target, entry, content, siteProfile, clientFactory: sshClientFactory });
+    return deployViaSftp({ target, project, entry, content, siteProfile, clientFactory: sshClientFactory });
   }
   const token = decryptCredential(target.encrypted_credentials);
   return deployViaWebhook({ config, token, entry, fetchImpl });

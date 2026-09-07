@@ -312,20 +312,27 @@ test('vps SFTP: resolveContainedRemoteFile builds <remotePath>/<slug>.html and r
 // ---- resolveVpsPublicUrl() — the fix for the confirmed production bug:
 // live-check was constructing "https://www.quickicp.com/var/www/quickicp-pseo/
 // ai-company-search.html" (a filesystem path glued onto the domain) instead
-// of "https://www.quickicp.com/ai-company-search.html" ----
+// of "https://www.quickicp.com/ai-company-search" ----
 
 test('vps SFTP: resolveVpsPublicUrl — the exact confirmed QuickICP regression (remotePath is filesystem, pageUrlTemplate is the public URL)', () => {
   const url = resolveVpsPublicUrl({ pageUrlTemplate: 'https://www.quickicp.com/{filename}', slug: 'ai-company-search' });
-  assert.equal(url, 'https://www.quickicp.com/ai-company-search.html');
+  // Clean extensionless URLs: {filename} no longer appends .html — the
+  // physical file is still <slug>.html (resolveContainedRemoteFile(),
+  // unchanged, see the test above), but the PUBLIC url is extensionless.
+  // The hosting layer (Caddy) is what bridges "/ai-company-search" to the
+  // physical "ai-company-search.html" file — this function never needs to
+  // know that.
+  assert.equal(url, 'https://www.quickicp.com/ai-company-search');
   // Must NEVER produce the malformed URL a filesystem-path fallback built.
   assert.notEqual(url, 'https://www.quickicp.com/var/www/quickicp-pseo/ai-company-search.html');
 });
 
-test('vps SFTP: resolveVpsPublicUrl supports {slug} (no extension) for consistency with every other adapter\'s pageUrlTemplate convention', () => {
-  assert.equal(
-    resolveVpsPublicUrl({ pageUrlTemplate: 'https://mysite.com/insights/{slug}', slug: 'best-cnc-machining' }),
-    'https://mysite.com/insights/best-cnc-machining'
-  );
+test('vps SFTP: resolveVpsPublicUrl — {filename} and {slug} now produce the IDENTICAL extensionless URL for the same slug (both placeholders collapsed to the bare slug)', () => {
+  const viaFilename = resolveVpsPublicUrl({ pageUrlTemplate: 'https://mysite.com/insights/{filename}', slug: 'best-cnc-machining' });
+  const viaSlug = resolveVpsPublicUrl({ pageUrlTemplate: 'https://mysite.com/insights/{slug}', slug: 'best-cnc-machining' });
+  assert.equal(viaFilename, 'https://mysite.com/insights/best-cnc-machining');
+  assert.equal(viaSlug, 'https://mysite.com/insights/best-cnc-machining');
+  assert.equal(viaFilename, viaSlug);
 });
 
 test('vps SFTP: resolveVpsPublicUrl returns null with no template configured — never guesses a URL from remotePath', () => {
@@ -365,7 +372,7 @@ test('vps SFTP: resolveVpsPublicUrl — the exact confirmed bare-template produc
 test('vps SFTP: resolveVpsPublicUrl still works correctly with {filename} and {slug} templates (no regression from the placeholder check)', () => {
   assert.equal(
     resolveVpsPublicUrl({ pageUrlTemplate: 'https://www.quickicp.com/{filename}', slug: 'ai-company-search' }),
-    'https://www.quickicp.com/ai-company-search.html'
+    'https://www.quickicp.com/ai-company-search'
   );
   assert.equal(
     resolveVpsPublicUrl({ pageUrlTemplate: 'https://mysite.com/insights/{slug}', slug: 'best-cnc-machining' }),
@@ -480,6 +487,38 @@ test('vps SFTP: deployToVpsTarget threads siteProfile through to renderStaticHtm
   assert.match(uploadedHtml, /<link rel="stylesheet" href="https:\/\/www\.quickicp\.com\/assets\/styles\.css" \/>/);
 });
 
+test('vps SFTP: deployToVpsTarget threads project.company_name through to renderStaticHtmlPage() — used as the fallback header\'s visible text when the captured chrome has a footer but no header/logo (real bug fix: an empty <a> with nothing inside it was invisible to an actual visitor)', async () => {
+  let uploadedHtml = null;
+  const sshClientFactory = makeFakeSshClientFactory({ onWrite: (path, data) => { uploadedHtml = data.toString('utf8'); } });
+  const t = target('vps', { ...SFTP_BASE_CONFIG, pageUrlTemplate: 'https://motsb2b.com/{filename}' });
+  const siteProfile = {
+    externalChrome: {
+      headerHtml: null,
+      navHtml: null,
+      footerHtml: '<footer>Copyright MOTSB2B</footer>',
+      stylesheetUrls: [],
+      fontUrls: [],
+      logoUrl: null,
+      assetBaseUrl: 'https://motsb2b.com',
+      designTokens: null,
+    },
+  };
+
+  const result = await deployToVpsTarget({
+    target: t,
+    project: { company_name: 'MOTSB2B' },
+    entry: { keyword: 'b2b lead generation agency in gurgaon' },
+    content: SAMPLE_CONTENT,
+    siteProfile,
+    sshClientFactory,
+  });
+
+  assert.equal(result.success, true);
+  assert.ok(uploadedHtml, 'expected the uploaded HTML to have been captured');
+  assert.match(uploadedHtml, /pseo-fallback-header/);
+  assert.match(uploadedHtml, /<span[^>]*>MOTSB2B<\/span>/);
+});
+
 test('vps SFTP: deployToVpsTarget with no siteProfile still uploads the original fallback template unchanged (regression)', async () => {
   let uploadedHtml = null;
   const sshClientFactory = makeFakeSshClientFactory({ onWrite: (path, data) => { uploadedHtml = data.toString('utf8'); } });
@@ -508,10 +547,13 @@ test('vps SFTP: deployToVpsTarget — QuickICP regression — remotePath is file
   const result = await deployToVpsTarget({ target: t, entry: { keyword: 'AI company search' }, content: SAMPLE_CONTENT, sshClientFactory });
 
   assert.equal(result.success, true);
-  // remotePath stays a pure filesystem path in filePath — untouched.
+  // The PHYSICAL file is unaffected by the extensionless-URL change — still
+  // written and reported as a real .html file on disk.
   assert.equal(result.filePath, '/var/www/quickicp-pseo/ai-company-search.html');
-  // url is the real, browser-reachable address, resolved from pageUrlTemplate.
-  assert.equal(result.url, 'https://www.quickicp.com/ai-company-search.html');
+  // The PUBLIC url is now extensionless — the hosting layer (Caddy) is what
+  // internally maps "/ai-company-search" to the physical .html file; this
+  // adapter never claims a .html url is required for it to be reachable.
+  assert.equal(result.url, 'https://www.quickicp.com/ai-company-search');
   assert.notEqual(result.url, 'https://www.quickicp.com/var/www/quickicp-pseo/ai-company-search.html');
 });
 

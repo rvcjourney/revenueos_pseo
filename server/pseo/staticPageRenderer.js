@@ -160,13 +160,70 @@ function renderFaqJsonLd(faq) {
   return `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>`;
 }
 
-function buildCtaHtml(cta) {
+// Inline styles, alongside the class names below — not either/or. The
+// class names alone are enough on renderStaticHtmlPage()'s own two
+// templates (each carries a real <style> block, CLAUDE.md's site-aware
+// rendering pass), but buildCtaHtml()/buildResourceCtaHtml() are ALSO the
+// path that reaches a WordPress post's `post.content`
+// (wordpressAdapter.js), which this file's own renderContentBodyHtml()
+// comment already established never carries this module's <style> block —
+// so the class name alone renders as a bare, unstyled link there today.
+// Inline styles are the same fix applyBodyFontSize() already uses for
+// exactly this constraint (a destination theme this code doesn't control).
+// A real, visible ":hover" transition can't be expressed via a plain style
+// attribute — WordPress-rendered buttons get the same solid base look
+// (padding/radius/color/cursor) without the hover animation the other two
+// paths' real stylesheets provide; not worth embedding a <style> tag into
+// post content just for a hover microinteraction.
+const CTA_BUTTON_INLINE_STYLE =
+  'display:inline-block;margin-top:1rem;padding:0.9rem 2.25rem;border-radius:9999px;font-weight:700;font-size:0.9375rem;text-decoration:none;background-color:#4f46e5;color:#fff;cursor:pointer;';
+const RESOURCE_CTA_BUTTON_INLINE_STYLE =
+  'display:inline-block;padding:0.3rem 0.85rem;margin:0 0.15rem;border-radius:9999px;border:1.5px solid #4f46e5;font-weight:600;font-size:0.9em;line-height:1.5;text-decoration:none;color:#4f46e5;cursor:pointer;';
+
+export function buildCtaHtml(cta) {
   if (!cta) return '';
   return `
     <section class="pseo-cta">
       ${cta.headline ? `<h2>${escapeHtml(cta.headline)}</h2>` : ''}
       ${applyBodyFontSize(stripStatMarkers(cta.bodyHtml || ''))}
-      ${cta.primaryActionPath ? `<a class="pseo-cta-button" href="${escapeHtml(cta.primaryActionPath)}">Learn more</a>` : ''}
+      ${cta.primaryActionPath ? `<a class="pseo-cta-button" style="${CTA_BUTTON_INLINE_STYLE}" href="${escapeHtml(cta.primaryActionPath)}">Learn more</a>` : ''}
+    </section>`;
+}
+
+// Resource-Based CTA feature, Phase 2. content.resourceCta was ALREADY
+// hard-validated against the project's real resource_map in
+// contentWriter.js (validateResourceCta()) before ever being saved — its
+// url/title are trusted by the time they reach here, same as every other
+// already-validated field this renderer displays. Returns '' (renders
+// nothing) when null — a page with no genuinely relevant resource is a
+// normal outcome, not a missing/broken CTA. Required exact copy, never
+// AI-generated — a fixed sentence template so the wording can never drift,
+// same "structural UI copy is hardcoded in the renderer" convention
+// buildCtaHtml() above already uses for its own "Learn more" button label.
+// Shared by every rendering path in this file (renderContentBodyHtml() for
+// WordPress, and renderStaticHtmlPage()'s single ctaHtml/resourceCtaHtml
+// pair reused across both its chrome-wrapped and fallback-generic
+// templates) — one implementation, never a second hand-copied version.
+export function buildResourceCtaHtml(resourceCta) {
+  if (!resourceCta || !resourceCta.url || !resourceCta.title) return '';
+  return `
+    <section class="pseo-resource-cta">
+      <p>Want a deeper framework? Explore our <a href="${escapeHtml(resourceCta.url)}" class="pseo-resource-cta-button" style="${RESOURCE_CTA_BUTTON_INLINE_STYLE}">${escapeHtml(resourceCta.title)}</a>.</p>
+    </section>`;
+}
+
+// content.conclusion (contentWriter.js's shared content-generation layer,
+// CLAUDE.md §14) — one final section, rendered after FAQ and immediately
+// before the CTA (see both call sites below). Reuses the exact same
+// "pseo-section" class/heading pattern every regular body section already
+// uses, so it inherits this file's existing heading font-weight/table/
+// paragraph-spacing CSS automatically — no new styling needed.
+function buildConclusionHtml(conclusion) {
+  if (!conclusion?.bodyHtml) return '';
+  return `
+    <section class="pseo-section">
+      <h2>${escapeHtml(conclusion.headline || 'Conclusion')}</h2>
+      ${applyBodyFontSize(stripStatMarkers(conclusion.bodyHtml))}
     </section>`;
 }
 
@@ -246,7 +303,16 @@ export function renderContentBodyHtml(content = {}) {
       return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${applyBodyFontSize(stripStatMarkers(s.bodyHtml || ''))}\n</section>`;
     })
     .join('\n');
-  const body = [leadHtml, sectionsHtml, renderFaqHtml(content.faq), buildCtaHtml(content.cta)].filter(Boolean).join('\n');
+  const body = [
+    leadHtml,
+    sectionsHtml,
+    renderFaqHtml(content.faq),
+    buildConclusionHtml(content.conclusion),
+    buildResourceCtaHtml(content.resourceCta),
+    buildCtaHtml(content.cta),
+  ]
+    .filter(Boolean)
+    .join('\n');
   // The wrapping div's own inline font-size/line-height is a second,
   // belt-and-suspenders layer (covers anything applyBodyFontSize() didn't
   // touch, e.g. FAQ answer <p>s not routed through it) — never the sole
@@ -254,18 +320,51 @@ export function renderContentBodyHtml(content = {}) {
   return `<div style="${PSEO_CONTENT_INLINE_STYLE}">\n${body}\n</div>`;
 }
 
-// siteProfile.externalChrome is only usable when there's at least a header
-// or footer to wrap content with — a stylesheet/logo alone isn't reason
-// enough to abandon the safe, fully self-contained fallback template.
+// siteProfile.externalChrome is only usable when there's at least a header,
+// footer, or nav to wrap content with — a stylesheet/logo alone isn't
+// reason enough to abandon the safe, fully self-contained fallback
+// template. navHtml counts too (generic, not site-specific): a real site
+// whose top navigation is a bare <nav> with no <header> wrapper and no
+// <footer> at all would otherwise never qualify for chrome-wrapped
+// rendering despite a perfectly real, usable navigation having been
+// captured.
 function usableExternalChrome(siteProfile) {
   const chrome = siteProfile?.externalChrome;
   if (!chrome) return null;
-  return chrome.headerHtml || chrome.footerHtml ? chrome : null;
+  return chrome.headerHtml || chrome.footerHtml || chrome.navHtml ? chrome : null;
 }
 
 function buildChromeStylesheetLinks(chrome) {
   const urls = [...(chrome.stylesheetUrls || []), ...(chrome.fontUrls || [])];
   return urls.map((url) => `<link rel="stylesheet" href="${escapeHtml(url)}" />`).join('\n');
+}
+
+// usableExternalChrome() below accepts a footer-only capture as "usable" —
+// confirmed on real live pages (motsb2b.com, quickicp.com) that header
+// capture can fail while footer capture succeeds, which previously shipped
+// a page with real site styling/footer but literally no way back to the
+// site at all. This is the fallback for exactly that case: small, entirely
+// self-generated (no captured third-party HTML, so no sanitizeCapturedHtml()
+// call is needed here — every value either comes from escapeHtml() or is a
+// literal) — just a home link, plus the site's own logo image if one was
+// captured. Never used when a real headerHtml was found; that's still
+// preferred and rendered as-is.
+//
+// FIX (real bug, confirmed on a real live page): when no logoUrl was
+// captured EITHER (true for every motsb2b.com/quickicp.com page seen so
+// far — the same capture gap that leaves headerHtml null also tends to
+// leave logoUrl null), this used to return an <a> with literally nothing
+// inside it — a fully empty, invisible link with only a 1px border-bottom
+// for the whole "header." It rendered correctly in the HTML source, so it
+// was easy to miss, but was indistinguishable from "no header at all" to
+// an actual visitor. Now falls back to visible text — companyName if
+// available, else a plain "Home" label — so there is always something a
+// visitor can actually see and click.
+function buildFallbackHeaderHtml(chrome, companyName) {
+  const homeHref = chrome.assetBaseUrl ? `${chrome.assetBaseUrl}/` : '/';
+  const logoImg = chrome.logoUrl ? `<img src="${escapeHtml(chrome.logoUrl)}" alt="" style="height:2rem;width:auto;" />` : '';
+  const label = logoImg ? '' : `<span style="font-weight:700;font-size:1.05rem;">${escapeHtml(companyName || 'Home')}</span>`;
+  return `<header class="pseo-fallback-header" style="padding:1rem 1.5rem;border-bottom:1px solid #e2e8f0;"><a href="${escapeHtml(homeHref)}" style="display:inline-flex;align-items:center;gap:0.5rem;text-decoration:none;color:inherit;">${logoImg}${label}</a></header>`;
 }
 
 // Renders one entry's already-written content (contentWriter.js's output
@@ -304,6 +403,18 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
     </section>`
     : '';
 
+  // content.conclusion (contentWriter.js's shared content-generation layer)
+  // — one final section, after FAQ, immediately before the CTA above.
+  // Reuses buildConclusionHtml() rather than a third hand-copied version of
+  // the same markup (renderContentBodyHtml() above already uses it too).
+  const conclusionHtml = buildConclusionHtml(content.conclusion);
+
+  // Resource-Based CTA feature, Phase 2 — placed between the conclusion and
+  // the existing company/contact CTA in BOTH templates below (the
+  // chrome-wrapped branch and the fallback-generic branch both reuse this
+  // one value, same as ctaHtml/conclusionHtml above).
+  const resourceCtaHtml = buildResourceCtaHtml(content.resourceCta);
+
   const publishedAt = new Date().toISOString();
   const articleJsonLd = {
     '@context': 'https://schema.org',
@@ -327,10 +438,37 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
     // websiteSnapshot.js) as a second, defense-in-depth layer — never trust
     // captured third-party HTML blindly, even from this codebase's own
     // earlier stage.
-    const headerHtml = sanitizeCapturedHtml(chrome.headerHtml || '');
+    // Real bug found on a real live site (motsb2b.com): its top navigation
+    // is a bare <nav>, never wrapped in a <header> tag at all — so
+    // headerHtml always came back empty even though extractChromeFromDom()
+    // (websiteSnapshot.js) was ALREADY separately capturing a complete,
+    // real, fully-styled navHtml (real logo, real branding, real menu)
+    // every single time. That captured navHtml was being discarded because
+    // this line only ever looked at headerHtml. Generic fix, not scoped to
+    // any one site: prefer a real captured <header>, then a real captured
+    // <nav>, and only fall back to the fully generated placeholder header
+    // when NEITHER was found for a given site.
+    const headerHtml = chrome.headerHtml
+      ? sanitizeCapturedHtml(chrome.headerHtml)
+      : chrome.navHtml
+        ? sanitizeCapturedHtml(chrome.navHtml)
+        : buildFallbackHeaderHtml(chrome, companyName);
     const footerHtml = sanitizeCapturedHtml(chrome.footerHtml || '');
     const stylesheetLinks = buildChromeStylesheetLinks(chrome);
     const baseTag = chrome.assetBaseUrl ? `<base href="${escapeHtml(chrome.assetBaseUrl)}/" />` : '';
+    // Accent color — matches the destination site's own real brand color
+    // (websiteSnapshot.js's detectAccentColor(), always returned as a
+    // normalized "rgb(r, g, b)" string) instead of a generic indigo
+    // default, so the CTA button/hero border never visibly clash with a
+    // site's own header button (confirmed via a real screenshot:
+    // motsb2b.com's real button is red/orange, this template's old
+    // hardcoded button was indigo). Falls back to the original indigo
+    // values whenever no accent color was detected (e.g. quickicp.com,
+    // whose colors are Tailwind-class-based rather than inline color
+    // literals) — same "never invent a color the site doesn't have"
+    // principle renderPage.js already applies to Tailwind config tokens.
+    const accentColor = chrome.accentColor || 'rgb(99, 102, 241)';
+    const accentColorTint = accentColor.replace(/^rgb\(/, 'rgba(').replace(/\)$/, ', 0.08)');
 
     const html = `<!doctype html>
 <html lang="en">
@@ -349,27 +487,68 @@ ${stylesheetLinks}
      and this must never override that (no :root/body-level rules here,
      unlike the fallback template below). */
   .pseo-generated-content { max-width: 760px; margin: 0 auto; padding: 3rem 1.5rem 4rem; font-size: 1.125rem; line-height: 1.75; }
-  .pseo-generated-content .pseo-hero { border-left: 3px solid #6366f1; padding-left: 1rem; margin-bottom: 2.5rem; }
-  .pseo-generated-content .pseo-hero h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); margin: 0 0 1rem; }
+  .pseo-generated-content .pseo-hero { border-left: 3px solid ${accentColor}; padding-left: 1rem; margin-bottom: 2.5rem; }
+  /* font-weight is explicit on every heading rule below, not left to the
+     browser default — confirmed on a real live page that the destination
+     site's OWN linked stylesheet (Tailwind's Preflight base layer) sets
+     h1-h6 { font-weight: inherit }, which silently strips the default bold
+     weight from every heading in this content region. A class-qualified
+     selector here already wins on specificity over that bare-tag Preflight
+     rule, so declaring the weight explicitly is enough — no !important
+     needed. */
+  .pseo-generated-content .pseo-hero h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); font-weight: 700; margin: 0 0 1rem; }
+  /* Paragraph spacing — confirmed missing on a real live page (quickicp.com):
+     the destination site's own stylesheet zeroes paragraph margin entirely
+     (p{margin:0;padding:0}, part of the same Tailwind reset that strips
+     heading bold-weight), so generated paragraphs ran together with no
+     visible gap between them at all. This is the one rule that was missing
+     from this fix the first time — headings/tables were covered, plain <p>
+     spacing wasn't. */
+  .pseo-generated-content p { margin: 0 0 1.25rem; }
   .pseo-generated-content .pseo-section { margin: 2.5rem 0; }
-  .pseo-generated-content .pseo-section h2 { font-size: 1.5rem; border-bottom: 2px solid #e2e8f0; padding-bottom: 0.4rem; }
-  .pseo-generated-content .pseo-section h3 { font-size: 1.2rem; }
+  .pseo-generated-content .pseo-section h2 { font-size: 1.5rem; font-weight: 700; border-bottom: 2px solid #e2e8f0; padding-bottom: 0.4rem; }
+  .pseo-generated-content .pseo-section h3 { font-size: 1.2rem; font-weight: 700; }
   .pseo-generated-content .pseo-faq { margin-top: 3rem; }
+  /* FAQ + CTA heading font-weight — confirmed missing on a real live page:
+     the earlier heading fix only covered .pseo-section h2/h3, not these two
+     other headings (same "Frequently Asked Questions"/CTA headline text,
+     just living under a different class), so both were still silently
+     stripped of bold weight by the same Preflight h1-h6{font-weight:inherit}
+     reset described above. */
+  .pseo-generated-content .pseo-faq h2 { font-size: 1.5rem; font-weight: 700; }
   .pseo-generated-content .faq-item { border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 0.9rem 1.1rem; margin-bottom: 0.75rem; }
   .pseo-generated-content .faq-item summary { cursor: pointer; font-weight: 600; }
   .pseo-generated-content .faq-answer { margin-top: 0.6rem; }
-  .pseo-generated-content .pseo-cta { margin-top: 3rem; padding: 2rem; border-radius: 1rem; background: rgba(99, 102, 241, 0.08); text-align: center; }
-  .pseo-generated-content .pseo-cta-button { display: inline-block; margin-top: 1rem; padding: 0.7rem 1.6rem; border-radius: 999px; background: #4f46e5; color: #fff; text-decoration: none; font-weight: 600; }
+  .pseo-generated-content .pseo-cta { margin-top: 3rem; padding: 2rem; border-radius: 1rem; background: ${accentColorTint}; text-align: center; }
+  .pseo-generated-content .pseo-cta h2 { font-size: 1.5rem; font-weight: 700; }
+  .pseo-generated-content .pseo-cta-button { display: inline-block; margin-top: 1rem; padding: 0.7rem 1.6rem; border-radius: 999px; background: ${accentColor}; color: #fff; text-decoration: none; font-weight: 600; cursor: pointer; transition: opacity 0.2s ease; }
+  .pseo-generated-content .pseo-cta-button:hover { opacity: 0.9; }
+  .pseo-generated-content .pseo-resource-cta { margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid #e2e8f0; }
+  .pseo-generated-content .pseo-resource-cta p { margin: 0; }
+  .pseo-generated-content .pseo-resource-cta-button { display: inline-block; padding: 0.3rem 0.85rem; margin: 0 0.15rem; border-radius: 999px; border: 1.5px solid ${accentColor}; color: ${accentColor}; font-weight: 600; font-size: 0.9em; text-decoration: none; cursor: pointer; transition: background-color 0.2s ease, color 0.2s ease; }
+  .pseo-generated-content .pseo-resource-cta-button:hover { background-color: ${accentColor}; color: #fff; }
+  /* Table CSS — confirmed missing entirely before this change. The
+     destination site's own stylesheet (Tailwind Preflight) sets a bare
+     table { border-collapse: collapse } with no visible border/padding of
+     its own, so an AI-written <table> (already correct, semantic
+     <thead>/<tbody>/<th>/<td> markup — contentWriter.js needs no change)
+     rendered completely bare without these rules. */
+  .pseo-generated-content table { width: 100%; border-collapse: collapse; margin: 1.75rem 0; font-size: 0.95rem; }
+  .pseo-generated-content th,
+  .pseo-generated-content td { border: 1px solid #e2e8f0; padding: 0.65rem 0.9rem; text-align: left; vertical-align: top; }
+  .pseo-generated-content thead th { background: #f8fafc; font-weight: 700; }
 </style>
 </head>
 <body>
 ${headerHtml}
-<main class="pseo-generated-content">
+<main class="pseo-generated-content prose">
   <div class="pseo-hero">
     <h1>${escapeHtml(h1Title)}</h1>
   </div>
   ${sectionsHtml}
   ${renderFaqHtml(content.faq)}
+  ${conclusionHtml}
+  ${resourceCtaHtml}
   ${ctaHtml}
 </main>
 ${footerHtml}
@@ -414,7 +593,12 @@ ${renderFaqJsonLd(content.faq)}
   .faq-item summary { cursor: pointer; font-weight: 600; }
   .faq-answer { margin-top: 0.6rem; color: #334155; }
   .pseo-cta { margin-top: 3rem; padding: 2rem; border-radius: 1rem; background: #eef2ff; text-align: center; }
-  .pseo-cta-button { display: inline-block; margin-top: 1rem; padding: 0.7rem 1.6rem; border-radius: 999px; background: #4f46e5; color: #fff; text-decoration: none; font-weight: 600; }
+  .pseo-cta-button { display: inline-block; margin-top: 1rem; padding: 0.7rem 1.6rem; border-radius: 999px; background: #4f46e5; color: #fff; text-decoration: none; font-weight: 600; cursor: pointer; transition: opacity 0.2s ease; }
+  .pseo-cta-button:hover { opacity: 0.9; }
+  .pseo-resource-cta { margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid #e2e8f0; color: #64748b; }
+  .pseo-resource-cta p { margin: 0; }
+  .pseo-resource-cta-button { display: inline-block; padding: 0.3rem 0.85rem; margin: 0 0.15rem; border-radius: 999px; border: 1.5px solid #4f46e5; color: #4f46e5; font-weight: 600; font-size: 0.9em; text-decoration: none; cursor: pointer; transition: background-color 0.2s ease, color 0.2s ease; }
+  .pseo-resource-cta-button:hover { background-color: #4f46e5; color: #fff; }
   .pseo-meta { color: #64748b; font-size: 0.85rem; margin-bottom: 0.5rem; }
 </style>
 </head>
@@ -426,6 +610,8 @@ ${renderFaqJsonLd(content.faq)}
   </div>
   ${sectionsHtml}
   ${renderFaqHtml(content.faq)}
+  ${conclusionHtml}
+  ${resourceCtaHtml}
   ${ctaHtml}
 </main>
 </body>

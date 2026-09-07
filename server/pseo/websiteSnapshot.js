@@ -124,6 +124,63 @@ export function sanitizeCapturedHtml(html) {
 // wild (confirmed on a real site: Google Fonts is linked exactly this way).
 const FONT_HOST_RE = /fonts\.(googleapis|gstatic)\.com|use\.typekit\.net|fonts\.adobe\.com/i;
 
+// Best-effort brand-accent-color detection — confirmed necessary on a real
+// live page (motsb2b.com): the generated content region's hardcoded indigo
+// accent (hero border, CTA button/background) visibly clashed against the
+// site's OWN real red/orange brand color, sitting right next to the site's
+// own correctly-colored header button. Deliberately scans only the
+// ALREADY-CAPTURED header/nav/footer markup below — no new network fetch,
+// no CSS file parsing — since real brand colors routinely show up as
+// literal inline rgb()/hex values right in that markup (confirmed on a
+// real captured footer: `background: linear-gradient(135deg, rgb(205, 62,
+// 45)...)` on the site's own logo wordmark). Filters out near-grayscale
+// values first (black/white/gray borders and dark-mode backgrounds are
+// extremely common in real markup and are never a brand accent), then
+// returns whichever genuinely saturated color occurs most often — generic
+// across any site's captured chrome, never hardcoded to one destination's
+// specific palette.
+const COLOR_LITERAL_RE = /#[0-9a-fA-F]{6}\b|rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)/g;
+
+function hexToRgbTriple(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// A "grayscale" color (black, white, or any gray in between) has its
+// red/green/blue channels all close together — a real brand accent almost
+// never does. 24 is a generous-enough gap to also exclude near-black/
+// near-white brand-adjacent tones (e.g. rgb(13,13,13)) without excluding a
+// genuinely muted but still real brand color.
+function isNearGrayscale(r, g, b) {
+  return Math.max(r, g, b) - Math.min(r, g, b) < 24;
+}
+
+export function detectAccentColor(html) {
+  if (!html) return null;
+  // Always normalized to a plain "r, g, b" key internally (hex and rgb()
+  // matches for the SAME real color must be counted as one color, not two
+  // separate entries) — the final return value is a real rgb(...) CSS
+  // string either way, which callers can also alpha-blend for a tinted
+  // background (a bare hex string can't do that without re-parsing it).
+  const counts = new Map();
+  for (const match of html.matchAll(COLOR_LITERAL_RE)) {
+    let r, g, b;
+    if (match[0][0] === '#') {
+      [r, g, b] = hexToRgbTriple(match[0]);
+    } else {
+      r = Number(match[1]);
+      g = Number(match[2]);
+      b = Number(match[3]);
+    }
+    if (isNearGrayscale(r, g, b)) continue;
+    const key = `${r}, ${g}, ${b}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  if (!counts.size) return null;
+  const [winningKey] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+  return `rgb(${winningKey})`;
+}
+
 // Shared by both the plain-fetch DOM and the Playwright-rendered DOM below
 // — one place that knows how to turn a loaded DOM into externalChrome,
 // regardless of which mechanism produced it. Returns null when no chrome at
@@ -170,6 +227,8 @@ function extractChromeFromDom($, normalizedUrl) {
     // upstream, so this branch is not expected to actually fire.
   }
 
+  const accentColor = detectAccentColor([headerHtml, footerHtml, navHtml].filter(Boolean).join(' '));
+
   return {
     headerHtml,
     navHtml,
@@ -178,6 +237,12 @@ function extractChromeFromDom($, normalizedUrl) {
     fontUrls: [...new Set(fontUrls)],
     logoUrl,
     assetBaseUrl,
+    // Real, if best-effort — see detectAccentColor() above. null when no
+    // genuinely saturated color literal was found anywhere in the captured
+    // chrome, same "never invent a color the site doesn't have" convention
+    // used elsewhere in this codebase (renderPage.js's own theme-token
+    // handling).
+    accentColor,
     // Deliberately not fetched/parsed in this pass — see module comment.
     designTokens: null,
   };
@@ -213,14 +278,21 @@ async function getBrowser() {
 // this module never launches a real browser on its own, keeping every test
 // in this file hermetic regardless of whether it exercises the fallback
 // path. Never throws — a launch/navigation failure degrades to
-// { chrome: null }, same "describe what happened, don't crash the caller"
-// convention as every other best-effort PSEO extraction step.
+// { chrome: null, links: [] }, same "describe what happened, don't crash
+// the caller" convention as every other best-effort PSEO extraction step.
+//
+// Also returns `links` (same shape as extractSameOriginLinks()'s own
+// return value) from the SAME rendered DOM — confirmed on real live pages
+// (motsb2b.com, quickicp.com) that a client-rendered site's static HTML has
+// no real navigation at all, so internal-link discovery needs the exact
+// same headless-render escalation chrome capture already gets, not a
+// second browser pass to get it.
 export async function renderExternalChromeViaPlaywright(normalizedUrl) {
   let browser;
   try {
     browser = await getBrowser();
   } catch (err) {
-    return { chrome: null, error: `headless browser unavailable: ${err.message}` };
+    return { chrome: null, links: [], error: `headless browser unavailable: ${err.message}` };
   }
 
   let page;
@@ -230,9 +302,9 @@ export async function renderExternalChromeViaPlaywright(normalizedUrl) {
     await page.waitForTimeout(500); // let client-side rendering settle after navigation resolves
     const html = await page.content();
     const $ = cheerio.load(html);
-    return { chrome: extractChromeFromDom($, normalizedUrl), error: null };
+    return { chrome: extractChromeFromDom($, normalizedUrl), links: extractSameOriginLinks($, normalizedUrl), error: null };
   } catch (err) {
-    return { chrome: null, error: `headless render failed: ${err.message}` };
+    return { chrome: null, links: [], error: `headless render failed: ${err.message}` };
   } finally {
     if (page) await page.close().catch(() => {});
   }
@@ -284,20 +356,29 @@ export async function readWebsiteSnapshot(input = {}, options = {}) {
     // Extracted BEFORE nav is stripped below — the primary site navigation
     // (usually a <nav>) is exactly where a real site's main pages are
     // linked from, so this has to run first or it'd see none of them.
-    const links = extractSameOriginLinks($, normalizedUrl);
+    let links = extractSameOriginLinks($, normalizedUrl);
 
     // externalChrome is ALSO captured before the strip below (nav/svg would
     // otherwise already be gone from a captured header/footer that contains
     // them — confirmed on a real site, whose footer uses inline <svg> social
     // icons). Static HTML first; only escalate to the (real, only-if-
-    // provided) Playwright fallback when nothing was found here at all.
+    // provided) Playwright fallback when EITHER signal came back empty from
+    // the static fetch — not just chrome. Confirmed on real live pages that
+    // a client-rendered site's static HTML has no real navigation at all
+    // (the same gap that leaves externalChrome null also leaves `links`
+    // empty), so this reuses the SAME rendered page/DOM for both rather
+    // than a second Playwright pass.
     let externalChrome = extractChromeFromDom($, normalizedUrl);
-    if (!externalChrome && renderExternalChromeImpl) {
+    if ((!externalChrome || !links.length) && renderExternalChromeImpl) {
       const rendered = await renderExternalChromeImpl(normalizedUrl);
-      if (rendered?.chrome) {
+      if (rendered?.chrome && !externalChrome) {
         externalChrome = rendered.chrome;
-      } else if (rendered?.error) {
-        warnings.push(`could not capture site chrome via headless render: ${rendered.error}`);
+      }
+      if (Array.isArray(rendered?.links) && rendered.links.length && !links.length) {
+        links = rendered.links;
+      }
+      if (!rendered?.chrome && !rendered?.links?.length && rendered?.error) {
+        warnings.push(`could not capture site chrome/links via headless render: ${rendered.error}`);
       }
     }
 

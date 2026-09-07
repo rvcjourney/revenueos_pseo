@@ -27,7 +27,7 @@ export default function CreditsBadge() {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-white border border-white/10 hover:border-white/20 rounded-full px-2.5 py-1 transition-colors"
+        className="flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded-full px-2.5 py-1 transition-colors"
       >
         <Coins className="w-3.5 h-3.5" /> Credits
       </button>

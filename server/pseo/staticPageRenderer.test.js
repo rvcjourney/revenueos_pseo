@@ -203,6 +203,34 @@ test('renderContentBodyHtml: FAQ questions are wrapped in <strong>', () => {
   assert.match(html, /<summary><strong>How fast is delivery\?<\/strong><\/summary>/);
 });
 
+// ---- Conclusion (contentWriter.js's shared content-generation layer) ----
+
+const CONTENT_WITH_CONCLUSION = {
+  ...SAMPLE_CONTENT,
+  conclusion: { headline: 'Conclusion', bodyHtml: '<p>CNC machining accuracy depends on tolerancing and QA. Acme Corp can help you spec the right process.</p>' },
+};
+
+test('renderContentBodyHtml: renders the conclusion as its own bold-headed section, after FAQ and before CTA', () => {
+  const html = renderContentBodyHtml(CONTENT_WITH_CONCLUSION);
+  const faqIdx = html.indexOf('Frequently Asked Questions');
+  const conclusionIdx = html.indexOf('>Conclusion<');
+  const ctaIdx = html.indexOf('Get a quote');
+  assert.ok(faqIdx > -1 && conclusionIdx > -1 && ctaIdx > -1, 'expected FAQ, Conclusion, and CTA all present');
+  assert.ok(faqIdx < conclusionIdx && conclusionIdx < ctaIdx, 'expected order: FAQ, then Conclusion, then CTA');
+  assert.match(html, /class="pseo-section">\s*<h2>Conclusion<\/h2>/);
+  assert.match(html, /CNC machining accuracy depends on tolerancing/);
+});
+
+test('renderContentBodyHtml: omits the conclusion section entirely when content.conclusion is absent (backward compatible with older saved entries)', () => {
+  const html = renderContentBodyHtml(SAMPLE_CONTENT);
+  assert.ok(!html.includes('>Conclusion<'));
+});
+
+test('renderContentBodyHtml: conclusion paragraph gets the same scoped font-size as every other body paragraph', () => {
+  const html = renderContentBodyHtml(CONTENT_WITH_CONCLUSION);
+  assert.match(html, /<p[^>]*font-size\s*:\s*1\.125rem[^>]*>CNC machining accuracy/);
+});
+
 test('renderContentBodyHtml: an FAQ-shaped section (the real production bug) is filtered out, leaving exactly one FAQ heading', () => {
   const contentWithDuplicateFaq = {
     ...SAMPLE_CONTENT,
@@ -241,6 +269,35 @@ test('renderStaticHtmlPage: an FAQ-shaped section is filtered out, leaving exact
 test('renderStaticHtmlPage: FAQ questions are wrapped in <strong>', () => {
   const { html } = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'x' } });
   assert.match(html, /<summary><strong>How fast is delivery\?<\/strong><\/summary>/);
+});
+
+test('renderStaticHtmlPage: fallback (no siteProfile) mode renders the conclusion after FAQ and before CTA', () => {
+  const { html } = renderStaticHtmlPage({ content: CONTENT_WITH_CONCLUSION, entry: { keyword: 'best cnc machining' } });
+  const faqIdx = html.indexOf('Frequently Asked Questions');
+  const conclusionIdx = html.indexOf('>Conclusion<');
+  const ctaIdx = html.indexOf('Get a quote');
+  assert.ok(faqIdx > -1 && conclusionIdx > -1 && ctaIdx > -1);
+  assert.ok(faqIdx < conclusionIdx && conclusionIdx < ctaIdx);
+  assert.match(html, /CNC machining accuracy depends on tolerancing/);
+});
+
+test('renderStaticHtmlPage: fallback mode omits the conclusion section entirely when content.conclusion is absent', () => {
+  const { html } = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'x' } });
+  assert.ok(!html.includes('>Conclusion<'));
+});
+
+test('renderStaticHtmlPage: chrome-wrapped mode also renders the conclusion after FAQ and before CTA', () => {
+  const { html, usedExternalChrome } = renderStaticHtmlPage({
+    content: CONTENT_WITH_CONCLUSION,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+  });
+  assert.equal(usedExternalChrome, true);
+  const faqIdx = html.indexOf('Frequently Asked Questions');
+  const conclusionIdx = html.indexOf('>Conclusion<');
+  const ctaIdx = html.indexOf('Get a quote');
+  assert.ok(faqIdx > -1 && conclusionIdx > -1 && ctaIdx > -1);
+  assert.ok(faqIdx < conclusionIdx && conclusionIdx < ctaIdx);
 });
 
 // ---- Site-aware PSEO rendering pass — externalChrome-consuming mode ----
@@ -302,7 +359,11 @@ test('renderStaticHtmlPage: with a usable externalChrome, wraps content in the c
   assert.match(html, /<base href="https:\/\/www\.quickicp\.com\/" \/>/);
   // Generated content still appears, scoped under the new content wrapper,
   // never the old .pseo-page class (that's the fallback-only structure).
-  assert.match(html, /class="pseo-generated-content"/);
+  // Also carries "prose" (Tailwind Typography) alongside the existing
+  // class — a no-op on a site without that plugin, real extra polish on a
+  // site that has it (confirmed present on both motsb2b.com/quickicp.com's
+  // real stylesheets).
+  assert.match(html, /class="pseo-generated-content prose"/);
   assert.ok(!html.includes('class="pseo-page"'));
   // H1 is still the deterministic title-cased keyword, unaffected by chrome mode.
   assert.match(html, /<h1>AI Company Search<\/h1>/);
@@ -310,6 +371,233 @@ test('renderStaticHtmlPage: with a usable externalChrome, wraps content in the c
   // :root/body-level color/background rules in chrome mode.
   assert.ok(!html.includes(':root { color-scheme: light; }'));
   assert.ok(!html.includes('background: #ffffff'));
+});
+
+test('renderStaticHtmlPage: chrome mode uses the site\'s own detected accentColor for the hero border and CTA button/background, instead of the generic indigo default (real bug found via a live screenshot — a hardcoded indigo button visibly clashed with the destination site\'s real red/orange brand color)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, accentColor: 'rgb(226, 108, 73)' } },
+  });
+  assert.match(html, /\.pseo-generated-content \.pseo-hero \{[^}]*border-left:\s*3px solid rgb\(226, 108, 73\)/);
+  assert.match(html, /\.pseo-generated-content \.pseo-cta-button \{[^}]*background:\s*rgb\(226, 108, 73\)/);
+  assert.match(html, /\.pseo-generated-content \.pseo-cta \{[^}]*background:\s*rgba\(226, 108, 73, 0\.08\)/);
+  // The old hardcoded indigo values must be gone entirely once a real
+  // accent color was detected — not just present alongside the new ones.
+  assert.ok(!html.includes('#6366f1'));
+  assert.ok(!html.includes('#4f46e5'));
+  assert.ok(!html.includes('rgba(99, 102, 241'));
+});
+
+test('renderStaticHtmlPage: chrome mode falls back to the original indigo accent when no accentColor was detected (e.g. a site whose colors are Tailwind-class-based, not inline literals)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, accentColor: null } },
+  });
+  assert.match(html, /\.pseo-generated-content \.pseo-hero \{[^}]*border-left:\s*3px solid rgb\(99, 102, 241\)/);
+  assert.match(html, /\.pseo-generated-content \.pseo-cta-button \{[^}]*background:\s*rgb\(99, 102, 241\)/);
+  assert.match(html, /\.pseo-generated-content \.pseo-cta \{[^}]*background:\s*rgba\(99, 102, 241, 0\.08\)/);
+});
+
+test('renderStaticHtmlPage: the non-chrome fallback template keeps its own original hardcoded indigo accent regardless of accentColor (no real site data available in that branch)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'best cnc machining' },
+  });
+  assert.match(html, /\.pseo-hero \{ border-left: 3px solid #6366f1/);
+});
+
+test('renderStaticHtmlPage: chrome mode gives h1/h2/h3 an explicit bold font-weight (Preflight-inherit fix)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+  });
+  assert.match(html, /\.pseo-generated-content \.pseo-hero h1 \{[^}]*font-weight:\s*700/);
+  assert.match(html, /\.pseo-generated-content \.pseo-section h2 \{[^}]*font-weight:\s*700/);
+  assert.match(html, /\.pseo-generated-content \.pseo-section h3 \{[^}]*font-weight:\s*700/);
+});
+
+test('renderStaticHtmlPage: chrome mode also gives the FAQ heading and CTA heading an explicit bold font-weight (real gap found on a live page — the first heading fix only covered .pseo-section h2/h3, not these two)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+  });
+  assert.match(html, /\.pseo-generated-content \.pseo-faq h2 \{[^}]*font-weight:\s*700/);
+  assert.match(html, /\.pseo-generated-content \.pseo-cta h2 \{[^}]*font-weight:\s*700/);
+});
+
+test('renderStaticHtmlPage: chrome mode gives paragraphs real bottom margin (real bug found on a live page — the destination site\'s own stylesheet zeroes <p> margin entirely, so generated paragraphs had no visible gap between them at all)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+  });
+  assert.match(html, /\.pseo-generated-content p \{[^}]*margin:\s*0 0 1\.25rem/);
+});
+
+test('renderStaticHtmlPage: chrome mode includes real table/th/td CSS (previously entirely missing)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+  });
+  assert.match(html, /\.pseo-generated-content table \{[^}]*border-collapse:\s*collapse/);
+  assert.match(html, /\.pseo-generated-content th,\s*\n\s*\.pseo-generated-content td \{[^}]*border:/);
+  assert.match(html, /\.pseo-generated-content thead th \{[^}]*font-weight:\s*700/);
+});
+
+test('renderStaticHtmlPage: a raw <table> in section bodyHtml renders unchanged (contentWriter.js output needs no change) and is now covered by the new CSS selectors', () => {
+  const contentWithTable = {
+    ...SAMPLE_CONTENT,
+    sections: [
+      {
+        heading: 'Comparison',
+        level: 'h2',
+        bodyHtml: '<table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody><tr><td>Speed</td><td>Fast</td></tr></tbody></table>',
+      },
+    ],
+  };
+  const { html } = renderStaticHtmlPage({
+    content: contentWithTable,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+  });
+  // The table markup itself is untouched — the fix is CSS-only.
+  assert.match(html, /<table><thead><tr><th>Metric<\/th><th>Value<\/th><\/tr><\/thead><tbody><tr><td>Speed<\/td><td>Fast<\/td><\/tr><\/tbody><\/table>/);
+});
+
+test('renderStaticHtmlPage: chrome mode falls back to a minimal generated header (with a home link) when headerHtml is missing but footerHtml is present', () => {
+  const footerOnlyChrome = { ...EXTERNAL_CHROME, headerHtml: null };
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: footerOnlyChrome },
+  });
+  // Real footer still renders as before.
+  assert.match(html, /<footer>Copyright QuickICP<\/footer>/);
+  // A generated fallback header now exists instead of no header at all —
+  // confirmed root cause of "no header/navigation bar" on real live pages
+  // (motsb2b.com, quickicp.com) where footer capture succeeded but header
+  // capture did not.
+  assert.match(html, /<header class="pseo-fallback-header"[^>]*>/);
+  assert.match(html, /href="https:\/\/www\.quickicp\.com\/"/);
+  assert.match(html, /<img src="https:\/\/www\.quickicp\.com\/assets\/logo\.png"/);
+});
+
+test('renderStaticHtmlPage: fallback header omits the logo <img> entirely when no logoUrl was captured', () => {
+  const noLogoChrome = { ...EXTERNAL_CHROME, headerHtml: null, logoUrl: null };
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: noLogoChrome },
+  });
+  assert.match(html, /<header class="pseo-fallback-header"/);
+  assert.ok(!html.includes('<img'));
+});
+
+test('renderStaticHtmlPage: fallback header shows visible companyName text when no logo was captured (real bug fix — a bare <a> with nothing inside it is invisible to an actual visitor)', () => {
+  const noLogoChrome = { ...EXTERNAL_CHROME, headerHtml: null, logoUrl: null };
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    companyName: 'MOTSB2B',
+    siteProfile: { externalChrome: noLogoChrome },
+  });
+  assert.match(html, /<header class="pseo-fallback-header"[^>]*><a[^>]*><span[^>]*>MOTSB2B<\/span><\/a><\/header>/);
+});
+
+test('renderStaticHtmlPage: fallback header falls back to a plain "Home" label when neither a logo nor a companyName is available', () => {
+  const noLogoChrome = { ...EXTERNAL_CHROME, headerHtml: null, logoUrl: null };
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: noLogoChrome },
+  });
+  assert.match(html, /<span[^>]*>Home<\/span>/);
+});
+
+test('renderStaticHtmlPage: fallback header shows the logo <img> only (no text label) when a logo WAS captured, even if companyName is also given', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    companyName: 'QuickICP',
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, headerHtml: null } },
+  });
+  assert.match(html, /<header class="pseo-fallback-header"[^>]*><a[^>]*><img src="https:\/\/www\.quickicp\.com\/assets\/logo\.png"[^>]*><\/a><\/header>/);
+  assert.ok(!html.includes('QuickICP</span>'));
+});
+
+test('renderStaticHtmlPage: a real captured headerHtml is still used as-is, never replaced by the fallback', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+  });
+  assert.match(html, /<header><a href="\/">Home<\/a><a href="\/pricing">Pricing<\/a><\/header>/);
+  assert.ok(!html.includes('pseo-fallback-header'));
+});
+
+test('renderStaticHtmlPage: a real captured navHtml is used as the header when headerHtml is missing (real bug fix — motsb2b.com\'s real nav was being captured and then discarded, generic across any site whose top nav is a bare <nav> not wrapped in <header>)', () => {
+  const navOnlyChrome = {
+    ...EXTERNAL_CHROME,
+    headerHtml: null,
+    navHtml: '<nav class="fixed top-4"><a href="/">Real Site Logo</a><a href="/services">Services</a></nav>',
+  };
+  const { html, usedExternalChrome } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: navOnlyChrome },
+  });
+  assert.equal(usedExternalChrome, true);
+  assert.match(html, /<nav class="fixed top-4"><a href="\/">Real Site Logo<\/a><a href="\/services">Services<\/a><\/nav>/);
+  assert.ok(!html.includes('pseo-fallback-header'), 'the generated placeholder header must not be used when a real navHtml is available');
+});
+
+test('renderStaticHtmlPage: a real headerHtml still wins over navHtml when both were captured', () => {
+  const bothChrome = { ...EXTERNAL_CHROME, navHtml: '<nav>Should not appear</nav>' };
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: bothChrome },
+  });
+  assert.match(html, /<header><a href="\/">Home<\/a><a href="\/pricing">Pricing<\/a><\/header>/);
+  assert.ok(!html.includes('Should not appear'));
+});
+
+test('renderStaticHtmlPage: navHtml alone (no headerHtml, no footerHtml) is enough to make externalChrome usable', () => {
+  const navOnlyChrome = {
+    headerHtml: null,
+    footerHtml: null,
+    navHtml: '<nav>Real nav only</nav>',
+    stylesheetUrls: ['https://x.com/a.css'],
+    fontUrls: [],
+    logoUrl: null,
+    assetBaseUrl: 'https://x.com',
+    designTokens: null,
+  };
+  const { html, usedExternalChrome } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: navOnlyChrome },
+  });
+  assert.equal(usedExternalChrome, true);
+  assert.match(html, /Real nav only/);
+  assert.match(html, /<link rel="stylesheet" href="https:\/\/x\.com\/a\.css" \/>/);
+});
+
+test('renderStaticHtmlPage: navHtml used as the header is also re-sanitized, same as headerHtml/footerHtml', () => {
+  const dirtyNavChrome = {
+    ...EXTERNAL_CHROME,
+    headerHtml: null,
+    navHtml: '<nav><script>alert(1)</script><a href="/" onclick="steal()">Home</a></nav>',
+  };
+  const { html } = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'x' }, siteProfile: { externalChrome: dirtyNavChrome } });
+  assert.ok(!html.includes('<script>alert'));
+  assert.ok(!html.includes('onclick'));
+  assert.match(html, /Home/);
 });
 
 test('renderStaticHtmlPage: header/footer HTML is re-sanitized at render time even if it somehow still contains a script tag', () => {

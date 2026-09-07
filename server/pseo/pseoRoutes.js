@@ -11,6 +11,7 @@ import { planPage } from './pagePlanner.js';
 import { regeneratePiece } from './contentWriter.js';
 import { intakeWebsiteUrl } from './websiteUrlIntake.js';
 import { readWebsiteSnapshot } from './websiteSnapshot.js';
+import { extractResourcesFromSnapshot } from './resourceExtraction.js';
 import { renderPageTsx, relativeImportPath, findToken } from './renderPage.js';
 import { publishPage, fetchFileText, insertPageImport, insertOrReplaceRoute, commitFilesToRepo } from './publishPage.js';
 import { deployViaVpsService, checkLive } from '../lib/deploy.js';
@@ -38,6 +39,7 @@ import {
 // from autoRunner.js (still covered by autoRunner.test.js) — not deleted,
 // simply unreferenced here for now.
 import { startResumeRun, isAutoRunActive } from './autoRunner.js';
+import { requestStop } from './runCancellation.js';
 import { renderStaticHtmlPage } from './staticPageRenderer.js';
 
 const router = createRouter();
@@ -259,7 +261,16 @@ router.patch('/projects/:id/ai-config', async (req, res) => {
 // one lpb_pseo_plans row plus its lpb_pseo_entries rows. Phase 1 scaffold
 // only — no scheduling/publish logic here yet, see CLAUDE.md §14.
 router.post('/plans', async (req, res) => {
-  const { projectId } = req.body;
+  // `keywordInput`/`pagesToGenerate` (both optional) — added for the "Add
+  // Pages to Existing Project" flow (pages/PseoAgentAddPages.jsx): reuses
+  // this same route rather than a second one, since everything else it
+  // already does (existing-project lookup, next month_index, full-project
+  // keyword dedupe, plan/entry insert) is exactly what that flow needs too.
+  // Deliberately NOT shared with POST /analyze-and-run's own identical-
+  // looking keywordInput/pageCount handling below in this file — that route
+  // is untouched on purpose; a few duplicated lines here carry zero risk to
+  // it, whereas extracting a shared helper would mean editing its body too.
+  const { projectId, keywordInput, pagesToGenerate } = req.body;
   // DIAGNOSTIC (temporary — see the PSEO-hang investigation): confirms the
   // request is even reaching this handler at all, and with what identity.
   console.log(`[pseo:plans] request received — projectId=${projectId} userId=${req.user?.id}`);
@@ -323,32 +334,56 @@ router.post('/plans', async (req, res) => {
     }
     const existingKeywords = (priorEntries || []).map((e) => e.keyword).filter(Boolean);
 
+    // "Add Pages to Existing Project" (pages/PseoAgentAddPages.jsx): a page
+    // count the user picked for this batch, same clamp POST /analyze-and-run
+    // already uses for UI consistency. Undefined/omitted (every existing
+    // caller of this route, e.g. the original "generate a monthly plan"
+    // flow) falls back to 5, matching generatePlan()'s own historical
+    // default for this argument (previously always passed as `null`).
+    const pageCount = Math.min(20, Math.max(1, Number(pagesToGenerate) || 5));
+    const trimmedKeywordInput = keywordInput && String(keywordInput).trim();
+    const aiConfig = buildAiConfig(project);
+
     // --- Content Gap Analysis stage (additive, CLAUDE.md §14) ---
-    // Runs BEFORE the planner call below: compares this project's existing
-    // deployed site content (readSiteProfile — free, no Claude) and
-    // previously planned keywords/topics (priorEntries, just fetched above)
-    // against what's currently ranking for those same topics
+    // Runs BEFORE the planner call below, but ONLY when the caller didn't
+    // supply their own keywords — mirrors POST /analyze-and-run's own
+    // trimmedKeywordInput branch (duplicated here on purpose, not shared;
+    // see the comment on this route's params above). Compares this
+    // project's existing deployed site content (readSiteProfile — free, no
+    // Claude) and previously planned keywords/topics (priorEntries, just
+    // fetched above) against what's currently ranking for those same topics
     // (analyzeContentGaps -> researchCompetitors(), reused). Zero new Claude
     // calls; a bounded number of new SerpAPI calls. Wrapped in its own
     // try/catch as a second safety net on top of analyzeContentGaps()'s own
     // "never throws" design — a bug in this new stage must never break an
     // existing, working plan generation.
     let gapAnalysis = null;
-    try {
-      const siteProfile = await readSiteProfile(project);
-      gapAnalysis = await analyzeContentGaps({ project, siteProfile, existingEntries: priorEntries || [] });
-      console.log(
-        `[pseo:plans] gap analysis complete — candidates=${gapAnalysis.candidateTopics.length} ` +
-          `contentGaps=${gapAnalysis.contentGaps.length} keywordOpportunities=${gapAnalysis.keywordOpportunities.length}`
-      );
-    } catch (err) {
-      console.error('[pseo:plans] gap analysis failed unexpectedly — continuing without it:', err);
+    let inputAnalysis = null;
+    if (trimmedKeywordInput) {
+      try {
+        console.log(`[pseo:plans] analyzing user-provided input — projectId=${projectId} input="${trimmedKeywordInput}"`);
+        inputAnalysis = await analyzeUserInput(trimmedKeywordInput, aiConfig);
+      } catch (err) {
+        console.error('[pseo:plans] analyzeUserInput failed unexpectedly — falling back to automatic discovery:', err);
+      }
+    }
+    if (!trimmedKeywordInput || !inputAnalysis) {
+      try {
+        const siteProfile = await readSiteProfile(project);
+        gapAnalysis = await analyzeContentGaps({ project, siteProfile, existingEntries: priorEntries || [] });
+        console.log(
+          `[pseo:plans] gap analysis complete — candidates=${gapAnalysis.candidateTopics.length} ` +
+            `contentGaps=${gapAnalysis.contentGaps.length} keywordOpportunities=${gapAnalysis.keywordOpportunities.length}`
+        );
+      } catch (err) {
+        console.error('[pseo:plans] gap analysis failed unexpectedly — continuing without it:', err);
+      }
     }
 
     let entries;
     try {
       console.log(
-        `[pseo:plans] calling generatePlan — monthIndex=${monthIndex} existingKeywords=${existingKeywords.length}`
+        `[pseo:plans] calling generatePlan — monthIndex=${monthIndex} existingKeywords=${existingKeywords.length} pageCount=${pageCount} hasKeywordInput=${!!inputAnalysis}`
       );
       entries = await generatePlan(
         {
@@ -360,9 +395,9 @@ router.post('/plans', async (req, res) => {
         monthIndex,
         existingKeywords,
         gapAnalysis,
-        null,
-        null,
-        buildAiConfig(project)
+        pageCount,
+        inputAnalysis ? { rawInput: trimmedKeywordInput, analyzed: inputAnalysis } : null,
+        aiConfig
       );
       console.log(`[pseo:plans] generatePlan returned — entryCount=${entries.length}`);
     } catch (err) {
@@ -463,11 +498,22 @@ router.get('/plans/:projectId', async (req, res) => {
 });
 
 // GET /api/pseo/published-pages/:projectId — read-only listing of every
-// published (and scheduled) page for a project, across ALL of its plans, for
-// the "All Generated Pages" view (CLAUDE.md §14). No Claude calls — a plain
-// Supabase read plus an in-process merge for each entry's plan month_index,
-// same "plain-queries-plus-merge" convention as GET /plans/:projectId above
+// page a publish actually completed for, across ALL of a project's plans,
+// for the "Published Pages" view. No Claude calls — a plain Supabase read
+// plus an in-process merge for each entry's plan month_index, same
+// "plain-queries-plus-merge" convention as GET /plans/:projectId above
 // rather than a PostgREST embedded join.
+//
+// Filters on `generation_status`, NOT the coarser `status` column —
+// deliberate, and load-bearing. decidePublishVerificationOutcome()
+// (publishEntry.js) only ever sets `status: 'published'` on a CONFIRMED
+// live result; its 'committed' outcome (a publish that succeeded but whose
+// live-check timed out/was inconclusive) writes generation_status alone and
+// leaves `status` untouched — so filtering on `status` would silently drop
+// every committed-but-unconfirmed page from this list. generation_status is
+// also the one field every one of the 4 publish adapters (GitHub, Vercel,
+// VPS, WordPress) converges on through that same shared decision function,
+// so this one filter covers all of them with no per-method branching.
 router.get('/published-pages/:projectId', async (req, res) => {
   const { projectId } = req.params;
   console.log(`[pseo:published-pages] request received — projectId=${projectId} userId=${req.user?.id}`);
@@ -489,7 +535,7 @@ router.get('/published-pages/:projectId', async (req, res) => {
     .select('*')
     .eq('project_id', projectId)
     .eq('user_id', req.user.id)
-    .in('status', ['published', 'scheduled']);
+    .in('generation_status', ['live', 'committed']);
   if (entriesError) {
     console.error('[pseo:published-pages] Supabase select from lpb_pseo_entries failed:', entriesError);
     return res.status(500).json({ error: entriesError.message });
@@ -514,10 +560,15 @@ router.get('/published-pages/:projectId', async (req, res) => {
   }
   const monthIndexByPlanId = new Map((plans || []).map((p) => [p.id, p.month_index]));
 
-  // published_at is set explicitly by publishPage.js at the moment an entry
-  // goes live (added specifically for this view — see schema.sql); falls
-  // back to created_at for any entry published before that column existed,
-  // rather than showing no date at all.
+  // published_at/verified_at are only ever set by decidePublishVerificationOutcome()'s
+  // 'live' branch (publishEntry.js) — both stay null for a merely-'committed'
+  // entry, which is exactly the "not confirmed live yet" signal the UI needs
+  // to show instead of a live date. Falls back to created_at only for
+  // display ordering, never presented as a real publish date.
+  // liveUrl is passed through EXACTLY as stored — never derived/guessed
+  // here — and is null for a 'committed' entry (decidePublishVerificationOutcome()
+  // never writes live_url on that outcome), so the frontend has nothing to
+  // link to except a real, independently-verified URL.
   const pages = entries
     .map((e) => ({
       id: e.id,
@@ -526,11 +577,15 @@ router.get('/published-pages/:projectId', async (req, res) => {
       liveUrl: e.live_url,
       pagePath: e.page_path,
       status: e.status,
+      generationStatus: e.generation_status,
       pageType: e.page_type,
       monthIndex: monthIndexByPlanId.get(e.plan_id) ?? null,
-      datePublished: e.published_at || e.created_at,
+      datePublished: e.published_at || null,
+      verifiedAt: e.verified_at || null,
+      sortDate: e.published_at || e.created_at,
     }))
-    .sort((a, b) => new Date(b.datePublished) - new Date(a.datePublished));
+    .sort((a, b) => new Date(b.sortDate) - new Date(a.sortDate))
+    .map(({ sortDate, ...page }) => page);
 
   console.log(`[pseo:published-pages] found ${pages.length} page(s) — projectId=${projectId}`);
   res.json({ pages, total: pages.length });
@@ -1147,11 +1202,29 @@ router.post('/rerender', async (req, res) => {
   try {
     console.log(`[pseo:rerender] using saved content (no Claude calls) — entryId=${entry.id}`);
 
+    // FIX: siteProfile now computed once, up front, and threaded into
+    // publishViaConnectedTargets() — real bug found via a live re-publish
+    // test (CLAUDE.md's VPS/SFTP site-aware rendering pass): this route
+    // used to only compute siteProfile AFTER the connected-target branch
+    // had already returned, so a verified VPS/SFTP (or any connected)
+    // target's own re-render always ran with siteProfile=undefined,
+    // silently disabling the whole captured-header/footer/stylesheet
+    // chrome-wrapped render path (staticPageRenderer.js) every single time
+    // this endpoint — the one the "Re-publish"/"Publish changes" UI
+    // buttons call — was used. publishEntry() (the function POST /publish
+    // and the auto-runner use) already did this correctly; this route
+    // just hadn't been kept in sync with it. readSiteProfile() itself is
+    // cheap and never throws (no Claude/SerpAPI call), so computing it
+    // unconditionally here costs nothing for the normal LPB/GitHub path,
+    // which already called it at this same point anyway.
+    const siteProfile = await readSiteProfile(project);
+
     const targetResult = await publishViaConnectedTargets({
       project,
       entry,
       content: entry.generated_content,
       blueprint: entry.page_blueprint,
+      siteProfile,
       logTag: '[pseo:rerender]',
     });
     if (targetResult) {
@@ -1169,7 +1242,6 @@ router.post('/rerender', async (req, res) => {
       });
     }
 
-    const siteProfile = await readSiteProfile(project);
     const rendered = renderPageTsx({
       content: entry.generated_content,
       blueprint: entry.page_blueprint,
@@ -1253,6 +1325,8 @@ router.get('/entry-content/:entryId', async (req, res) => {
     content: entry.generated_content,
     existingPages: siteProfile?.existingPages || [],
     blogListingRoute: siteProfile?.blogStructure?.listingRoute || null,
+    lastEditedAt: entry.last_edited_at || null,
+    publishedAt: entry.published_at || null,
   });
 });
 
@@ -1317,7 +1391,7 @@ router.patch('/entry-content/:entryId', async (req, res) => {
 
   const { data, error } = await supabase
     .from('lpb_pseo_entries')
-    .update({ generated_content: content })
+    .update({ generated_content: content, last_edited_at: new Date().toISOString() })
     .eq('id', entryId)
     .select('generated_content')
     .single();
@@ -1436,7 +1510,7 @@ router.post('/regenerate-section', async (req, res) => {
 
     const { error: updateError } = await supabase
       .from('lpb_pseo_entries')
-      .update({ generated_content: updatedContent })
+      .update({ generated_content: updatedContent, last_edited_at: new Date().toISOString() })
       .eq('id', entryId);
     if (updateError) {
       // The regeneration itself succeeded — don't fail the request over a
@@ -1504,11 +1578,11 @@ router.post('/redeploy', async (req, res) => {
     let newPageLive = false;
     if (deployResult.ok) {
       console.log(`[pseo:redeploy] checking root — ${rootUrl}`);
-      rootLive = await checkLive(rootUrl);
+      ({ reachable: rootLive } = await checkLive(rootUrl));
       console.log(`[pseo:redeploy] root live=${rootLive}`);
 
       console.log(`[pseo:redeploy] checking new page — ${newPageUrl}`);
-      newPageLive = await checkLive(newPageUrl);
+      ({ reachable: newPageLive } = await checkLive(newPageUrl));
       console.log(`[pseo:redeploy] new page live=${newPageLive}`);
     }
 
@@ -1986,7 +2060,7 @@ router.post('/build-insights-hub', async (req, res) => {
 
     const liveUrl = `https://${subdomain}/insights`;
     console.log(`[pseo:insights-hub] live-checking — ${liveUrl}`);
-    const reachable = await checkLive(liveUrl);
+    const { reachable } = await checkLive(liveUrl);
     if (!reachable) {
       console.error(`[pseo:insights-hub] live-check failed — ${liveUrl}`);
       return res.status(502).json({
@@ -2347,6 +2421,7 @@ router.post('/analyze-and-run', async (req, res) => {
     keywordInput,
     aiProvider,
     aiModel,
+    resourcePageUrl,
   } = req.body || {};
   if (!websiteUrl) return res.status(400).json({ error: 'websiteUrl is required' });
   const methodError = validatePublishMethod(method);
@@ -2385,6 +2460,58 @@ router.post('/analyze-and-run', async (req, res) => {
   const snapshot = await readWebsiteSnapshot({ websiteUrl: normalizedUrl });
   const snapshotWarnings = [...(snapshot.warnings || []), ...(snapshot.errors || [])];
 
+  // --- Resource-Based CTA feature, Phase 1 (setup-time collection only —
+  // see resourceExtraction.js's own header comment for full scope). Entirely
+  // optional and additive: when `resourcePageUrl` isn't provided, this whole
+  // block is skipped and resourcePageUrlNormalized/resourceMap stay at their
+  // "nothing provided" defaults below — the rest of this route (project
+  // creation, target verification, keyword planning) is completely
+  // unaffected either way, byte-for-byte the same as before this feature
+  // existed. Crawled ONCE here, at setup time, via the SAME
+  // readWebsiteSnapshot() the main site snapshot above just used — no second
+  // crawler. Wrapped so a bad/unreachable resource URL can never fail
+  // project creation: every failure degrades to an empty resource_map, only
+  // ever logged (never exposing anything credential-shaped — this is a
+  // public page fetch, same as the main site snapshot). ---
+  let resourcePageUrlNormalized = null;
+  let resourceMap = [];
+  const trimmedResourcePageUrl = resourcePageUrl && String(resourcePageUrl).trim();
+  if (trimmedResourcePageUrl) {
+    const resourceIntake = await intakeWebsiteUrl({ websiteUrl: trimmedResourcePageUrl });
+    if (resourceIntake.status !== 'success') {
+      console.warn(`[pseo:analyze-and-run] resourcePageUrl is not a valid URL — skipping resource extraction: "${trimmedResourcePageUrl}"`);
+      // Kept as given (best-effort) rather than dropped — nothing crawled,
+      // but the user's intent isn't silently lost from the stored project.
+      resourcePageUrlNormalized = trimmedResourcePageUrl;
+    } else {
+      resourcePageUrlNormalized = resourceIntake.data.normalizedUrl;
+      try {
+        console.log(`[pseo:analyze-and-run] crawling resource page — url=${resourcePageUrlNormalized}`);
+        const resourceSnapshot = await readWebsiteSnapshot({ websiteUrl: resourcePageUrlNormalized });
+        if (resourceSnapshot.status !== 'success') {
+          console.warn(
+            `[pseo:analyze-and-run] resource page crawl did not succeed — resource_map will be empty: ${(resourceSnapshot.errors || []).join('; ') || 'unknown reason'}`
+          );
+        }
+        const extraction = await extractResourcesFromSnapshot({
+          snapshot: resourceSnapshot,
+          sourceUrl: resourcePageUrlNormalized,
+          aiConfig: { provider: aiConfigResult.ai_provider, model: aiConfigResult.ai_model },
+        });
+        resourceMap = extraction.resources;
+        if (extraction.meta?.errors?.length) {
+          console.warn(`[pseo:analyze-and-run] resource extraction reported errors (resource_map may be partial/empty): ${extraction.meta.errors.join('; ')}`);
+        }
+        console.log(`[pseo:analyze-and-run] resource extraction complete — resourceCount=${resourceMap.length}`);
+      } catch (err) {
+        // Second safety net on top of readWebsiteSnapshot()/
+        // extractResourcesFromSnapshot()'s own "never throws" design — a bug
+        // in this new, optional stage must never break project creation.
+        console.error(`[pseo:analyze-and-run] resource extraction failed unexpectedly — continuing with an empty resource_map: ${err.message}`);
+      }
+    }
+  }
+
   const derivedName = deriveExternalProjectName({
     companyName,
     snapshotTitle: snapshot.data?.title,
@@ -2412,6 +2539,8 @@ router.post('/analyze-and-run', async (req, res) => {
       user_id: req.user.id,
       ai_provider: aiConfigResult.ai_provider,
       ai_model: aiConfigResult.ai_model,
+      resource_page_url: resourcePageUrlNormalized,
+      resource_map: resourceMap,
     })
     .select()
     .single();
@@ -2813,6 +2942,36 @@ router.post('/resume-run', async (req, res) => {
 
   console.log(`[pseo:resume-run] started — projectId=${projectId} userId=${req.user.id}`);
   res.json({ started: true });
+});
+
+// POST /api/pseo/stop-run — body { projectId }. Requests a cooperative stop
+// of whatever's currently running for this project — a tracked sequential
+// auto-run (autoRunner.js) OR a single ad-hoc POST /publish / POST /rerender
+// call, both of which check the same project-scoped flag
+// (runCancellation.js). Deliberately NO isAutoRunActive() gate, unlike
+// /resume-run above — stopping should always be accepted, including to
+// interrupt a lone publish click that was never part of a tracked "run" at
+// all. Returns immediately; the in-flight work honors the request at its
+// next cooperative checkpoint (between generation's per-section/FAQ calls,
+// between entries, or between live-check retry attempts) — poll
+// GET /auto-run-status/:projectId (or re-check the entry) to see the actual
+// 'stopped' status land. Same user/project ownership check as every other
+// route in this file.
+router.post('/stop-run', async (req, res) => {
+  const { projectId } = req.body || {};
+  if (!projectId) return res.status(400).json({ error: 'projectId is required' });
+
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('id')
+    .eq('id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) return res.status(404).json({ error: 'project not found' });
+
+  requestStop(projectId);
+  console.log(`[pseo:stop-run] stop requested — projectId=${projectId} userId=${req.user.id}`);
+  res.json({ stopped: true });
 });
 
 export default router;

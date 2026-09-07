@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { ArrowLeft, ExternalLink, Plus, Trash2, Link2, Sparkles } from 'lucide-react';
 import { fetchEntryContent, savePseoEntryContent, regeneratePseoSection, rerenderPseoEntry } from '../api.js';
+import { formatExactTimestamp } from '../lib/formatTimestamp.js';
 import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
@@ -191,7 +192,14 @@ export default function PseoPageEditor() {
   useEffect(() => {
     fetchEntryContent(entryId)
       .then((data) => {
-        setEntryMeta({ keyword: data.keyword, pageType: data.pageType, status: data.status, liveUrl: data.liveUrl });
+        setEntryMeta({
+          keyword: data.keyword,
+          pageType: data.pageType,
+          status: data.status,
+          liveUrl: data.liveUrl,
+          lastEditedAt: data.lastEditedAt,
+          publishedAt: data.publishedAt,
+        });
         setExistingPages(data.existingPages || []);
         setBlogListingRoute(data.blogListingRoute || null);
         setContent(data.content);
@@ -207,6 +215,11 @@ export default function PseoPageEditor() {
   // OTHER fields since the last explicit save.
   async function saveDraftSilently() {
     await savePseoEntryContent(entryId, content);
+    // PATCH /entry-content sets last_edited_at server-side — reflected here
+    // immediately rather than waiting for a full page reload, since this is
+    // called silently from several places (AI rewrite, publish) as well as
+    // the explicit "Save draft" button.
+    setEntryMeta((m) => (m ? { ...m, lastEditedAt: new Date().toISOString() } : m));
   }
 
   async function handleSaveDraft() {
@@ -238,7 +251,12 @@ export default function PseoPageEditor() {
       // does this claim "live"; a committed-but-not-yet-live result is
       // shown as an informational note, not a false success message.
       const isLive = result.live !== false; // internal-project results have no `live` field at all
-      setEntryMeta((m) => ({ ...m, status: isLive ? 'published' : m.status, liveUrl: isLive ? result.liveUrl : m.liveUrl }));
+      setEntryMeta((m) => ({
+        ...m,
+        status: isLive ? 'published' : m.status,
+        liveUrl: isLive ? result.liveUrl : m.liveUrl,
+        publishedAt: isLive ? new Date().toISOString() : m.publishedAt,
+      }));
       if (isLive) {
         setPublishMessage('Published! Your changes are live.');
       } else if (result.committed) {
@@ -366,12 +384,19 @@ export default function PseoPageEditor() {
             </a>
           )}
         </div>
+        {(entryMeta?.publishedAt || entryMeta?.lastEditedAt) && (
+          <div className="max-w-3xl mx-auto px-4 sm:px-6 -mt-2 pb-2 text-[11px] text-slate-400">
+            {entryMeta.publishedAt && <span>Live since: {formatExactTimestamp(entryMeta.publishedAt)}</span>}
+            {entryMeta.publishedAt && entryMeta.lastEditedAt && <span className="mx-1.5">·</span>}
+            {entryMeta.lastEditedAt && <span>Last edited: {formatExactTimestamp(entryMeta.lastEditedAt)}</span>}
+          </div>
+        )}
         <div className="max-w-3xl mx-auto px-4 sm:px-6 pb-3 flex items-center gap-3">
           <Button variant="secondary" size="md" loading={savingDraft} onClick={handleSaveDraft}>
             Save draft
           </Button>
           <Button size="md" loading={publishing} onClick={handlePublishChanges}>
-            Publish changes
+            Re-publish
           </Button>
           {saveMessage && <span className="text-xs text-emerald-600">{saveMessage}</span>}
           {publishMessage && <span className="text-xs text-emerald-600">{publishMessage}</span>}
@@ -388,7 +413,7 @@ export default function PseoPageEditor() {
               <Sparkles className="w-3.5 h-3.5" /> Rewrite with AI
             </span>{' '}
             next to a section and describe what you want changed. Click <strong>Save draft</strong> to keep your edits
-            without going live, or <strong>Publish changes</strong> when you're ready to update the real page.
+            without going live, or <strong>Re-publish</strong> when you're ready to update the real page.
           </p>
         </Card>
 

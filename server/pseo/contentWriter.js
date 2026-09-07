@@ -22,6 +22,11 @@ const SECTION_RETRIES = 1; // "retry once, then degrade" per CLAUDE.md §14 — 
 const ANSWER_FIRST_WORD_BUDGET = 55;
 const MIN_SECTION_WORD_BUDGET = 60; // floor so a many-section page never gets an unusably tiny instruction
 const FAQ_MIN_WORD_BUDGET = 20; // floor for one FAQ answer — a real 2-3 sentence answer still needs some room even when the overall budget is nearly exhausted
+// Conclusion — the final wrap-up paragraph rendered as its own section,
+// after FAQ, immediately before the CTA. Short by design: it exists to
+// summarize the page's key takeaway and bridge into the CTA that follows,
+// not to restate the article.
+const CONCLUSION_WORD_BUDGET = 70;
 
 // Absolute backstop, independent of pageType — every page must never be
 // budgeted past this regardless of type. Applied as a second, tighter
@@ -183,6 +188,41 @@ function normalizeActionPath(rawPath, validPaths) {
   return '/';
 }
 
+// Resource-Based CTA feature, Phase 2. Every real, known resource URL for
+// this project — the single source of truth resourceCta is re-validated
+// against below, same "never trust the blueprint's own claim" principle as
+// buildValidPathSet()/normalizeActionPath() above for internal links/CTA
+// paths. Built from the project's ALREADY-crawled, ALREADY-stored
+// resource_map (Phase 1) — never re-derived, never re-crawled here.
+export function buildValidResourceUrlSet(resourceMap) {
+  return new Set((Array.isArray(resourceMap) ? resourceMap : []).map((r) => r?.url).filter(Boolean));
+}
+
+// pagePlanner.js's blueprint.resourceCta is Claude's own claim about which
+// resource matched and what its url/title are — NEVER trusted blindly. The
+// url must exist EXACTLY (byte-for-byte) in the project's real resource_map;
+// anything else (an invented resource, a subtly altered URL, a URL that was
+// removed from the map since planning, or resourceCta being absent/
+// malformed entirely) degrades to null. This is the hard gate that makes
+// "an invalid/hallucinated URL must never reach the renderer" true — it does
+// not merely trust a prompt instruction.
+export function validateResourceCta(resourceCta, validResourceUrls) {
+  if (!resourceCta || typeof resourceCta !== 'object') return null;
+  const url = typeof resourceCta.url === 'string' ? resourceCta.url : null;
+  const title = typeof resourceCta.title === 'string' && resourceCta.title.trim() ? resourceCta.title.trim() : null;
+  if (!url || !title || !validResourceUrls.has(url)) {
+    if (url || title) {
+      console.log(`${LOG} dropped resourceCta — url "${url}" not found in the project's real resource_map (or title missing)`);
+    }
+    return null;
+  }
+  return {
+    title,
+    url,
+    relevanceReason: typeof resourceCta.relevanceReason === 'string' ? stripEmDashes(resourceCta.relevanceReason) : null,
+  };
+}
+
 // Shared by both buildSectionPrompt() and buildFaqAnswerPrompt() — same
 // real-links-only, no-anchors instruction either way.
 function formatInternalLinksBlock(internalLinks) {
@@ -238,6 +278,44 @@ Do NOT begin with generic introductory language. Do NOT write anything resemblin
 As semantic HTML: one or two <p> tags — no heading tag, no <html>/<body>, no markdown code fences, no commentary before/after.
 
 If a statistic would strengthen this answer, NEVER invent a specific number or source — use neutral attributive phrasing (e.g. "according to industry research") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic is needed here>].
+
+${NO_EM_DASH_INSTRUCTION}
+
+Output ONLY the HTML.`;
+}
+
+// Written for the shared content-generation layer (contentWriter.js) so
+// every publishing path (WordPress, GitHub, VPS/SFTP) automatically renders
+// the same Conclusion — see renderPage.js/staticPageRenderer.js, which all
+// render content.conclusion as one final section, after FAQ, immediately
+// before the existing CTA section. Deliberately does NOT write a button/
+// action phrase itself: the real CTA (with its real button) already
+// follows immediately after, so this only needs to be the summarizing
+// bridge into it, never a second, duplicate call-to-action.
+function buildConclusionPrompt({ blueprint, companyData, revisionNotes }) {
+  return `You are writing the CONCLUSION section for the end of a web page's article body — the final piece of reading content before the page's dedicated call-to-action section, which is generated separately and rendered immediately after your text.
+${formatRevisionNotesBlock(revisionNotes)}
+
+Page topic / primary keyword: ${blueprint?.primaryKeyword || blueprint?.metaTitle || 'Not specified'}
+Page type: ${blueprint?.pageType || 'Not specified'}
+
+Company data (never invent facts beyond this):
+${companyData || 'None provided'}
+
+The company's actual offer, for context only (do not restate this as a button or a CTA line yourself — it informs what kind of help you can naturally reference):
+${blueprint?.cta?.body || blueprint?.cta?.headline || 'Not specified'}
+
+Write a short conclusion, exactly 2-3 sentences (roughly 50-80 words), that:
+1. Summarizes the single most important takeaway of this page, reinforcing the primary keyword/topic above — a reader skimming only this paragraph should understand the article's main point.
+2. Then, in one natural closing sentence, connects that takeaway to how the company (using its ACTUAL name and offer from the company data above, never an invented one) can help with this specific topic — written as a bridge into the CTA that follows, not as the CTA itself.
+
+Do NOT:
+- Open with generic filler such as "In conclusion," "To sum up," or "In summary" — start directly with the substance.
+- Repeat the page's title/H1 word-for-word.
+- Include a button, link, or direct-action phrase (e.g. "click here," "get started," "register now," "contact us today," "book a call") — the real CTA button is rendered separately, immediately after this text, and duplicating it here would repeat the same action twice on the page.
+- Invent a company name, offer, statistic, or claim not present in the company data above.
+
+As semantic HTML: exactly one or two <p> tags — no heading tag (the "Conclusion" heading itself is rendered separately, not written by you), no <html>/<body>, no markdown code fences, no commentary before/after.
 
 ${NO_EM_DASH_INSTRUCTION}
 
@@ -385,7 +463,32 @@ export function filterOutlineSections(outline) {
 // failed validation (publishEntry.js's hard validation gate). Folded into
 // every piece's own prompt (answer-first, each section, each FAQ answer) so
 // a revision actually addresses what failed rather than re-rolling blindly.
-export async function writePageContent({ blueprint, companyData, siteProfile, revisionNotes, aiConfig }) {
+// `shouldStop` (optional, default never-stop) — checked at the top of each
+// iteration of the section loop and the FAQ loop below, the only two points
+// in this function's otherwise-atomic generation chain where interrupting
+// between two already-sequential AI calls is safe and cheap. On a positive
+// check this THROWS (marked with `.stoppedByUser = true`) rather than
+// degrading to a placeholder marker like a genuine per-section failure does
+// — a user-requested stop must never be persisted as partial/broken content,
+// unlike this function's normal "one bad section doesn't fail the whole
+// page" convention. The caller (getContentForEntry(), publishEntry.js) never
+// persists generated_content when this function throws, so nothing partial
+// is ever saved.
+function throwIfStopped(shouldStop) {
+  if (shouldStop()) {
+    const err = new Error('Content generation stopped by user request');
+    err.stoppedByUser = true;
+    throw err;
+  }
+}
+
+// `resourceMap` (optional array, Phase 1's lpb_projects.resource_map) —
+// threaded straight through from the project row; used ONLY to
+// hard-validate blueprint.resourceCta's url below (validateResourceCta()),
+// never to re-derive or re-crawl anything. Omitted/empty means every
+// resourceCta gets dropped to null, exactly as if the project had no
+// resource page.
+export async function writePageContent({ blueprint, companyData, siteProfile, revisionNotes, aiConfig, shouldStop = () => false, resourceMap }) {
   console.log(
     `${LOG} starting — pageType="${blueprint?.pageType}" primaryKeyword="${blueprint?.primaryKeyword}"${revisionNotes?.length ? ` (revision, ${revisionNotes.length} note(s))` : ''}`
   );
@@ -420,6 +523,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
   let wordsUsedSoFar = countWords(answerFirst);
 
   for (let i = 0; i < outline.length; i++) {
+    throwIfStopped(shouldStop);
     const section = outline[i];
     const remainingSections = outline.slice(i);
     const remainingWeight = remainingSections.reduce((sum, s) => sum + levelWeight(s.level), 0);
@@ -484,6 +588,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
     // as hard as an overshooting section loop already leaves room for.
     console.log(`${LOG} writing FAQ section — ${faqItems.length} questions, one call per question (continuing word budget, used so far=${wordsUsedSoFar})`);
     for (let i = 0; i < faqItems.length; i++) {
+      throwIfStopped(shouldStop);
       const faqItem = faqItems[i];
       const remainingFaqItems = faqItems.length - i;
       const remainingToCeiling = Math.max(MAX_TOTAL_WORDS - wordsUsedSoFar, 0);
@@ -515,6 +620,30 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
     console.log(`${LOG} no FAQ items in blueprint — skipping FAQ generation`);
   }
 
+  // Conclusion — one final, short wrap-up section rendered after FAQ and
+  // immediately before the CTA (see renderPage.js/staticPageRenderer.js) —
+  // shared across every publishing path since it's generated once, here, in
+  // the same content-generation layer as everything else. Same
+  // retry-once-then-degrade convention as a body section (not the FAQ
+  // loop's drop-on-failure): the requirement is that every page ends with a
+  // Conclusion, so a failed attempt still leaves a visibly-marked
+  // placeholder rather than silently omitting the section.
+  throwIfStopped(shouldStop);
+  console.log(`${LOG} writing conclusion (budget ~${CONCLUSION_WORD_BUDGET} words)`);
+  const conclusionAttempt = await callWithRetry('conclusion', () =>
+    streamClaudeText(buildConclusionPrompt({ blueprint, companyData, revisionNotes }), aiConfig, 'conclusion-generation')
+  );
+  const conclusionBodyHtml = conclusionAttempt.error
+    ? `<p><em>[Content generation failed for the conclusion: ${conclusionAttempt.error} — please regenerate.]</em></p>`
+    : stripEmDashes(stripCodeFence(conclusionAttempt.text));
+  console.log(
+    conclusionAttempt.error
+      ? `${LOG} conclusion FAILED after retry: ${conclusionAttempt.error}`
+      : `${LOG} conclusion done — ${conclusionBodyHtml.length} chars`
+  );
+  const conclusion = { headline: 'Conclusion', bodyHtml: conclusionBodyHtml };
+  wordsUsedSoFar += countWords(conclusionBodyHtml);
+
   // Meta/CTA carried through from the blueprint unchanged (just reshaped to
   // the output field names/HTML wrapping below) — no Claude call needed for
   // either, per the task spec.
@@ -535,13 +664,22 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
     downloadOffer: stripEmDashes(blueprint?.cta?.downloadOffer) || null,
   };
 
-  const allHtml = [answerFirst, ...sections.map((s) => s.bodyHtml), ...faq.map((f) => f.answerHtml)];
+  // Resource-Based CTA feature, Phase 2. blueprint.resourceCta is Claude's
+  // own claim (pagePlanner.js) — validateResourceCta() is the hard gate:
+  // its url must exist exactly in this project's real resource_map, or the
+  // whole thing drops to null. This is the ONLY place resourceCta is
+  // trusted to leave a "planner claim" and become "final content" — never
+  // the renderer, never the blueprint alone.
+  const validResourceUrls = buildValidResourceUrlSet(resourceMap);
+  const resourceCta = validateResourceCta(blueprint?.resourceCta, validResourceUrls);
+
+  const allHtml = [answerFirst, ...sections.map((s) => s.bodyHtml), ...faq.map((f) => f.answerHtml), conclusionBodyHtml];
   const statMarkers = allHtml.flatMap(extractStatMarkers);
   const wordCountEstimate = allHtml.reduce((sum, html) => sum + countWords(html), 0);
 
-  const result = { meta, answerFirst, sections, faq, cta, internalLinks, statMarkers, wordCountEstimate };
+  const result = { meta, answerFirst, sections, faq, conclusion, cta, resourceCta, internalLinks, statMarkers, wordCountEstimate };
   console.log(
-    `${LOG} done — sections=${sections.length} faq=${faq.length} statMarkers=${statMarkers.length} wordCountEstimate=${wordCountEstimate}`
+    `${LOG} done — sections=${sections.length} faq=${faq.length} statMarkers=${statMarkers.length} wordCountEstimate=${wordCountEstimate} resourceCta=${resourceCta ? `"${resourceCta.title}"` : 'null'}`
   );
   return result;
 }

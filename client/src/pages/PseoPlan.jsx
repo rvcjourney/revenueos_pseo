@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -13,6 +13,7 @@ import {
   Upload,
   Rocket,
   CheckCircle2,
+  Square,
 } from 'lucide-react';
 import {
   fetchProjects,
@@ -21,6 +22,7 @@ import {
   updatePseoEntry,
   bulkUpdatePseoEntries,
   publishPseoEntry,
+  stopPseoRun,
   uploadPseoKeywords,
   fetchPseoSchedule,
   savePseoSchedule,
@@ -123,6 +125,8 @@ function PseoEntryRow({
   publishing,
   publishError,
   publishDisabled,
+  onStop,
+  stopping,
 }) {
   const [draft, setDraft] = useState(EMPTY_DRAFT);
 
@@ -262,9 +266,14 @@ function PseoEntryRow({
           {entry.status === 'published' ? 'Re-publish' : 'Publish'}
         </Button>
         {publishing && (
-          <span className="text-xs text-slate-500">
-            Publishing… this can take a few minutes if it needs to generate fresh content.
-          </span>
+          <>
+            <Button variant="danger" size="md" loading={stopping} onClick={onStop}>
+              <Square className="w-3.5 h-3.5" /> Stop
+            </Button>
+            <span className="text-xs text-slate-500">
+              Publishing… this can take a few minutes if it needs to generate fresh content.
+            </span>
+          </>
         )}
       </div>
       {publishError && <p className="ml-10 mt-1 text-xs text-red-600">{publishError}</p>}
@@ -289,6 +298,13 @@ export default function PseoPlan() {
   const [batchPublishing, setBatchPublishing] = useState(false);
   const [batchPlanId, setBatchPlanId] = useState(null); // which plan's "Publish selected" is running, for that button's own progress label
   const [batchProgress, setBatchProgress] = useState({ done: 0, total: 0 });
+  const [stoppingId, setStoppingId] = useState(null); // entryId currently mid-Stop-request, or 'batch' for the batch-level Stop button
+  // Checked at the top of every handleBulkPublish() loop iteration — the
+  // server-side stop (stopPseoRun()) only interrupts the CURRENTLY in-flight
+  // entry's own publish call; without this client-side flag too, the loop
+  // would keep firing off publish requests for every remaining selected
+  // entry once the in-flight one returns.
+  const stopRequestedRef = useRef(false);
   const [uploadingKeywords, setUploadingKeywords] = useState(false);
   const [uploadSummary, setUploadSummary] = useState('');
   const [uploadError, setUploadError] = useState('');
@@ -500,6 +516,25 @@ export default function PseoPlan() {
     }
   }
 
+  // Requests a cooperative stop of whatever's currently publishing for this
+  // project — a lone entry's own in-flight publish (handlePublish above) or
+  // the entry currently being processed inside handleBulkPublish's loop.
+  // The server-side flag is project-scoped either way (runCancellation.js),
+  // so this same call covers both cases; `stopRequestedRef` additionally
+  // stops the BATCH LOOP from moving on to further entries once the current
+  // one returns.
+  async function handleStop(entryId) {
+    stopRequestedRef.current = true;
+    setStoppingId(entryId || 'batch');
+    try {
+      await stopPseoRun(id);
+    } catch (err) {
+      setPublishErrors((prev) => ({ ...prev, [entryId || 'batch']: err.message }));
+    } finally {
+      setStoppingId(null);
+    }
+  }
+
   // Publishes every selected entry in this plan, one at a time — STRICTLY
   // sequential, never parallel, since each publish commits + deploys to the
   // same project repo (CLAUDE.md §14's publish-batch note). Reuses the exact
@@ -517,8 +552,10 @@ export default function PseoPlan() {
     setBatchPublishing(true);
     setBatchPlanId(planId);
     setBatchProgress({ done: 0, total: ids.length });
+    stopRequestedRef.current = false;
 
     for (let i = 0; i < ids.length; i++) {
+      if (stopRequestedRef.current) break;
       const entryId = ids[i];
       const entry = planEntries.find((e) => e.id === entryId);
       if (entry) {
@@ -854,6 +891,11 @@ export default function PseoPlan() {
                         ? `Publishing ${batchProgress.done}/${batchProgress.total}…`
                         : `Publish selected ${selectedInPlan ? `(${selectedInPlan})` : ''}`}
                     </Button>
+                    {batchPlanId === plan.id && (
+                      <Button variant="danger" size="md" loading={stoppingId === 'batch'} onClick={() => handleStop(null)}>
+                        <Square className="w-3.5 h-3.5" /> Stop
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -883,6 +925,8 @@ export default function PseoPlan() {
                       publishing={publishingId === entry.id}
                       publishError={publishErrors[entry.id]}
                       publishDisabled={batchPublishing && publishingId !== entry.id}
+                      onStop={() => handleStop(entry.id)}
+                      stopping={stoppingId === entry.id}
                     />
                   ))}
                 </div>

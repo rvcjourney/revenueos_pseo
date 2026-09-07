@@ -13,8 +13,19 @@ import {
   RotateCcw,
   ChevronDown,
   ChevronRight,
+  Square,
+  PenLine,
+  PauseCircle,
 } from 'lucide-react';
-import { fetchAutoRunStatus, fetchPseoPreview, fetchPublishTargets, publishPseoEntry } from '../../api.js';
+import {
+  fetchAutoRunStatus,
+  fetchPseoPreview,
+  fetchPublishTargets,
+  publishPseoEntry,
+  stopPseoRun,
+  resumeAutoRunPseo,
+} from '../../api.js';
+import { formatExactTimestamp } from '../../lib/formatTimestamp.js';
 import PseoAgentLayout from '../../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../../components/ui/Card.jsx';
 import Badge from '../../components/ui/Badge.jsx';
@@ -25,22 +36,42 @@ import EmptyState from '../../components/EmptyState.jsx';
 const POLL_MS = 4000;
 
 // generation_status -> { label, tone, Icon } — CLAUDE.md §16's
-// lpb_pseo_entries.generation_status enum: idle/queued/generating/
-// generated/publishing/committed/live/failed.
+// lpb_pseo_entries.generation_status enum: idle/queued/generating/generated/
+// publishing/verifying/committed/verification_failed/live/stopped/failed.
+// 'verifying' reuses the 'running' tone (same spinning-amber treatment as
+// 'generating'/'publishing' — it's still in-flight, just a distinct label).
+// 'stopped' and 'verification_failed' reuse existing tones (neutral/failed)
+// rather than adding new Badge tones — distinguished by label text only, per
+// this page's existing "adapt to existing style" convention.
 const STATUS_META = {
   idle: { label: 'Queued', tone: 'neutral', Icon: Circle },
   queued: { label: 'Queued', tone: 'neutral', Icon: Circle },
   generating: { label: 'Generating…', tone: 'running', Icon: Loader2, spin: true },
   generated: { label: 'Generated', tone: 'approved', Icon: CheckCircle2 },
   publishing: { label: 'Publishing…', tone: 'running', Icon: Loader2, spin: true },
+  verifying: { label: 'Verifying…', tone: 'running', Icon: Loader2, spin: true },
   committed: { label: 'Committed', tone: 'approved', Icon: CheckCircle2 },
+  verification_failed: { label: 'Verification failed', tone: 'failed', Icon: XCircle },
   live: { label: 'Live', tone: 'live', Icon: CheckCircle2 },
+  stopped: { label: 'Stopped', tone: 'neutral', Icon: PauseCircle },
   failed: { label: 'Failed', tone: 'failed', Icon: XCircle },
 };
 
 const GENERATION_PENDING = new Set(['idle', 'queued', 'generating']);
-const PREVIEWABLE_STATUSES = new Set(['generated', 'publishing', 'committed', 'live', 'failed']);
-const TERMINAL_STATUSES = new Set(['committed', 'live', 'failed']);
+const PREVIEWABLE_STATUSES = new Set(['generated', 'publishing', 'verifying', 'committed', 'verification_failed', 'live', 'stopped', 'failed']);
+// "No automatic work is happening for this entry right now" — used only to
+// decide when the poller can stop (it must still stop while an entry is
+// 'stopped', or the UI would poll forever waiting for a status change that
+// will never come without the user acting). Deliberately NOT the same thing
+// as "this entry is done" — see DONE_STATUSES below, which excludes
+// 'stopped' on purpose so the completion summary/progress bar never counts a
+// paused page as finished.
+const TERMINAL_STATUSES = new Set(['committed', 'verification_failed', 'live', 'stopped', 'failed']);
+const DONE_STATUSES = new Set(['committed', 'verification_failed', 'live', 'failed']);
+// A process is actively running for an entry in any of these states — the
+// per-entry Stop button (and the "actively running" check the frontend uses
+// generally) is keyed off this set.
+const ACTIVE_STATUSES = new Set(['generating', 'publishing', 'verifying']);
 
 function StageRow({ label, state }) {
   // state: 'done' | 'active' | 'pending'
@@ -98,12 +129,37 @@ function PreviewModal({ entryId, keyword, onClose }) {
   );
 }
 
-function EntryRow({ entry, index, onRetry, retrying, retryError, expanded, onToggleExpand }) {
+// Given an entry's current state, what should its resume/continue/re-publish
+// button say? Distinguishing these labels (rather than one generic "Retry")
+// is an explicit requirement — the user should be able to tell at a glance
+// whether clicking will skip straight to publishing (nothing left to
+// generate) or pick up from generation.
+function resumeActionLabel(entry) {
+  if (entry.generation_status === 'failed') return 'Retry Page';
+  if (entry.generation_status === 'generated') return 'Continue';
+  if (entry.generation_status === 'stopped') {
+    return entry.stopped_at_stage === 'generating' ? 'Continue' : 'Re-publish';
+  }
+  // 'committed' / 'verification_failed' — content + commit already exist,
+  // only publishing/verification is left to redo.
+  return 'Re-publish';
+}
+
+// A resume/continue/re-publish action is offered once an entry has SOME
+// completed work to build on (content generated, or a previous publish
+// attempt) and isn't currently mid-flight itself.
+const RESUMABLE_STATUSES = new Set(['generated', 'committed', 'verification_failed', 'stopped', 'failed']);
+
+function EntryRow({ entry, projectId, index, onRetry, retrying, retryError, onStop, stopping, expanded, onToggleExpand }) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const meta = STATUS_META[entry.generation_status] || STATUS_META.idle;
   const Icon = meta.Icon;
   const canPreview = PREVIEWABLE_STATUSES.has(entry.generation_status);
   const hasNotes = entry.seo_notes || entry.geo_notes || entry.aeo_notes;
+  const isActive = ACTIVE_STATUSES.has(entry.generation_status);
+  const isResumable = RESUMABLE_STATUSES.has(entry.generation_status);
+  const liveSince = entry.generation_status === 'live' ? formatExactTimestamp(entry.published_at) : null;
+  const lastEdited = formatExactTimestamp(entry.last_edited_at);
 
   return (
     <div className="py-4 border-b border-slate-100 last:border-0">
@@ -125,10 +181,37 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, expanded, onTog
       {entry.generation_status === 'failed' && entry.generation_error && (
         <p className="text-xs text-red-600 mt-2 break-words">{entry.generation_error}</p>
       )}
-      {entry.generation_status === 'committed' && entry.generation_error && (
-        <p className="text-xs text-amber-600 mt-2 break-words">{entry.generation_error}</p>
+      {/* 'committed' (ambiguous — timed out, inconclusive) and
+          'verification_failed' (definitive — a reproduced 404/routing
+          error) are worded distinctly so the user isn't left guessing which
+          kind of "not confirmed live" this is, or whether waiting longer
+          would help (it won't, for the definitive case). */}
+      {entry.generation_status === 'committed' && (
+        <div className="mt-2">
+          <p className="text-xs text-amber-700 font-medium">Published, but we could not confirm the page is publicly live yet.</p>
+          {entry.generation_error && <p className="text-xs text-amber-600 mt-0.5 break-words">{entry.generation_error}</p>}
+        </div>
       )}
-      {retryError && <p className="text-xs text-red-600 mt-2 break-words">Retry failed: {retryError}</p>}
+      {entry.generation_status === 'verification_failed' && (
+        <div className="mt-2">
+          <p className="text-xs text-red-700 font-medium">Published — verification failed.</p>
+          {entry.generation_error && <p className="text-xs text-red-600 mt-0.5 break-words">{entry.generation_error}</p>}
+        </div>
+      )}
+      {entry.generation_status === 'stopped' && (
+        <p className="text-xs text-slate-500 mt-2">
+          Stopped at: <span className="font-medium text-slate-700">{entry.stopped_at_stage === 'generating' ? 'Generating' : entry.stopped_at_stage === 'verifying' ? 'Verifying' : 'Publishing'}</span>
+        </p>
+      )}
+      {retryError && <p className="text-xs text-red-600 mt-2 break-words">{retryError}</p>}
+
+      {(liveSince || lastEdited) && (
+        <p className="text-[11px] text-slate-400 mt-1.5">
+          {liveSince && <span>Live since: {liveSince}</span>}
+          {liveSince && lastEdited && <span className="mx-1.5">·</span>}
+          {lastEdited && <span>Last edited: {lastEdited}</span>}
+        </p>
+      )}
 
       <div className="flex items-center gap-3 mt-2 flex-wrap">
         {canPreview && (
@@ -150,14 +233,32 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, expanded, onTog
             <ExternalLink className="w-3.5 h-3.5" /> View live page
           </a>
         )}
-        {entry.generation_status === 'failed' && (
+        {entry.generated_content && (
+          <Link
+            to={`/projects/${projectId}/pseo/edit/${entry.id}`}
+            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-indigo-600"
+          >
+            <PenLine className="w-3.5 h-3.5" /> Edit
+          </Link>
+        )}
+        {isActive && (
+          <button
+            type="button"
+            disabled={stopping}
+            onClick={onStop}
+            className="inline-flex items-center gap-1 text-xs font-medium text-red-600 hover:text-red-700 disabled:opacity-50"
+          >
+            <Square className="w-3 h-3" /> {stopping ? 'Stopping…' : 'Stop'}
+          </button>
+        )}
+        {isResumable && (
           <button
             type="button"
             disabled={retrying}
             onClick={onRetry}
             className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 hover:text-amber-800 disabled:opacity-50"
           >
-            <RotateCcw className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`} /> {retrying ? 'Retrying…' : 'Retry Page'}
+            <RotateCcw className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`} /> {retrying ? 'Working…' : resumeActionLabel(entry)}
           </button>
         )}
         {hasNotes && (
@@ -210,6 +311,10 @@ export default function PseoAgentRun() {
   const [expandedIds, setExpandedIds] = useState(new Set());
   const [retryingId, setRetryingId] = useState(null);
   const [retryErrors, setRetryErrors] = useState({});
+  const [stoppingId, setStoppingId] = useState(null); // a specific entry's own Stop button
+  const [stoppingRun, setStoppingRun] = useState(false); // the page-level Stop button
+  const [resuming, setResuming] = useState(false);
+  const [resumeError, setResumeError] = useState('');
   const timerRef = useRef(null);
 
   const load = useCallback(async () => {
@@ -275,6 +380,39 @@ export default function PseoAgentRun() {
     }
   }
 
+  // A single stop-run request handles both "stop this one entry" (a lone
+  // ad-hoc publish, or the page currently mid-flight in a batch run) and
+  // "stop the whole run" — the backend flag is project-scoped either way
+  // (server/pseo/runCancellation.js), so there's only ever one real action
+  // here; `entryId` is only used locally, to know which button shows its own
+  // spinner while the request is in flight.
+  async function handleStop(entryId) {
+    if (entryId) setStoppingId(entryId);
+    else setStoppingRun(true);
+    try {
+      await stopPseoRun(projectId);
+    } catch (err) {
+      setLoadError(err.message);
+    } finally {
+      if (entryId) setStoppingId(null);
+      else setStoppingRun(false);
+      load();
+    }
+  }
+
+  async function handleResumeRun() {
+    setResuming(true);
+    setResumeError('');
+    try {
+      await resumeAutoRunPseo(projectId);
+    } catch (err) {
+      setResumeError(err.message);
+    } finally {
+      setResuming(false);
+      load();
+    }
+  }
+
   function toggleExpanded(entryId) {
     setExpandedIds((prev) => {
       const next = new Set(prev);
@@ -317,10 +455,18 @@ export default function PseoAgentRun() {
   const liveCount = entries.filter((e) => e.generation_status === 'live').length;
   const committedCount = entries.filter((e) => e.generation_status === 'committed').length;
   const failedCount = entries.filter((e) => e.generation_status === 'failed').length;
+  const stoppedCount = entries.filter((e) => e.generation_status === 'stopped').length;
+  const hasResumableWork = !running && stoppedCount > 0;
 
-  const generationDoneCount = entries.filter((e) => !GENERATION_PENDING.has(e.generation_status)).length;
+  // A 'stopped' entry that was interrupted DURING generation (before
+  // generated_content ever existed) has not actually finished generating,
+  // even though it's no longer in one of the GENERATION_PENDING statuses —
+  // excluded here so the "Generating (N/M)" count stays accurate.
+  const generationDoneCount = entries.filter(
+    (e) => !GENERATION_PENDING.has(e.generation_status) && !(e.generation_status === 'stopped' && e.stopped_at_stage === 'generating')
+  ).length;
   const generationPhaseDone = entries.length > 0 && generationDoneCount === entries.length;
-  const publishDoneCount = entries.filter((e) => TERMINAL_STATUSES.has(e.generation_status)).length;
+  const publishDoneCount = entries.filter((e) => DONE_STATUSES.has(e.generation_status)).length;
   const isComplete = !running && entries.length > 0 && publishDoneCount === entries.length;
   const websiteAnalyzed = entries.length > 0 || Boolean(data.plan);
 
@@ -363,10 +509,23 @@ export default function PseoAgentRun() {
           <Card padding="lg">
             <div className="flex items-start justify-between gap-3 mb-1">
               <h1 className="text-xl font-semibold text-slate-900">{project.companyName}</h1>
-              <Badge tone={running ? 'running' : isComplete ? 'live' : 'neutral'}>
-                {running ? 'Running' : isComplete ? 'Complete' : 'Idle'}
-              </Badge>
+              <div className="flex items-center gap-2 shrink-0">
+                <Badge tone={running ? 'running' : isComplete ? 'live' : 'neutral'}>
+                  {running ? 'Running' : isComplete ? 'Complete' : 'Idle'}
+                </Badge>
+                {running && (
+                  <Button variant="danger" size="md" loading={stoppingRun} onClick={() => handleStop(null)}>
+                    <Square className="w-3.5 h-3.5" /> Stop
+                  </Button>
+                )}
+                {hasResumableWork && (
+                  <Button variant="secondary" size="md" loading={resuming} onClick={handleResumeRun}>
+                    Resume run
+                  </Button>
+                )}
+              </div>
             </div>
+            {resumeError && <p className="text-xs text-red-600 mb-2">{resumeError}</p>}
             {project.sourceUrl && <p className="text-sm text-slate-500 mb-3">{project.sourceUrl}</p>}
 
             <div className="flex flex-col gap-1 text-xs text-slate-500">
@@ -454,10 +613,13 @@ export default function PseoAgentRun() {
                   <EntryRow
                     key={entry.id}
                     entry={entry}
+                    projectId={projectId}
                     index={i}
                     onRetry={() => handleRetry(entry)}
                     retrying={retryingId === entry.id}
                     retryError={retryErrors[entry.id]}
+                    onStop={() => handleStop(entry.id)}
+                    stopping={stoppingId === entry.id}
                     expanded={expandedIds.has(entry.id)}
                     onToggleExpand={() => toggleExpanded(entry.id)}
                   />

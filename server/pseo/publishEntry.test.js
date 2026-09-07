@@ -123,3 +123,41 @@ test('no expected URL at all — still resolves to a clear non-live outcome, nev
   assert.equal(decision.live, false);
   assert.match(decision.fields.generation_error, /\(no URL\)/);
 });
+
+// Stop/Resume + definitive-failure classification — new branches.
+
+test('a user-requested stop mid-verification is never treated as a failure or the ambiguous "committed" outcome', () => {
+  const verify = { live: false, timedOut: false, stoppedByUser: true, attempts: 2, elapsedMs: 9000, lastStatus: 200, detail: 'Verification stopped by user request' };
+  const publishResult = { provider: 'vps', filePath: null, message: 'Uploaded via SFTP.' };
+
+  const decision = decidePublishVerificationOutcome({ verify, expectedUrl: 'https://mysite.com/page', publishResult });
+
+  assert.equal(decision.live, false);
+  assert.equal(decision.stopped, true);
+  assert.equal(decision.fields.generation_status, 'stopped');
+  assert.equal(decision.fields.stopped_by_user, true);
+  assert.equal(decision.fields.stopped_at_stage, 'verifying');
+  assert.equal(decision.fields.generation_error, null);
+});
+
+test('a definitive verification failure (reproduced 404/routing-not-found) is distinct from the ambiguous timeout outcome', () => {
+  const verify = { live: false, timedOut: false, definitive: true, attempts: 2, elapsedMs: 13500, lastStatus: 404, detail: 'HTTP 404' };
+  const publishResult = { provider: 'github', filePath: '/pseo-pages/best-cnc-guide.html', message: 'Committed to GitHub.' };
+
+  const decision = decidePublishVerificationOutcome({ verify, expectedUrl: 'https://myshop.example/pseo-pages/best-cnc-guide.html', publishResult });
+
+  assert.equal(decision.live, false);
+  assert.equal(decision.fields.generation_status, 'verification_failed');
+  assert.match(decision.fields.generation_error, /HTTP 404/);
+  // Never the ambiguous 'committed' status for a definitive failure.
+  assert.notEqual(decision.fields.generation_status, 'committed');
+});
+
+test('stoppedByUser is checked before the definitive check — a result somehow carrying both is treated as a stop, not a verification failure', () => {
+  const verify = { live: false, timedOut: false, stoppedByUser: true, definitive: true, attempts: 2, elapsedMs: 9000, lastStatus: 404, detail: 'HTTP 404' };
+  const publishResult = { provider: 'vps', filePath: null, message: 'Uploaded via SFTP.' };
+
+  const decision = decidePublishVerificationOutcome({ verify, expectedUrl: 'https://mysite.com/page', publishResult });
+
+  assert.equal(decision.fields.generation_status, 'stopped');
+});

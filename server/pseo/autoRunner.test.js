@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { processEntriesSequentially, runResumeAutoRun, startResumeRun, isAutoRunActive } from './autoRunner.js';
+import { requestStop, clearStopRequest } from './runCancellation.js';
 
 // Pure control-flow tests for the sequential/stop-on-failure/resume engine —
 // no Supabase, no Claude, no network. Every Supabase-backed piece
@@ -19,11 +20,12 @@ function makeStore(initialEntries) {
   const regenerateFlags = {};
   const deps = {
     fetchEntry: async (id) => store.get(id) || null,
-    setEntryStatus: async (id, generation_status, generation_error = null) => {
+    setEntryStatus: async (id, generation_status, generation_error = null, extraFields = {}) => {
       const e = store.get(id);
       if (e) {
         e.generation_status = generation_status;
         e.generation_error = generation_error;
+        Object.assign(e, extraFields);
       }
       calls.push(`status:${id}:${generation_status}`);
     },
@@ -297,4 +299,121 @@ test('startResumeRun / isAutoRunActive: refuses a duplicate concurrent resume fo
   const second = startResumeRun({ project, deps });
   assert.equal(second.started, false);
   assert.equal(second.reason, 'already-running');
+});
+
+// ============================================================================
+// E — Stop/Resume: a project-level stop request halts the run cleanly,
+// distinct from a failure, and preserves whatever progress already landed.
+// ============================================================================
+
+test('E: a stop requested before the run starts halts immediately — nothing is touched at all', async () => {
+  const entries = [
+    { id: 'e1', keyword: 'k1', generation_status: 'queued' },
+    { id: 'e2', keyword: 'k2', generation_status: 'queued' },
+  ];
+  const { store, calls, deps } = makeStore(entries);
+  const project = { id: 'stop-test-1' };
+  requestStop(project.id);
+
+  try {
+    const result = await processEntriesSequentially({ project, entries, logTag: '[test]', deps });
+    assert.equal(result.stopped, true);
+    assert.equal(result.stoppedAt, 0);
+    assert.equal(result.reason, 'user-stop');
+    assert.equal(calls.length, 0, 'nothing should have been touched at all');
+    assert.equal(store.get('e1').generation_status, 'queued');
+  } finally {
+    clearStopRequest(project.id);
+  }
+});
+
+test('E2: a stop requested after page 1 finishes halts before page 2 starts — page 1 stays completed', async () => {
+  const entries = [
+    { id: 'e1', keyword: 'k1', generation_status: 'queued' },
+    { id: 'e2', keyword: 'k2', generation_status: 'queued' },
+  ];
+  const { store, calls, deps } = makeStore(entries);
+  const project = { id: 'stop-test-2' };
+  deps.publishEntry = async ({ entry }) => {
+    calls.push(`publish:${entry.id}`);
+    if (entry.id === 'e1') requestStop(project.id); // simulate the user clicking Stop while e1 was in flight
+    return { ok: true, live: true, liveUrl: `https://example.com/${entry.id}` };
+  };
+
+  try {
+    const result = await processEntriesSequentially({ project, entries, logTag: '[test]', deps });
+    assert.equal(result.stopped, true);
+    assert.equal(result.stoppedAt, 1); // halted before starting e2 (index 1)
+    assert.equal(result.reason, 'user-stop');
+    assert.equal(store.get('e1').generation_status, 'live', 'page 1 completed successfully before the stop was noticed and stays that way');
+    assert.equal(store.get('e2').generation_status, 'queued', 'page 2 must never be touched');
+    assert.ok(!calls.includes('generate:e2'));
+  } finally {
+    clearStopRequest(project.id);
+  }
+});
+
+test('E3: a stop that lands mid-generation (thrown from getContentForEntry) is marked "stopped", never "failed" — and never regenerated content is saved', async () => {
+  const entries = [{ id: 'e1', keyword: 'k1', generation_status: 'queued' }];
+  const { store, calls, deps } = makeStore(entries);
+  const project = { id: 'stop-test-3' };
+  deps.getContentForEntry = async ({ entry }) => {
+    calls.push(`generate:${entry.id}`);
+    const err = new Error('Content generation stopped by user request');
+    err.stoppedByUser = true;
+    throw err;
+  };
+
+  const result = await processEntriesSequentially({ project, entries, logTag: '[test]', deps });
+
+  assert.equal(result.stopped, true);
+  assert.equal(result.reason, 'user-stop');
+  assert.equal(store.get('e1').generation_status, 'stopped');
+  assert.equal(store.get('e1').stopped_by_user, true);
+  assert.equal(store.get('e1').stopped_at_stage, 'generating');
+  assert.notEqual(store.get('e1').generation_status, 'failed', 'a deliberate stop must never read as a genuine failure');
+});
+
+test('E4: publishEntry() reporting result.stopped is recorded as "stopped" (already written by publishEntry itself), never overwritten with "live" or "failed"', async () => {
+  const entries = [
+    { id: 'e1', keyword: 'k1', generation_status: 'queued' },
+    { id: 'e2', keyword: 'k2', generation_status: 'queued' },
+  ];
+  const { store, calls, deps } = makeStore(entries);
+  deps.publishEntry = async ({ entry }) => {
+    calls.push(`publish:${entry.id}`);
+    // Simulates publishEntry.js's own publish path having already written
+    // generation_status='stopped' directly (decidePublishVerificationOutcome()
+    // / publishPage.js's own stop branch) — processEntriesSequentially must
+    // trust this and not call setEntryStatus again.
+    store.get(entry.id).generation_status = 'stopped';
+    store.get(entry.id).stopped_by_user = true;
+    store.get(entry.id).stopped_at_stage = 'verifying';
+    return { ok: true, live: false, committed: true, stopped: true };
+  };
+
+  const result = await processEntriesSequentially({ project: { id: 'p1' }, entries, logTag: '[test]', deps });
+
+  assert.equal(result.stopped, true);
+  assert.equal(result.reason, 'user-stop');
+  assert.equal(store.get('e1').generation_status, 'stopped');
+  // processEntriesSequentially itself must not have called setEntryStatus a
+  // second time for e1 after the publish result came back — publishEntry()
+  // already wrote the final state.
+  assert.ok(!calls.includes('status:e1:live'));
+  assert.ok(!calls.includes('status:e1:failed'));
+  assert.equal(store.get('e2').generation_status, 'queued', 'page 2 must never be touched after a stop');
+});
+
+test('E5: an unrecognized publish result shape (no live/committed/stopped field at all) is treated as a failure, never silently assumed live', async () => {
+  const entries = [{ id: 'e1', keyword: 'k1', generation_status: 'queued' }];
+  const { store, deps } = makeStore(entries);
+  deps.publishEntry = async () => ({ ok: true }); // malformed/unexpected — no live/committed/stopped/published field
+
+  const result = await processEntriesSequentially({ project: { id: 'p1' }, entries, logTag: '[test]', deps });
+
+  assert.equal(result.stopped, true);
+  assert.equal(result.reason, 'publish-failed');
+  assert.equal(store.get('e1').generation_status, 'failed');
+  assert.match(store.get('e1').generation_error, /unrecognized result shape/i);
 });

@@ -117,6 +117,22 @@ function looksLikeRenderedNotFound(bodyText) {
   return /\b404\b/.test(text) && /not\s+found/i.test(text);
 }
 
+// Classifies a single attempt's failure as DEFINITIVE (the target
+// structurally cannot be live at this URL — continuing to retry the exact
+// same request is very unlikely to ever help) vs. everything else, which
+// stays TRANSIENT and keeps retrying exactly as before. Deliberately narrow:
+// a real HTTP 404 from the origin server, or a client-side router rendering
+// its own not-found page (looksLikeRenderedNotFound(), already existed,
+// previously only used for message text) — never a 5xx, a network error, an
+// ambiguous homepage-fallback, or a bare marker-mismatch (those all stay
+// transient, since a missing/failed content marker alone doesn't prove the
+// route itself is wrong). Returns a short string kind or null.
+function classifyDefiniteFailure({ status, notFoundRendered }) {
+  if (status === 404) return 'http-404';
+  if (notFoundRendered) return 'client-routing-not-found';
+  return null;
+}
+
 // Launched lazily and reused across every verifyPageLive() call/attempt in
 // this process — a real browser is comparatively expensive to start
 // (hundreds of ms to a few seconds), so paying that cost once per process
@@ -162,7 +178,7 @@ async function renderAndCheckContent({ url, expectedMarkers, timeoutMs = 20000 }
     const bodyText = await page.evaluate(() => document.body.innerText);
 
     if (looksLikeRenderedNotFound(bodyText)) {
-      return { ok: false, reason: 'rendered page shows a not-found page (client-side routing did not match this route)' };
+      return { ok: false, reason: 'rendered page shows a not-found page (client-side routing did not match this route)', notFound: true };
     }
     const markers = (expectedMarkers || []).filter(Boolean);
     if (markers.length) {
@@ -183,7 +199,15 @@ async function renderAndCheckContent({ url, expectedMarkers, timeoutMs = 20000 }
 // passes the safety checks above, or `timeoutMs` elapses. Every attempt is
 // logged with entryId/url/attempt/status/elapsed (CLAUDE.md §16 item 8).
 // Never throws.
-export async function verifyPageLive({ url, entryId, homepageUrl, expectedMarkers = [], timeoutMs = DEFAULT_TIMEOUT_MS, logTag = '[pseo:live-check]' }) {
+export async function verifyPageLive({
+  url,
+  entryId,
+  homepageUrl,
+  expectedMarkers = [],
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  logTag = '[pseo:live-check]',
+  shouldStop = () => false,
+}) {
   if (!url) {
     return { live: false, timedOut: false, attempts: 0, elapsedMs: 0, lastStatus: null, detail: 'No URL to check (missing source_url or published path)' };
   }
@@ -193,6 +217,14 @@ export async function verifyPageLive({ url, entryId, homepageUrl, expectedMarker
   let delay = INITIAL_DELAY_MS;
   let lastStatus = null;
   let lastReason = null;
+  // Tracks the SAME definitive-failure classification across consecutive
+  // attempts — requiring it to reproduce twice (not just once) before
+  // treating it as truly non-retryable, so a single early flake (e.g. a
+  // fresh deploy's edge cache not yet warm, returning a transient 404) is
+  // never mistaken for a permanent problem. Reset to null/0 the moment a
+  // DIFFERENT (or no) classification shows up on any attempt.
+  let consecutiveDefiniteKind = null;
+  let consecutiveDefiniteCount = 0;
   // Live-testing finding: a real timeout ("committed but not confirmed
   // live") gave no way to tell WHY without guessing — a wrong-URL bug, a
   // stale cache/CDN response, a WAF/bot-challenge page, and a genuine
@@ -206,10 +238,26 @@ export async function verifyPageLive({ url, entryId, homepageUrl, expectedMarker
 
   // eslint-disable-next-line no-constant-condition
   while (true) {
+    // Checked once per iteration, right before starting the next attempt —
+    // this can only interrupt BETWEEN attempts (an in-flight fetch/render
+    // still runs to completion), never mid-request.
+    if (shouldStop()) {
+      return {
+        live: false,
+        timedOut: false,
+        stoppedByUser: true,
+        attempts: attempt,
+        elapsedMs: Date.now() - start,
+        lastStatus,
+        detail: 'Verification stopped by user request',
+      };
+    }
+
     attempt++;
     let status = null;
     let reason = null;
     let ok = false;
+    let notFoundRendered = false;
 
     try {
       const { res, text } = await fetchWithTimeout(url, FETCH_TIMEOUT_MS);
@@ -230,6 +278,7 @@ export async function verifyPageLive({ url, entryId, homepageUrl, expectedMarker
           reason = 'rendered content confirmed (HTTP layer looked like a homepage redirect)';
         } else {
           reason = `response resolved to the site homepage at the HTTP layer, and ${rendered.reason}`;
+          notFoundRendered = Boolean(rendered.notFound);
         }
       } else {
         const markerHit = bodyContainsAnyMarker(text, expectedMarkers);
@@ -247,6 +296,7 @@ export async function verifyPageLive({ url, entryId, homepageUrl, expectedMarker
             reason = 'rendered content confirmed (static HTML body had none — client-rendered page)';
           } else {
             reason = rendered.reason;
+            notFoundRendered = Boolean(rendered.notFound);
           }
         } else {
           ok = true;
@@ -266,6 +316,33 @@ export async function verifyPageLive({ url, entryId, homepageUrl, expectedMarker
 
     if (ok) {
       return { live: true, timedOut: false, attempts: attempt, elapsedMs: elapsed, lastStatus: status, detail: reason };
+    }
+
+    // Definitive-failure classification — see classifyDefiniteFailure()'s
+    // own comment for exactly what counts. Requires the SAME classification
+    // on two CONSECUTIVE attempts before exiting early, so a single flaky
+    // 404 (e.g. right after a fresh deploy, before an edge cache has
+    // updated) still gets one normal retry like every other transient
+    // failure — only a REPRODUCED definitive signal short-circuits the rest
+    // of the (otherwise up-to-8-minute) retry budget.
+    const definiteKind = classifyDefiniteFailure({ status, notFoundRendered });
+    if (definiteKind && definiteKind === consecutiveDefiniteKind) {
+      consecutiveDefiniteCount++;
+    } else {
+      consecutiveDefiniteKind = definiteKind;
+      consecutiveDefiniteCount = definiteKind ? 1 : 0;
+    }
+    if (consecutiveDefiniteCount >= 2) {
+      console.log(`${logTag} entryId=${entryId || '(none)'} definitive failure reproduced (${definiteKind}) on attempt ${attempt} — stopping verification early instead of exhausting the full retry budget`);
+      return {
+        live: false,
+        timedOut: false,
+        definitive: true,
+        attempts: attempt,
+        elapsedMs: elapsed,
+        lastStatus,
+        detail: reason,
+      };
     }
 
     if (elapsed >= timeoutMs) {

@@ -9,6 +9,22 @@ function formatExistingPages(existingPages) {
   return existingPages.map((p) => `- ${p.path} — "${p.title}"`).join('\n');
 }
 
+// Resource-Based CTA feature, Phase 2. `resourceMap` is the project's
+// ALREADY-crawled, ALREADY-stored resource list (lpb_projects.resource_map,
+// Phase 1) — this function only formats it for the prompt, it never crawls
+// or invents anything. Empty/missing degrades to a plain "none available"
+// line, same convention as formatExistingPages()/formatCompetitorInsights()
+// above, so a project with no resource page behaves exactly as it did
+// before this feature existed.
+export function formatAvailableResources(resourceMap) {
+  if (!Array.isArray(resourceMap) || !resourceMap.length) {
+    return 'None available — do not include a resourceCta for this page.';
+  }
+  return resourceMap
+    .map((r) => `- "${r?.title || 'Untitled'}" — ${r?.url || 'no url'}${r?.topic ? ` (topic: ${r.topic})` : ''}${r?.description ? ` — ${r.description}` : ''}`)
+    .join('\n');
+}
+
 function formatCompetitorInsights(competitorInsights) {
   if (!competitorInsights) {
     return 'No competitor research available for this keyword.';
@@ -48,7 +64,7 @@ function formatRevisionNotesBlock(revisionNotes) {
   return `\n\nIMPORTANT — this page is being RE-PLANNED after a previous attempt failed quality review. Specifically fix these problems this time:\n${revisionNotes.map((n) => `- ${n}`).join('\n')}\n`;
 }
 
-function buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes }) {
+function buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes, resourceMap }) {
   return `You are a senior SEO/content strategist producing a detailed page BLUEPRINT — not the final written content — for one page in a company's programmatic SEO (PSEO) campaign. A later step will write the actual page content directly from this blueprint, so be specific and directive, not vague.
 ${formatRevisionNotesBlock(revisionNotes)}
 
@@ -68,6 +84,9 @@ ${formatExistingPages(siteProfile?.existingPages)}
 Competitor research for this keyword:
 ${formatCompetitorInsights(competitorInsights)}
 
+Available resources on this company's own resource page, if any (for the Resource CTA, requirement 13 below — these are the ONLY resources that exist; never invent one, never modify a URL, never use a resource not listed here):
+${formatAvailableResources(resourceMap)}
+
 Your task: produce a page blueprint that satisfies ALL of the following requirements:
 1. H1 = the primary question: "metaTitle" is not just an SEO title, it is ALSO rendered directly as the page's one and only visible H1 (the renderer displays it verbatim, it does not build a separate H1 from anything else). For an informational/how-to/question-driven page (page type blog/article/guide, or wherever the primary keyword's real search intent is a question), phrase metaTitle as a natural, grammatically correct QUESTION that represents the primary search intent (for example, in the style of "How Should Manufacturers Identify Growth Gaps in Sales?" — illustrative only, never reuse this exact wording, generate it fresh from THIS page's own keyword/topic/audience). Do not force a question mark onto a page whose real intent genuinely isn't a question (e.g. many comparison/landing pages) — a clear, natural non-question title is correct there instead. Never a generic topic label when the intent is genuinely a question. This is a real, enforced requirement for an informational page type, not a stylistic suggestion — a non-question metaTitle on an informational page will fail quality review and be sent back for a mandatory revision.
 2. No standalone opening paragraph: the page goes directly from the H1 (metaTitle) into the first H2 section — never a free-standing intro/lead paragraph sitting between them. "answerFirst" is not used as separate rendered content; ignore it for output purposes (kept only for backward compatibility with older readers of this schema).
@@ -81,8 +100,9 @@ Your task: produce a page blueprint that satisfies ALL of the following requirem
 10. External citations: for every claim in the outline that needs outside support to be credible/citable (this is for GEO — being cited by AI answer engines), note what kind of source would back it (e.g. "industry report", "government statistics", "peer-reviewed study") — a source TYPE, never a fabricated specific URL, publication, or study.
 11. A keyword-rich metaDescription (metaTitle's own requirement is fully covered by requirement 1 above — it is the H1, not a separate SEO-only field).
 12. Use the competitor research above to find gaps or angles the current top-ranking pages are missing, so this page is built to beat them, not just match them — note that reasoning briefly in whichever outline entry's "purpose" it applies to.
+13. Resource CTA: compare this page's topic/keyword against the "Available resources" list above. If — and only if — one of those resources is GENUINELY relevant to this specific page's topic (not just loosely related to the company in general), set "resourceCta" to an object naming that exact resource: its "title" and "url" copied EXACTLY as they appear in the list above (never altered, never invented, never a URL not in that list), plus a short "relevanceReason" explaining the match. If no resource in the list is genuinely relevant to this page's topic, or the list says none are available, set "resourceCta" to null — do not force a weak match. This is separate from and in addition to the "cta" (requirement 8) — the Resource CTA is never a substitute for the company's own contact/offer CTA.
 
-Style rule for every text field in this blueprint (answerFirst, metaTitle, metaDescription, cta.headline, cta.body, and every outline/faq string): do NOT use em-dashes (—) or en-dashes (–). Use commas, periods, colons, or parentheses instead. Write in a natural, human style.
+Style rule for every text field in this blueprint (answerFirst, metaTitle, metaDescription, cta.headline, cta.body, resourceCta.relevanceReason, and every outline/faq string): do NOT use em-dashes (—) or en-dashes (–). Use commas, periods, colons, or parentheses instead. Write in a natural, human style.
 
 Never invent facts about the company beyond what's in the company data above.
 
@@ -111,7 +131,8 @@ Output STRICT JSON only — no prose before or after, no markdown code fences. T
     "body": "string",
     "primaryAction": "string",
     "downloadOffer": "string"
-  }
+  },
+  "resourceCta": { "title": "string", "url": "string", "relevanceReason": "string" } | null
 }`;
 }
 
@@ -158,10 +179,16 @@ function parseBlueprintJson(text) {
 // getContentForEntry() (publishEntry.js) or a direct route call
 // (pseoRoutes.js's POST /plan-page). Omitting it falls back to
 // aiProvider.js's own env-based default.
-export async function planPage({ entry, companyData, siteProfile, competitorInsights, revisionNotes, aiConfig }) {
+// `resourceMap` (optional array, Phase 1's lpb_projects.resource_map) —
+// threaded straight through from the project row already in scope wherever
+// this is called (getContentForEntry(), publishEntry.js); this function
+// never crawls or re-derives it. Omitted/empty behaves exactly as before
+// this feature existed — formatAvailableResources() degrades to "none
+// available" and the prompt instructs resourceCta to stay null.
+export async function planPage({ entry, companyData, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap }) {
   console.log(`${LOG} starting — keyword="${entry?.keyword}"${revisionNotes?.length ? ` (revision, ${revisionNotes.length} note(s))` : ''}`);
 
-  const prompt = buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes });
+  const prompt = buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes, resourceMap });
 
   // Streaming, not a non-streaming call — same confirmed-necessary reason as
   // plannerAgent.js: a non-streaming call hangs once the response is long
@@ -183,7 +210,8 @@ export async function planPage({ entry, companyData, siteProfile, competitorInsi
     `${LOG} blueprint parsed — outline=${Array.isArray(blueprint.outline) ? blueprint.outline.length : 'n/a'} ` +
       `faq=${Array.isArray(blueprint.faq) ? blueprint.faq.length : 'n/a'} ` +
       `internalLinks=${Array.isArray(blueprint.internalLinks) ? blueprint.internalLinks.length : 'n/a'} ` +
-      `externalCitations=${Array.isArray(blueprint.externalCitations) ? blueprint.externalCitations.length : 'n/a'}`
+      `externalCitations=${Array.isArray(blueprint.externalCitations) ? blueprint.externalCitations.length : 'n/a'} ` +
+      `resourceCta=${blueprint.resourceCta ? `"${blueprint.resourceCta.title}"` : 'null'}`
   );
   return blueprint;
 }

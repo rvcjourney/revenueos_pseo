@@ -67,17 +67,29 @@ const DEPLOY_PROVIDERS = { vps_service: deployViaVpsService, ssh: deployViaSsh }
 // deployViaVpsService above: one canonical live-check implementation
 // (retry count/delay) shared by the main pipeline and PSEO publishing,
 // rather than a second copy that could quietly drift out of sync.
-export async function checkLive(liveUrl, retries = LIVE_CHECK_RETRIES) {
+//
+// `shouldStop` (optional, default never-stop) lets a caller cooperatively
+// cancel this retry loop — checked once per iteration, right beside the
+// existing inter-attempt delay, so it can only take effect between attempts,
+// never mid-fetch. Only server/pseo/publishPage.js passes one today; the
+// main (non-PSEO) pipeline caller below never does, so its behavior is
+// completely unchanged. Returns `{ reachable, stopped }` rather than a bare
+// boolean specifically so a caller can tell "genuinely never came up" apart
+// from "the user asked us to stop checking" — both looked identical under
+// the old boolean-only return, which is exactly the gap that made
+// publishPage.js unable to honor a Stop request cleanly.
+export async function checkLive(liveUrl, retries = LIVE_CHECK_RETRIES, shouldStop = () => false) {
   for (let attempt = 0; attempt < retries; attempt++) {
+    if (shouldStop()) return { reachable: false, stopped: true };
     try {
       const res = await fetch(liveUrl, { redirect: 'follow' });
-      if (res.ok) return true;
+      if (res.ok) return { reachable: true, stopped: false };
     } catch {
       // not reachable yet — fall through to retry
     }
     if (attempt < retries - 1) await delay(LIVE_CHECK_DELAY_MS);
   }
-  return false;
+  return { reachable: false, stopped: false };
 }
 
 // Orchestration — mechanism-agnostic, doesn't change when providers are
@@ -151,7 +163,7 @@ export async function runDeployment(generationId, projectId, repoFullName) {
 
   await setStage(generationId, 'deployment', 'done');
 
-  const reachable = await checkLive(result.liveUrl, isFirstDeploy ? FIRST_DEPLOY_LIVE_CHECK_RETRIES : LIVE_CHECK_RETRIES);
+  const { reachable } = await checkLive(result.liveUrl, isFirstDeploy ? FIRST_DEPLOY_LIVE_CHECK_RETRIES : LIVE_CHECK_RETRIES);
   if (!reachable) {
     await setStage(generationId, 'live', 'failed', `Deployed but ${result.liveUrl} did not respond OK after retries`);
     return;
