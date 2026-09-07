@@ -23,7 +23,7 @@ export default function PseoAgentConnections() {
 
   return (
     <PseoAgentLayout project={project} activeTab="publishing">
-      <main className="px-4 py-8">
+      <main className="px-4 py-10">
         <div className="max-w-xl mx-auto space-y-4">
           <PageHeader
             backTo={`/projects/${projectId}`}

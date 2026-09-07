@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, useLocation, useNavigate } from 'react-router-dom';
-import { Loader2, CheckSquare, Square, Pencil, Trash2, Plus, ChevronDown, ChevronRight } from 'lucide-react';
+import { Loader2, CheckSquare, Square, Pencil, Trash2, Plus, ChevronDown, ChevronRight, ListChecks } from 'lucide-react';
 import { fetchProjects, fetchPseoPlans, updatePseoEntry, addPseoEntry, removePseoEntry, finalizeKeywordsPseo } from '../api.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../components/ui/Card.jsx';
@@ -8,6 +8,7 @@ import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
 import Badge from '../components/ui/Badge.jsx';
 import Skeleton from '../components/ui/Skeleton.jsx';
+import Alert, { InlineError } from '../components/ui/Alert.jsx';
 
 // The MANDATORY keyword-review gate — no page is ever generated or
 // published without the user explicitly finalizing a keyword list here
@@ -32,12 +33,12 @@ function EntryRow({ entry, selected, onToggle, onSave, onRemove, savingId, remov
   }
 
   return (
-    <div className="py-3 border-b border-slate-100 last:border-0">
+    <div className={`py-3.5 border-b border-slate-100 last:border-0 transition-colors ${selected ? '' : 'opacity-60'}`}>
       <div className="flex items-start gap-3">
         <button
           type="button"
           onClick={() => onToggle(entry.id)}
-          className="mt-0.5 text-indigo-600 hover:text-indigo-700 shrink-0"
+          className="mt-0.5 text-accent hover:text-accent-hover shrink-0"
           aria-label={selected ? 'Deselect keyword' : 'Select keyword'}
         >
           {selected ? <CheckSquare className="w-5 h-5" /> : <Square className="w-5 h-5 text-slate-300" />}
@@ -49,10 +50,10 @@ function EntryRow({ entry, selected, onToggle, onSave, onRemove, savingId, remov
               <Field label="Keyword" value={keyword} onChange={(e) => setKeyword(e.target.value)} disabled={saving} />
               <Field label="Topic (optional)" value={topic} onChange={(e) => setTopic(e.target.value)} disabled={saving} />
               <div className="flex items-center gap-2">
-                <Button size="md" loading={saving} onClick={handleSave} disabled={!keyword.trim()}>
+                <Button size="sm" loading={saving} onClick={handleSave} disabled={!keyword.trim()}>
                   Save
                 </Button>
-                <Button size="md" variant="secondary" disabled={saving} onClick={() => setEditing(false)}>
+                <Button size="sm" variant="secondary" disabled={saving} onClick={() => setEditing(false)}>
                   Cancel
                 </Button>
               </div>
@@ -67,18 +68,18 @@ function EntryRow({ entry, selected, onToggle, onSave, onRemove, savingId, remov
             </>
           )}
 
-          {rowError && <p className="text-xs text-red-600 mt-1.5">{rowError}</p>}
+          <InlineError>{rowError}</InlineError>
 
           {!editing && (
-            <div className="flex items-center gap-3 mt-2 flex-wrap">
-              <button type="button" onClick={() => setEditing(true)} className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-700">
+            <div className="flex items-center gap-4 mt-2 flex-wrap">
+              <button type="button" onClick={() => setEditing(true)} className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors">
                 <Pencil className="w-3.5 h-3.5" /> Edit
               </button>
               <button
                 type="button"
                 disabled={removing}
                 onClick={() => onRemove(entry.id)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-red-500 hover:text-red-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1 text-xs font-medium text-danger hover:text-red-700 disabled:opacity-50 transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" /> {removing ? 'Removing…' : 'Remove'}
               </button>
@@ -86,7 +87,7 @@ function EntryRow({ entry, selected, onToggle, onSave, onRemove, savingId, remov
                 <button
                   type="button"
                   onClick={() => setExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-slate-600 ml-auto"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-slate-600 ml-auto transition-colors"
                 >
                   {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />} Strategy notes
                 </button>
@@ -95,23 +96,23 @@ function EntryRow({ entry, selected, onToggle, onSave, onRemove, savingId, remov
           )}
 
           {expanded && hasNotes && (
-            <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs bg-slate-50 rounded-lg p-3">
+            <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-slate-50 rounded-xl p-3.5">
               {entry.seo_notes && (
                 <div>
-                  <p className="font-medium text-slate-600 mb-0.5">SEO</p>
-                  <p className="text-slate-500">{entry.seo_notes}</p>
+                  <p className="font-semibold text-slate-600 mb-0.5">SEO</p>
+                  <p className="text-slate-500 leading-relaxed">{entry.seo_notes}</p>
                 </div>
               )}
               {entry.geo_notes && (
                 <div>
-                  <p className="font-medium text-slate-600 mb-0.5">GEO</p>
-                  <p className="text-slate-500">{entry.geo_notes}</p>
+                  <p className="font-semibold text-slate-600 mb-0.5">GEO</p>
+                  <p className="text-slate-500 leading-relaxed">{entry.geo_notes}</p>
                 </div>
               )}
               {entry.aeo_notes && (
                 <div>
-                  <p className="font-medium text-slate-600 mb-0.5">AEO</p>
-                  <p className="text-slate-500">{entry.aeo_notes}</p>
+                  <p className="font-semibold text-slate-600 mb-0.5">AEO</p>
+                  <p className="text-slate-500 leading-relaxed">{entry.aeo_notes}</p>
                 </div>
               )}
             </div>
@@ -264,10 +265,10 @@ export default function PseoAgentReview() {
   if (loadError && !entries) {
     return (
       <PseoAgentLayout>
-        <main className="px-4 py-8">
+        <main className="px-4 py-10">
           <div className="max-w-2xl mx-auto">
             <Card padding="lg">
-              <p className="text-sm text-red-600">{loadError}</p>
+              <Alert tone="danger">{loadError}</Alert>
             </Card>
           </div>
         </main>
@@ -278,7 +279,7 @@ export default function PseoAgentReview() {
   if (!entries) {
     return (
       <PseoAgentLayout>
-        <main className="px-4 py-8">
+        <main className="px-4 py-10">
           <div className="max-w-2xl mx-auto space-y-4">
             <Skeleton className="h-8 w-40" />
             <Skeleton className="h-64 w-full" />
@@ -292,30 +293,35 @@ export default function PseoAgentReview() {
 
   return (
     <PseoAgentLayout>
-      <main className="px-4 py-8">
+      <main className="px-4 py-10">
         <div className="max-w-2xl mx-auto space-y-5">
           <Card padding="lg">
-            <h1 className="text-xl font-semibold text-slate-900 mb-1">Review Keywords</h1>
-            {companyName && <p className="text-sm text-slate-500 mb-1">{companyName}</p>}
+            <div className="flex items-center gap-2 mb-1.5">
+              <span className="flex w-8 h-8 items-center justify-center rounded-lg bg-accent-soft">
+                <ListChecks className="w-4 h-4 text-accent" />
+              </span>
+              <h1 className="text-xl font-bold text-slate-900 tracking-tight">Review Keywords</h1>
+            </div>
+            {companyName && <p className="text-sm text-slate-500 mb-1 pl-10">{companyName}</p>}
             {inputAnalysis?.type && (
-              <p className="text-xs text-slate-400 mb-3">
+              <p className="text-xs text-slate-400 mb-3 pl-10">
                 Input type: <span className="font-medium text-slate-600">{INPUT_TYPE_LABEL[inputAnalysis.type] || inputAnalysis.type}</span>
               </p>
             )}
-            <p className="text-sm text-slate-500">
+            <p className="text-sm text-slate-500 leading-relaxed pl-10">
               These are candidate keyword opportunities — nothing has been generated or published yet. Select, edit, add,
               or remove keywords below, then finalize your list to start generating pages, one at a time.
             </p>
           </Card>
 
           <Card>
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center justify-between mb-1">
               <h2 className="text-sm font-semibold text-slate-900">Candidate keywords ({entries.length})</h2>
               <div className="flex items-center gap-3 text-xs">
-                <button type="button" onClick={selectAll} className="text-indigo-600 hover:text-indigo-700 font-medium">
+                <button type="button" onClick={selectAll} className="text-accent hover:text-accent-hover font-medium transition-colors">
                   Select all
                 </button>
-                <button type="button" onClick={selectNone} className="text-slate-400 hover:text-slate-600 font-medium">
+                <button type="button" onClick={selectNone} className="text-slate-400 hover:text-slate-600 font-medium transition-colors">
                   Select none
                 </button>
               </div>
@@ -346,9 +352,9 @@ export default function PseoAgentReview() {
                 <Field label="Add a keyword" placeholder="e.g. B2B lead generation for manufacturers in Pune" value={addKeyword} onChange={(e) => setAddKeyword(e.target.value)} disabled={adding} />
                 <Field label="Topic (optional)" value={addTopic} onChange={(e) => setAddTopic(e.target.value)} disabled={adding} />
               </div>
-              {addError && <p className="text-xs text-red-600">{addError}</p>}
-              <Button type="submit" size="md" variant="secondary" loading={adding} disabled={!addKeyword.trim()}>
-                <Plus className="w-3.5 h-3.5 mr-1 inline" /> Add Keyword
+              {addError && <p className="text-xs text-danger">{addError}</p>}
+              <Button type="submit" size="sm" variant="secondary" loading={adding} disabled={!addKeyword.trim()}>
+                <Plus className="w-3.5 h-3.5" /> Add Keyword
               </Button>
             </form>
           </Card>
@@ -361,7 +367,7 @@ export default function PseoAgentReview() {
               {finalizing ? 'Starting…' : 'Finalize Keywords'}
             </Button>
             {!selectedCount && <p className="text-xs text-slate-400 mt-2">Select at least one keyword to continue.</p>}
-            {finalizeError && <p className="text-sm text-red-600 mt-2">{finalizeError}</p>}
+            {finalizeError && <p className="text-sm text-danger mt-2">{finalizeError}</p>}
             {finalizing && (
               <p className="text-xs text-slate-400 mt-2 flex items-center justify-center gap-1.5">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" /> Starting generation for {selectedCount} page(s)…

@@ -78,14 +78,14 @@ export default function ProjectSwitcher({ currentProject }) {
         <div className="min-w-0">
           <p className="text-sm font-medium text-slate-900 truncate">{currentProject?.company_name || 'Select a website'}</p>
           {currentProject?.source_url && (
-            <p className="text-[11px] text-slate-400 truncate">{currentProject.source_url.replace(/^https?:\/\//, '')}</p>
+            <p className="text-[11px] font-mono text-slate-400 truncate">{currentProject.source_url.replace(/^https?:\/\//, '')}</p>
           )}
         </div>
         <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
       </button>
 
       {open && (
-        <div className="absolute left-0 top-full mt-1.5 w-72 bg-white rounded-xl shadow-lg border border-slate-200 z-50 overflow-hidden">
+        <div className="absolute left-0 top-full mt-1.5 w-72 bg-white rounded-xl shadow-popover border border-slate-200 z-50 overflow-hidden">
           <div className="p-2 border-b border-slate-100">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -94,7 +94,7 @@ export default function ProjectSwitcher({ currentProject }) {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search websites…"
-                className="w-full pl-8 pr-2 py-1.5 text-sm rounded-lg border border-slate-200 focus:border-indigo-500 focus:ring-indigo-500"
+                className="w-full pl-8 pr-2 py-1.5 text-sm rounded-lg border border-slate-200 focus:border-accent focus:ring-accent"
               />
             </div>
           </div>
@@ -119,11 +119,11 @@ export default function ProjectSwitcher({ currentProject }) {
                   key={p.id}
                   type="button"
                   onClick={() => goToProject(p.id)}
-                  className={`w-full text-left px-3 py-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 transition-colors ${active ? 'bg-indigo-50/60' : ''}`}
+                  className={`w-full text-left px-3 py-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 transition-colors ${active ? 'bg-accent-soft/60' : ''}`}
                 >
                   <div className="min-w-0">
-                    <p className={`text-sm font-medium truncate ${active ? 'text-indigo-700' : 'text-slate-800'}`}>{p.company_name}</p>
-                    {p.source_url && <p className="text-[11px] text-slate-400 truncate">{p.source_url.replace(/^https?:\/\//, '')}</p>}
+                    <p className={`text-sm font-medium truncate ${active ? 'text-accent' : 'text-slate-800'}`}>{p.company_name}</p>
+                    {p.source_url && <p className="text-[11px] font-mono text-slate-400 truncate">{p.source_url.replace(/^https?:\/\//, '')}</p>}
                   </div>
                   <Badge tone={tone} className="shrink-0">
                     {label}
@@ -140,7 +140,7 @@ export default function ProjectSwitcher({ currentProject }) {
                 setOpen(false);
                 navigate('/setup');
               }}
-              className="w-full flex items-center gap-2 px-3 py-2.5 text-sm font-medium text-indigo-600 hover:bg-indigo-50/60 transition-colors"
+              className="w-full flex items-center gap-2 px-3 py-2.5 text-sm font-medium text-accent hover:bg-accent-soft/60 transition-colors"
             >
               <Plus className="w-3.5 h-3.5" /> Add website
             </button>

@@ -9,7 +9,6 @@ import {
   GitBranch,
   Server,
   ExternalLink,
-  X,
   RotateCcw,
   ChevronDown,
   ChevronRight,
@@ -38,6 +37,9 @@ import Badge from '../components/ui/Badge.jsx';
 import Button from '../components/ui/Button.jsx';
 import Skeleton from '../components/ui/Skeleton.jsx';
 import EmptyState from '../components/EmptyState.jsx';
+import Modal from '../components/ui/Modal.jsx';
+import ProgressBar from '../components/ui/ProgressBar.jsx';
+import Alert, { InlineError } from '../components/ui/Alert.jsx';
 
 const POLL_MS = 4000;
 
@@ -145,17 +147,6 @@ function describeTarget(target) {
 //   - lpb_pseo_publish_targets.status === 'verified' -> 'done'
 //   - lpb_pseo_publish_targets.status === 'failed' -> 'failed'
 //   - anything else (a row exists but isn't resolved yet) -> 'active'
-//
-// FIX (root cause of the "Additional deployment connected (wordpress)" step
-// getting stuck): saveAndVerifyPublishTarget() (server/pseo/
-// publishTargets.js) never actually leaves a row in a genuine "pending"
-// state — it verifies synchronously, in the same request, and always writes
-// either 'verified' or 'failed'. This page used to only ever distinguish
-// target.connected (true/false) -> 'done'/'active', with no 'failed' case at
-// all, so a target whose connection attempt had already permanently failed
-// rendered identically to one that was still (supposedly) in progress -- an
-// endless spinner with no way to ever reach a terminal state in the UI, even
-// though the backend had already finished and recorded the real outcome.
 function targetStageState(target) {
   if (!target) return 'pending';
   if (target.status === 'verified') return 'done';
@@ -163,12 +154,9 @@ function targetStageState(target) {
   return 'active';
 }
 
-// Visual-only pass (Lovable reference, PSEO Agent shell/redesign project,
-// Phase 3): a connected vertical timeline — same grammar as
-// components/ui/ActivityFeed.jsx's dot-on-a-line pattern — instead of a
-// bare icon list, so a multi-step pipeline actually reads as one connected
-// sequence. `state`/the state->icon/color mapping is unchanged logic, only
-// restyled with the semantic tokens from tailwind.config.js.
+// A connected vertical timeline — same dot-on-a-line grammar as
+// components/ui/ActivityFeed.jsx — instead of a bare icon list, so a
+// multi-step pipeline reads as one connected sequence.
 function StageRow({ label, state, isLast }) {
   // state: 'done' | 'active' | 'pending' | 'failed'
   const Icon = state === 'done' ? CheckCircle2 : state === 'failed' ? XCircle : state === 'active' ? Loader2 : Circle;
@@ -204,28 +192,21 @@ function PreviewModal({ entryId, keyword, onClose }) {
   }, [entryId]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" onClick={onClose}>
-      <div
-        className="bg-white rounded-2xl shadow-xl w-full max-w-3xl h-[85vh] flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100">
-          <span className="text-sm font-medium text-slate-700 truncate pr-4">Preview — {keyword}</span>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700" aria-label="Close preview">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-        <div className="flex-1 bg-slate-50">
-          {error && <p className="p-4 text-sm text-red-600">{error}</p>}
-          {!error && !html && (
-            <div className="flex items-center justify-center h-full">
-              <Loader2 className="w-5 h-5 text-slate-400 animate-spin" />
-            </div>
-          )}
-          {html && <iframe title="Page preview" srcDoc={html} className="w-full h-full border-0" sandbox="" />}
-        </div>
+    <Modal title="Page preview" subtitle={keyword} onClose={onClose} size="xl">
+      <div className="h-full bg-slate-50">
+        {error && (
+          <div className="p-4">
+            <Alert tone="danger">{error}</Alert>
+          </div>
+        )}
+        {!error && !html && (
+          <div className="flex items-center justify-center h-full">
+            <Loader2 className="w-5 h-5 text-slate-400 animate-spin" />
+          </div>
+        )}
+        {html && <iframe title="Page preview" srcDoc={html} className="w-full h-full border-0" sandbox="" />}
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -257,7 +238,7 @@ function RegeneratableField({ label, value, onChange, entryId, sectionId, onRege
   }
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1.5 bg-slate-50/70 border border-slate-100 rounded-xl p-3.5">
       <Field as="textarea" label={label} rows={rows} value={value || ''} onChange={onChange} className="font-mono text-xs" />
       <div className="flex items-center gap-2">
         <input
@@ -266,13 +247,13 @@ function RegeneratableField({ label, value, onChange, entryId, sectionId, onRege
           value={instruction}
           onChange={(e) => setInstruction(e.target.value)}
           disabled={busy}
-          className="flex-1 rounded-lg border-slate-300 text-xs placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500 disabled:bg-slate-50"
+          className="flex-1 rounded-lg border-slate-300 text-xs placeholder:text-slate-400 shadow-sm focus:border-accent focus:ring-accent disabled:bg-slate-50"
         />
-        <Button size="md" variant="secondary" loading={busy} disabled={!instruction.trim()} onClick={handleRegenerate} className="!px-3 !py-1.5 !text-xs">
+        <Button size="sm" variant="secondary" loading={busy} disabled={!instruction.trim()} onClick={handleRegenerate}>
           <Sparkles className="w-3 h-3" /> Regenerate
         </Button>
       </div>
-      {error && <p className="text-xs text-red-600">{error}</p>}
+      {error && <p className="text-xs text-danger">{error}</p>}
     </div>
   );
 }
@@ -347,98 +328,92 @@ function EditModal({ entryId, keyword, onClose, onSavedContent }) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" onClick={onClose}>
-      <div
-        className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100">
-          <span className="text-sm font-medium text-slate-700 truncate pr-4">Edit page — {keyword}</span>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700" aria-label="Close editor">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-4 space-y-5">
-          {loadError && <p className="text-sm text-red-600">{loadError}</p>}
-          {!loadError && !content && (
-            <div className="flex items-center justify-center h-32">
-              <Loader2 className="w-5 h-5 text-slate-400 animate-spin" />
-            </div>
-          )}
-
-          {content && (
-            <>
-              <Field label="Meta title" value={content.meta?.title || ''} onChange={(e) => updateField('metaTitle', e.target.value)} />
-              <Field
-                as="textarea"
-                rows={2}
-                label="Meta description"
-                value={content.meta?.description || ''}
-                onChange={(e) => updateField('metaDescription', e.target.value)}
-              />
-
-              <RegeneratableField
-                label="Opening paragraph (answer-first)"
-                value={content.answerFirst}
-                onChange={(e) => updateField('answerFirst', e.target.value)}
-                entryId={entryId}
-                sectionId="answerFirst"
-                onRegenerated={handleRegenerated}
-              />
-
-              {(content.sections || []).map((s, i) => (
-                <RegeneratableField
-                  key={i}
-                  label={`Section: ${s.heading}`}
-                  value={s.bodyHtml}
-                  onChange={(e) => updateSection(i, e.target.value)}
-                  entryId={entryId}
-                  sectionId={`section:${i}`}
-                  onRegenerated={handleRegenerated}
-                  rows={6}
-                />
-              ))}
-
-              {(content.faq || []).map((f, i) => (
-                <RegeneratableField
-                  key={i}
-                  label={`FAQ: ${f.question}`}
-                  value={f.answerHtml}
-                  onChange={(e) => updateFaq(i, e.target.value)}
-                  entryId={entryId}
-                  sectionId={`faq:${i}`}
-                  onRegenerated={handleRegenerated}
-                  rows={3}
-                />
-              ))}
-
-              <Field label="CTA headline" value={content.cta?.headline || ''} onChange={(e) => updateField('ctaHeadline', e.target.value)} />
-              <Field
-                as="textarea"
-                rows={2}
-                label="CTA body"
-                value={content.cta?.bodyHtml || ''}
-                onChange={(e) => updateField('ctaBody', e.target.value)}
-                className="font-mono text-xs"
-              />
-            </>
-          )}
-        </div>
-
-        {content && (
-          <div className="flex items-center justify-between gap-3 px-4 py-3 border-t border-slate-100">
+    <Modal
+      title="Edit page content"
+      subtitle={keyword}
+      onClose={onClose}
+      size="lg"
+      footer={
+        content && (
+          <>
             <div className="text-xs">
-              {saveError && <span className="text-red-600">{saveError}</span>}
-              {saved && !saveError && <span className="text-emerald-600">Saved.</span>}
+              {saveError && <span className="text-danger">{saveError}</span>}
+              {saved && !saveError && <span className="text-success">Saved.</span>}
             </div>
             <Button size="md" loading={saving} onClick={handleSave}>
               Save changes
             </Button>
+          </>
+        )
+      }
+    >
+      <div className="p-4 space-y-4">
+        {loadError && <Alert tone="danger">{loadError}</Alert>}
+        {!loadError && !content && (
+          <div className="flex items-center justify-center h-32">
+            <Loader2 className="w-5 h-5 text-slate-400 animate-spin" />
           </div>
         )}
+
+        {content && (
+          <>
+            <Field label="Meta title" value={content.meta?.title || ''} onChange={(e) => updateField('metaTitle', e.target.value)} />
+            <Field
+              as="textarea"
+              rows={2}
+              label="Meta description"
+              value={content.meta?.description || ''}
+              onChange={(e) => updateField('metaDescription', e.target.value)}
+            />
+
+            <RegeneratableField
+              label="Opening paragraph (answer-first)"
+              value={content.answerFirst}
+              onChange={(e) => updateField('answerFirst', e.target.value)}
+              entryId={entryId}
+              sectionId="answerFirst"
+              onRegenerated={handleRegenerated}
+            />
+
+            {(content.sections || []).map((s, i) => (
+              <RegeneratableField
+                key={i}
+                label={`Section: ${s.heading}`}
+                value={s.bodyHtml}
+                onChange={(e) => updateSection(i, e.target.value)}
+                entryId={entryId}
+                sectionId={`section:${i}`}
+                onRegenerated={handleRegenerated}
+                rows={6}
+              />
+            ))}
+
+            {(content.faq || []).map((f, i) => (
+              <RegeneratableField
+                key={i}
+                label={`FAQ: ${f.question}`}
+                value={f.answerHtml}
+                onChange={(e) => updateFaq(i, e.target.value)}
+                entryId={entryId}
+                sectionId={`faq:${i}`}
+                onRegenerated={handleRegenerated}
+                rows={3}
+              />
+            ))}
+
+            <Field label="CTA headline" value={content.cta?.headline || ''} onChange={(e) => updateField('ctaHeadline', e.target.value)} />
+            <Field
+              as="textarea"
+              rows={2}
+              label="CTA body"
+              value={content.cta?.bodyHtml || ''}
+              onChange={(e) => updateField('ctaBody', e.target.value)}
+              className="font-mono text-xs"
+            />
+          </>
+        )}
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -472,7 +447,7 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
       </div>
 
       {entry.generation_status === 'failed' && entry.generation_error && (
-        <p className="text-xs text-red-600 mt-2 break-words">{entry.generation_error}</p>
+        <p className="text-xs text-danger mt-2 break-words">{entry.generation_error}</p>
       )}
       {entry.generation_status === 'committed' && (
         <div className="mt-2">
@@ -482,7 +457,7 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
               string), makes the distinction from "Live" explicit without
               changing the badge itself. The raw generation_error below it
               still carries the specific reason for anyone who wants it. */}
-          <p className="text-xs text-amber-700 font-medium">Published, but we could not confirm the page is publicly live yet.</p>
+          <p className="text-xs text-warning font-medium">Published, but we could not confirm the page is publicly live yet.</p>
           {entry.generation_error && <p className="text-xs text-amber-600 mt-0.5 break-words">{entry.generation_error}</p>}
         </div>
       )}
@@ -491,7 +466,7 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
           {/* Distinct from 'committed' above — this is a DEFINITIVE failure
               (e.g. a reproduced 404), not an inconclusive timeout, so it
               never suggests "wait and check again." */}
-          <p className="text-xs text-red-700 font-medium">Published — verification failed.</p>
+          <p className="text-xs text-danger font-medium">Published — verification failed.</p>
           {entry.generation_error && <p className="text-xs text-red-600 mt-0.5 break-words">{entry.generation_error}</p>}
         </div>
       )}
@@ -503,7 +478,7 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
           </span>
         </p>
       )}
-      {retryError && <p className="text-xs text-red-600 mt-2 break-words">{retryError}</p>}
+      <InlineError>{retryError}</InlineError>
 
       {(liveSince || lastEdited) && (
         <p className="text-[11px] text-slate-400 mt-1.5">
@@ -513,12 +488,12 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
         </p>
       )}
 
-      <div className="flex items-center gap-3 mt-2 flex-wrap">
+      <div className="flex items-center gap-4 mt-2.5 flex-wrap">
         {canPreview && (
           <button
             type="button"
             onClick={() => setPreviewOpen(true)}
-            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+            className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:text-accent-hover transition-colors"
           >
             <Eye className="w-3.5 h-3.5" /> Preview
           </button>
@@ -527,7 +502,7 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
           <button
             type="button"
             onClick={() => setEditOpen(true)}
-            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+            className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:text-accent-hover transition-colors"
           >
             <Pencil className="w-3.5 h-3.5" /> Edit
           </button>
@@ -537,7 +512,7 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
             href={entry.live_url}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-700"
+            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-700 transition-colors"
           >
             <ExternalLink className="w-3.5 h-3.5" /> View live page
           </a>
@@ -547,7 +522,7 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
             type="button"
             disabled={stopping}
             onClick={onStop}
-            className="inline-flex items-center gap-1 text-xs font-medium text-red-600 hover:text-red-700 disabled:opacity-50"
+            className="inline-flex items-center gap-1 text-xs font-medium text-danger hover:text-red-700 disabled:opacity-50 transition-colors"
           >
             <Square className="w-3 h-3" /> {stopping ? 'Stopping…' : 'Stop'}
           </button>
@@ -557,7 +532,7 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
             type="button"
             disabled={retrying}
             onClick={onRetry}
-            className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 hover:text-amber-800 disabled:opacity-50"
+            className="inline-flex items-center gap-1 text-xs font-medium text-warning hover:text-amber-800 disabled:opacity-50 transition-colors"
           >
             <RotateCcw className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`} /> {retrying ? 'Working…' : resumeActionLabel(entry)}
           </button>
@@ -566,7 +541,7 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
           <button
             type="button"
             onClick={onToggleExpand}
-            className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-slate-600 ml-auto"
+            className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-slate-600 ml-auto transition-colors"
           >
             {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />} Strategy notes
           </button>
@@ -574,23 +549,23 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
       </div>
 
       {expanded && hasNotes && (
-        <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs bg-slate-50 rounded-lg p-3">
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-slate-50 rounded-xl p-3.5">
           {entry.seo_notes && (
             <div>
-              <p className="font-medium text-slate-600 mb-0.5">SEO</p>
-              <p className="text-slate-500">{entry.seo_notes}</p>
+              <p className="font-semibold text-slate-600 mb-0.5">SEO</p>
+              <p className="text-slate-500 leading-relaxed">{entry.seo_notes}</p>
             </div>
           )}
           {entry.geo_notes && (
             <div>
-              <p className="font-medium text-slate-600 mb-0.5">GEO (AI answers)</p>
-              <p className="text-slate-500">{entry.geo_notes}</p>
+              <p className="font-semibold text-slate-600 mb-0.5">GEO (AI answers)</p>
+              <p className="text-slate-500 leading-relaxed">{entry.geo_notes}</p>
             </div>
           )}
           {entry.aeo_notes && (
             <div>
-              <p className="font-medium text-slate-600 mb-0.5">AEO (featured snippets)</p>
-              <p className="text-slate-500">{entry.aeo_notes}</p>
+              <p className="font-semibold text-slate-600 mb-0.5">AEO (featured snippets)</p>
+              <p className="text-slate-500 leading-relaxed">{entry.aeo_notes}</p>
             </div>
           )}
         </div>
@@ -651,22 +626,6 @@ export default function PseoAgentRun() {
   // state is entirely server-side (lpb_pseo_entries.generation_status), so
   // re-mounting this component just resumes polling from whatever the DB
   // currently shows.
-  //
-  // FIX: publishTargets (which drives the "Publishing connected"/"Additional
-  // deployment connected" Workflow Progress steps) used to be fetched exactly
-  // ONCE, in a separate mount-only effect, and was never included in this
-  // poll loop at all. saveAndVerifyPublishTarget() (server/pseo/
-  // publishTargets.js) is fully synchronous — it always resolves a target row
-  // to status 'verified' or 'failed' within the single connect request, never
-  // leaving it 'pending' in the database — so a target row that still reads
-  // as "not connected" here was never a real long-running backend process;
-  // it was this page showing a stale snapshot from whenever it happened to
-  // first mount (e.g. before a deployment connection made on a different
-  // page/tab had completed), with nothing to ever refresh it short of a full
-  // reload. Folding the fetch into this same tick() loop means it now
-  // refreshes on the same 4s cadence as the rest of this page's state, so a
-  // connection that completes (successfully or not) while this page is open
-  // is reflected without requiring a reload.
   useEffect(() => {
     let cancelled = false;
 
@@ -708,11 +667,7 @@ export default function PseoAgentRun() {
   // Continues an interrupted run — either a server restart mid-run, OR a
   // project sitting at 'stopped' because the user clicked Stop (both leave
   // isComplete false / stoppedEarly true, see DONE_STATUSES above) — without
-  // regenerating anything already done. server/pseo/autoRunner.js's
-  // resumeAutoRun() skips every already-live page and reuses already-saved
-  // content for one that only got as far as 'generated'/'committed'/
-  // 'verification_failed'/'stopped'. Once started, the existing 4s poll
-  // picks up the newly-active run on its own next tick.
+  // regenerating anything already done.
   async function handleResume() {
     setResuming(true);
     setResumeError('');
@@ -728,9 +683,8 @@ export default function PseoAgentRun() {
 
   // A single stop-run request handles both "stop this one entry" (a lone
   // ad-hoc publish, or the page currently mid-flight in a batch run) and
-  // "stop the whole run" — the backend flag is project-scoped either way
-  // (server/pseo/runCancellation.js), so there's only ever one real action
-  // here; `entryId` is only used locally, to know which button shows its own
+  // "stop the whole run" — the backend flag is project-scoped either way;
+  // `entryId` is only used locally, to know which button shows its own
   // spinner while the request is in flight.
   async function handleStop(entryId) {
     if (entryId) setStoppingId(entryId);
@@ -759,10 +713,10 @@ export default function PseoAgentRun() {
   if (loadError && !data) {
     return (
       <PseoAgentLayout>
-        <main className="px-4 py-8">
+        <main className="px-4 py-10">
           <div className="max-w-3xl mx-auto">
             <Card padding="lg">
-              <p className="text-sm text-red-600">{loadError}</p>
+              <Alert tone="danger">{loadError}</Alert>
             </Card>
           </div>
         </main>
@@ -773,7 +727,7 @@ export default function PseoAgentRun() {
   if (!data) {
     return (
       <PseoAgentLayout>
-        <main className="px-4 py-8">
+        <main className="px-4 py-10">
           <div className="max-w-3xl mx-auto space-y-4">
             <Skeleton className="h-8 w-40" />
             <Skeleton className="h-40 w-full" />
@@ -796,19 +750,14 @@ export default function PseoAgentRun() {
   const committedCount = entries.filter((e) => e.generation_status === 'committed').length;
   const failedCount = entries.filter((e) => e.generation_status === 'failed').length;
 
-  // DONE_STATUSES deliberately excludes 'stopped' (see its own comment above)
-  // so a project sitting at 'stopped' still counts as incomplete here —
-  // that's what makes stoppedEarly below (and the existing "Resume run"
-  // button) correctly appear for a user-initiated stop, not just a crash.
   const doneCount = entries.filter((e) => DONE_STATUSES.has(e.generation_status)).length;
   const isComplete = !running && entries.length > 0 && doneCount === entries.length;
   // Every page is processed strictly one at a time and a single page's
-  // failure never stops the run (autoRunner.js always continues to the next
-  // page) — so a normal completed run always ends with every entry in a
-  // terminal state. If the run isn't currently active AND some entries are
-  // still not done, either the whole process was interrupted (e.g. a server
-  // restart) partway through, or the user clicked Stop — either way, later
-  // pages were left untouched and Resume run can continue from there without
+  // failure never stops the run — so a normal completed run always ends
+  // with every entry in a terminal state. If the run isn't currently active
+  // AND some entries are still not done, either the whole process was
+  // interrupted (e.g. a server restart) partway through, or the user
+  // clicked Stop — either way, Resume run can continue from there without
   // regenerating anything already done.
   const stoppedEarly = !running && entries.length > 0 && !isComplete;
   const stoppedByUserCount = entries.filter((e) => e.generation_status === 'stopped').length;
@@ -856,90 +805,77 @@ export default function PseoAgentRun() {
 
   return (
     <PseoAgentLayout project={layoutProject} activeTab="activity">
-      <main className="px-4 py-8">
+      <main className="px-4 py-10">
         <div className="max-w-3xl mx-auto space-y-5">
           {warnings.length > 0 && !warningsDismissed && (
-            <Card className="border-amber-200 bg-amber-50">
-              <div className="flex items-start justify-between gap-3">
-                <div className="text-sm text-amber-800 space-y-1">
-                  {warnings.map((w, i) => (
-                    <p key={i}>{w}</p>
-                  ))}
-                </div>
-                <button onClick={() => setWarningsDismissed(true)} className="text-amber-500 hover:text-amber-700 shrink-0">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </Card>
+            <Alert tone="warning" onDismiss={() => setWarningsDismissed(true)}>
+              {warnings.map((w, i) => (
+                <p key={i}>{w}</p>
+              ))}
+            </Alert>
           )}
 
           <Card padding="lg">
             <div className="flex items-start justify-between gap-3 mb-1">
               <div className="flex items-start gap-3 min-w-0">
-                <span className="flex w-10 h-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-fuchsia-500 text-sm font-semibold text-white">
+                <span className="flex w-10 h-10 shrink-0 items-center justify-center rounded-xl bg-ink text-sm font-semibold text-white">
                   {(project.companyName || '?').trim().charAt(0).toUpperCase()}
                 </span>
-                <h1 className="text-xl font-semibold text-slate-900 pt-1.5 truncate">{project.companyName}</h1>
+                <h1 className="text-xl font-bold text-slate-900 tracking-tight pt-1.5 truncate">{project.companyName}</h1>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <Badge tone={running ? 'running' : isComplete ? 'live' : 'neutral'}>
                   {running ? 'Running' : isComplete ? 'Complete' : 'Idle'}
                 </Badge>
                 {running && (
-                  <Button variant="danger" size="md" loading={stoppingRun} onClick={() => handleStop(null)}>
+                  <Button variant="danger" size="sm" loading={stoppingRun} onClick={() => handleStop(null)}>
                     <Square className="w-3.5 h-3.5" /> Stop
                   </Button>
                 )}
               </div>
             </div>
-            {stopError && <p className="text-xs text-red-600 mb-2">{stopError}</p>}
-            {project.sourceUrl && <p className="text-sm text-slate-500 mb-3 pl-[3.25rem]">{project.sourceUrl}</p>}
+            {stopError && <p className="text-xs text-danger mb-2">{stopError}</p>}
+            {project.sourceUrl && <p className="text-sm font-mono text-slate-500 mb-3 pl-[3.25rem]">{project.sourceUrl}</p>}
 
             <div className="flex flex-col gap-1 text-xs text-slate-500">
               {sourceTarget && (
                 <div className="flex items-center gap-1.5">
                   <GitBranch className="w-3.5 h-3.5" />
                   Publishing via: <span className="font-medium text-slate-700 capitalize">{sourceTarget.method}</span>
-                  {describeTarget(sourceTarget) && <span className="text-slate-400">— {describeTarget(sourceTarget)}</span>}
+                  {describeTarget(sourceTarget) && <span className="text-slate-400 font-mono">— {describeTarget(sourceTarget)}</span>}
                 </div>
               )}
               {deploymentTarget && (
                 <div className="flex items-center gap-1.5">
                   <Server className="w-3.5 h-3.5" />
                   Deployment: <span className="font-medium text-slate-700 capitalize">{deploymentTarget.method}</span>
-                  {describeTarget(deploymentTarget) && <span className="text-slate-400">— {describeTarget(deploymentTarget)}</span>}
+                  {describeTarget(deploymentTarget) && <span className="text-slate-400 font-mono">— {describeTarget(deploymentTarget)}</span>}
                 </div>
               )}
             </div>
 
             {entries.length > 0 && (
               <div className="mt-4">
-                <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
-                  <span>{doneCount} of {entries.length} pages done</span>
-                  <span>
-                    {liveCount} live · {committedCount} committed{failedCount ? ` · ${failedCount} failed` : ''}
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                  <div
-                    className="h-full bg-gradient-to-r from-indigo-600 to-violet-600 transition-all"
-                    style={{ width: `${entries.length ? (doneCount / entries.length) * 100 : 0}%` }}
-                  />
-                </div>
+                <ProgressBar
+                  value={doneCount}
+                  max={entries.length}
+                  label={`${doneCount} of ${entries.length} pages done`}
+                  sublabel={`${liveCount} live · ${committedCount} committed${failedCount ? ` · ${failedCount} failed` : ''}`}
+                />
               </div>
             )}
 
             {stoppedEarly && (
               <div className="mt-4 pt-4 border-t border-slate-100">
-                <p className="text-xs text-slate-500 mb-2">
+                <p className="text-xs text-slate-500 mb-2 leading-relaxed">
                   {stoppedByUserCount > 0
                     ? `Stopped before every page was processed (${stoppedByUserCount} page${stoppedByUserCount === 1 ? '' : 's'} paused). Already-live pages won't be regenerated.`
                     : "This run was interrupted before every page was processed (e.g. a server restart). Already-live pages won't be regenerated."}
                 </p>
-                <Button size="md" variant="secondary" loading={resuming} onClick={handleResume}>
+                <Button size="sm" variant="secondary" loading={resuming} onClick={handleResume}>
                   Resume run
                 </Button>
-                {resumeError && <p className="text-xs text-red-600 mt-2">{resumeError}</p>}
+                {resumeError && <p className="text-xs text-danger mt-2">{resumeError}</p>}
               </div>
             )}
           </Card>

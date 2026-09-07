@@ -39,7 +39,7 @@ export default function UserProfileMenu() {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="w-8 h-8 rounded-full bg-gradient-to-br from-indigo-500 to-fuchsia-500 flex items-center justify-center text-white text-sm font-semibold hover:opacity-90 transition-opacity shrink-0"
+        className="w-8 h-8 rounded-full bg-ink flex items-center justify-center text-white text-sm font-semibold hover:bg-slate-800 transition-colors shrink-0"
         aria-label="Account menu"
       >
         {initialFor(user)}

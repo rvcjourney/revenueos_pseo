@@ -30,7 +30,15 @@ export function summarizeRunStatus(statusResult) {
   const liveCount = entries.filter((e) => e.generation_status === 'live').length;
   const failedCount = entries.filter((e) => e.generation_status === 'failed').length;
   const stoppedCount = entries.filter((e) => e.generation_status === 'stopped').length;
+  const idleCount = entries.filter((e) => e.generation_status === 'idle').length;
 
+  // A batch sitting entirely at 'idle' hasn't been finalized at the keyword-
+  // review gate yet — nothing has started, so calling it "Generating 0/N"
+  // (the fallback below) is actively misleading; it reads as active work in
+  // progress when really nothing can move until the user reviews it.
+  if (!running && idleCount === entries.length) {
+    return { label: `Awaiting review (${idleCount})`, tone: 'neutral' };
+  }
   if (running || doneCount < entries.length) {
     return { label: `Generating ${doneCount}/${entries.length}`, tone: 'running' };
   }

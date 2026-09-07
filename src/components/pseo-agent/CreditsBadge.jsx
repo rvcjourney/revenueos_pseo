@@ -33,8 +33,8 @@ export default function CreditsBadge() {
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full mt-1.5 w-64 bg-white rounded-xl shadow-lg border border-slate-200 z-50 p-4">
-          <p className="text-sm font-medium text-slate-900 mb-1">Credits</p>
+        <div className="absolute right-0 top-full mt-1.5 w-64 bg-white rounded-xl shadow-popover border border-slate-200 z-50 p-4">
+          <p className="text-sm font-semibold text-slate-900 mb-1">Credits</p>
           <p className="text-xs text-slate-500 leading-relaxed">
             Usage-based billing isn't live yet — this account isn't metered, and nothing here is charging or limiting
             your generations right now.

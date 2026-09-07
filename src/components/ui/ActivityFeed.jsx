@@ -1,6 +1,6 @@
 const DOT_TONE = {
   success: 'bg-success',
-  primary: 'bg-primary',
+  primary: 'bg-accent',
   warning: 'bg-warning',
   danger: 'bg-danger',
   neutral: 'bg-slate-400',

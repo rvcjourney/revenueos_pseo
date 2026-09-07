@@ -1,14 +1,23 @@
 import { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Bot } from 'lucide-react';
+import { Sparkles, Search, GitBranch, Rocket, CheckCircle2 } from 'lucide-react';
 import { supabase } from '../supabaseClient.js';
 import { useAuth } from '../hooks/useAuth.js';
-import Card from '../components/ui/Card.jsx';
 import Button from '../components/ui/Button.jsx';
+
+const PROOF_POINTS = [
+  { icon: Search, text: 'Analyzes your website and finds real keyword opportunities' },
+  { icon: GitBranch, text: 'Writes, validates, and renders every page automatically' },
+  { icon: Rocket, text: 'Publishes one page at a time — each one confirmed live' },
+];
 
 // Reuses the exact same Supabase Auth project/flow as the rest of this
 // repo (email/password + Google OAuth) — no second auth system, no second
-// users table. Only the branding differs from the old client's Login.jsx.
+// users table, no change to any auth call below. Premium redesign pass:
+// a two-column split (dark brand panel + light form panel) on desktop,
+// collapsing to a single column on mobile — the classic serious-SaaS login
+// composition (distinct from the old single centered card), built with
+// plain flex/grid so it needs no new dependency.
 export default function Login() {
   const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
@@ -62,27 +71,64 @@ export default function Login() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-slate-50 to-indigo-50/40 px-4">
-      <div className="w-full max-w-sm">
-        <div className="flex items-center justify-center gap-2 mb-8">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center">
-            <Bot className="w-4 h-4 text-white" />
-          </div>
-          <span className="text-lg font-semibold text-slate-900">PSEO Agent</span>
+    <div className="min-h-screen flex">
+      {/* Brand panel — hidden below lg, where the form alone carries the
+          page (matches this app's own "desktop primary, mobile must still
+          work beautifully" requirement). */}
+      <div className="hidden lg:flex lg:w-[44%] xl:w-2/5 bg-ink text-white flex-col justify-between p-12 relative overflow-hidden">
+        <div className="absolute -top-24 -right-24 w-96 h-96 rounded-full bg-indigo-500/10 blur-3xl" />
+        <div className="absolute -bottom-32 -left-16 w-96 h-96 rounded-full bg-fuchsia-500/10 blur-3xl" />
+
+        <div className="relative flex items-center gap-2.5">
+          <span className="flex w-9 h-9 items-center justify-center rounded-lg bg-sidebar-primary text-ink">
+            <Sparkles className="w-[18px] h-[18px]" />
+          </span>
+          <span className="text-base font-semibold tracking-tight">PSEO Agent</span>
         </div>
 
-        <Card padding="lg">
-          <h1 className="text-xl font-semibold text-slate-900 mb-1">
+        <div className="relative">
+          <p className="text-3xl font-bold leading-snug tracking-tight mb-8 max-w-sm">
+            Programmatic SEO, run by an agent that never stops verifying its own work.
+          </p>
+          <ul className="space-y-4">
+            {PROOF_POINTS.map((p) => (
+              <li key={p.text} className="flex items-start gap-3">
+                <span className="flex w-7 h-7 shrink-0 items-center justify-center rounded-md bg-white/10">
+                  <p.icon className="w-3.5 h-3.5 text-indigo-300" />
+                </span>
+                <span className="text-sm text-slate-300 leading-relaxed pt-0.5">{p.text}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="relative flex items-center gap-2 text-xs text-slate-400">
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          No page goes live without proof — every publish is independently verified.
+        </div>
+      </div>
+
+      {/* Form panel */}
+      <div className="flex-1 flex items-center justify-center bg-white px-4 sm:px-6 py-12">
+        <div className="w-full max-w-sm">
+          <div className="flex items-center gap-2 mb-10 lg:hidden">
+            <span className="flex w-8 h-8 items-center justify-center rounded-lg bg-ink text-white">
+              <Sparkles className="w-4 h-4" />
+            </span>
+            <span className="text-lg font-semibold text-slate-900 tracking-tight">PSEO Agent</span>
+          </div>
+
+          <h1 className="text-3xl font-bold text-slate-900 tracking-tight mb-1.5">
             {isSignUp ? 'Create your account' : 'Welcome back'}
           </h1>
-          <p className="text-sm text-slate-500 mb-6">
+          <p className="text-sm text-slate-500 mb-8">
             {isSignUp ? 'Start generating PSEO pages in minutes.' : 'Sign in to manage your PSEO strategies.'}
           </p>
 
           <button
             type="button"
             onClick={handleGoogle}
-            className="w-full flex items-center justify-center gap-2 border border-slate-300 rounded-lg py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+            className="w-full flex items-center justify-center gap-2 border border-slate-300 rounded-lg py-2.5 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 hover:border-slate-400 transition-colors"
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24">
               <path
@@ -117,7 +163,7 @@ export default function Login() {
                 placeholder="Your name (optional)"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500"
+                className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 shadow-sm focus:border-accent focus:ring-accent"
               />
             )}
             <input
@@ -126,7 +172,7 @@ export default function Login() {
               placeholder="Email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500"
+              className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 shadow-sm focus:border-accent focus:ring-accent"
             />
             <input
               type="password"
@@ -135,16 +181,16 @@ export default function Login() {
               placeholder="Password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500"
+              className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 shadow-sm focus:border-accent focus:ring-accent"
             />
-            {error && <p className="text-sm text-red-600">{error}</p>}
-            {message && <p className="text-sm text-emerald-600">{message}</p>}
+            {error && <p className="text-sm text-danger">{error}</p>}
+            {message && <p className="text-sm text-success">{message}</p>}
             <Button type="submit" loading={loading} fullWidth>
               {isSignUp ? 'Sign up' : 'Sign in'}
             </Button>
           </form>
 
-          <p className="text-sm text-slate-500 text-center mt-5">
+          <p className="text-sm text-slate-500 text-center mt-6">
             {isSignUp ? 'Already have an account?' : "Don't have an account?"}{' '}
             <button
               type="button"
@@ -153,12 +199,12 @@ export default function Login() {
                 setError('');
                 setMessage('');
               }}
-              className="text-indigo-600 font-medium hover:underline"
+              className="text-accent font-medium hover:underline"
             >
               {isSignUp ? 'Sign in' : 'Sign up'}
             </button>
           </p>
-        </Card>
+        </div>
       </div>
     </div>
   );

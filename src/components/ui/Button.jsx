@@ -1,14 +1,19 @@
 import { Loader2 } from 'lucide-react';
 
+// Premium redesign pass: primary went from a gradient wash
+// (bg-gradient-to-r from-indigo-600 to-violet-600) to one solid brand color
+// — a restrained, confident SaaS surface uses a single accent, not a
+// gradient on every button. Same variant/size/prop contract as before, so
+// every existing call site needed zero changes.
 const VARIANTS = {
-  primary:
-    'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm hover:from-indigo-500 hover:to-violet-500',
-  secondary: 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50',
-  ghost: 'text-slate-500 hover:text-slate-700 hover:bg-slate-100',
-  danger: 'bg-white text-red-600 border border-red-200 hover:bg-red-50',
+  primary: 'bg-primary text-primary-foreground shadow-sm hover:bg-primary-hover active:bg-primary-active',
+  secondary: 'bg-white text-slate-700 border border-slate-300 shadow-sm hover:bg-slate-50 hover:border-slate-400',
+  ghost: 'text-slate-500 hover:text-slate-900 hover:bg-slate-100',
+  danger: 'bg-white text-danger border border-red-200 shadow-sm hover:bg-danger-soft hover:border-red-300',
 };
 
 const SIZES = {
+  sm: 'px-3 py-1.5 text-xs',
   md: 'px-4 py-2 text-sm',
   lg: 'px-5 py-3 text-sm',
 };

@@ -6,6 +6,7 @@ import Field from './ui/Field.jsx';
 import Button from './ui/Button.jsx';
 import Badge from './ui/Badge.jsx';
 import Skeleton from './ui/Skeleton.jsx';
+import Alert from './ui/Alert.jsx';
 import DeploymentMethodFields, { EMPTY_DEPLOYMENT_FORMS, buildDeploymentConfigAndToken } from './pseo-agent/DeploymentMethodFields.jsx';
 
 // PSEO publishing connections — "Final Stage: Deployment Integration"
@@ -47,18 +48,18 @@ function targetSummary(target) {
 
 function ConnectedRow({ target, disconnecting, confirming, onStartDisconnect, onCancelDisconnect, onDisconnect, rowError }) {
   return (
-    <div>
+    <div className="rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-3">
       <div className="flex items-center gap-3 flex-wrap">
-        <span className="text-sm text-slate-700 flex-1 min-w-0 truncate">{targetSummary(target)}</span>
+        <span className="text-sm font-mono text-slate-700 flex-1 min-w-0 truncate">{targetSummary(target)}</span>
         <ConnectionBadge status={target.status} />
         {!confirming ? (
-          <button type="button" onClick={onStartDisconnect} title="Disconnect" className="text-slate-400 hover:text-red-600 shrink-0">
+          <button type="button" onClick={onStartDisconnect} title="Disconnect" className="text-slate-400 hover:text-danger shrink-0 transition-colors">
             <Trash2 className="w-4 h-4" />
           </button>
         ) : (
           <span className="flex items-center gap-2 text-xs shrink-0">
             <span className="text-slate-500">Disconnect?</span>
-            <button type="button" onClick={onDisconnect} disabled={disconnecting} className="text-red-600 font-medium hover:underline">
+            <button type="button" onClick={onDisconnect} disabled={disconnecting} className="text-danger font-medium hover:underline">
               {disconnecting ? 'Removing…' : 'Yes'}
             </button>
             <button type="button" onClick={onCancelDisconnect} className="text-slate-500 hover:underline">
@@ -67,7 +68,7 @@ function ConnectedRow({ target, disconnecting, confirming, onStartDisconnect, on
           </span>
         )}
       </div>
-      {rowError && <p className="text-xs text-red-600 mt-1.5">{rowError}</p>}
+      {rowError && <p className="text-xs text-danger mt-1.5">{rowError}</p>}
     </div>
   );
 }
@@ -181,24 +182,26 @@ export default function PublishTargetsSection({ projectId }) {
 
   return (
     <Card>
-      <div className="flex items-center gap-2 mb-1">
-        <Rocket className="w-4 h-4 text-indigo-600" />
+      <div className="flex items-center gap-2 mb-1.5">
+        <span className="flex w-8 h-8 items-center justify-center rounded-lg bg-accent-soft">
+          <Rocket className="w-4 h-4 text-accent" />
+        </span>
         <h2 className="font-semibold text-slate-900">Publishing connections</h2>
       </div>
-      <p className="text-sm text-slate-500 mb-4">
+      <p className="text-sm text-slate-500 mb-5 leading-relaxed pl-10">
         Connect where generated pages get committed (source) and, optionally, a separate place they actually deploy
         to (deployment). A normal generated site already deploys automatically and doesn't need either of these.
       </p>
 
-      {loadError && <p className="text-sm text-red-600 mb-3">{loadError}</p>}
+      {loadError && <Alert tone="danger" className="mb-3">{loadError}</Alert>}
       {targets === null && !loadError && <Skeleton className="h-20 rounded-lg mb-4" />}
 
       {targets !== null && (
         <div className="space-y-5">
           <div>
-            <div className="flex items-center gap-2 mb-2">
+            <div className="flex items-center gap-2 mb-2.5">
               <GitBranch className="w-3.5 h-3.5 text-slate-500" />
-              <h3 className="text-sm font-medium text-slate-800">Source (GitHub)</h3>
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-subtle-foreground">Source (GitHub)</h3>
             </div>
             {sourceTarget ? (
               <ConnectedRow {...connectedRowProps(sourceTarget)} />
@@ -237,10 +240,10 @@ export default function PublishTargetsSection({ projectId }) {
                   disabled={sourceConnecting}
                   helperText="Needs Contents: Read and write on this repository."
                 />
-                {sourceError && <p className="text-xs text-red-600">{sourceError}</p>}
+                {sourceError && <p className="text-xs text-danger">{sourceError}</p>}
                 <Button
                   type="submit"
-                  size="md"
+                  size="sm"
                   loading={sourceConnecting}
                   disabled={!sourceForm.owner.trim() || !sourceForm.repo.trim() || !sourceForm.token.trim()}
                 >
@@ -253,9 +256,9 @@ export default function PublishTargetsSection({ projectId }) {
           <div className="border-t border-slate-100" />
 
           <div>
-            <div className="flex items-center gap-2 mb-2">
+            <div className="flex items-center gap-2 mb-2.5">
               <Rocket className="w-3.5 h-3.5 text-slate-500" />
-              <h3 className="text-sm font-medium text-slate-800">Deployment</h3>
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-subtle-foreground">Deployment</h3>
             </div>
             {deploymentTarget ? (
               <ConnectedRow {...connectedRowProps(deploymentTarget)} />
@@ -268,8 +271,8 @@ export default function PublishTargetsSection({ projectId }) {
                   onFieldChange={handleDeployFieldChange}
                   disabled={deployConnecting}
                 />
-                {deployError && <p className="text-xs text-red-600">{deployError}</p>}
-                <Button type="submit" size="md" loading={deployConnecting}>
+                {deployError && <p className="text-xs text-danger">{deployError}</p>}
+                <Button type="submit" size="sm" loading={deployConnecting}>
                   Connect
                 </Button>
               </form>

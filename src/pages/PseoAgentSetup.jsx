@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Search, GitBranch, CheckCircle2, XCircle, Loader2, KeyRound, Server, ArrowLeft, Sparkles } from 'lucide-react';
+import { Search, GitBranch, CheckCircle2, XCircle, Loader2, KeyRound, Server, ArrowLeft, Sparkles, Rocket } from 'lucide-react';
 import { analyzeAndRunPseo, fetchAiConfig } from '../api.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import DeploymentMethodFields, {
@@ -13,6 +13,9 @@ import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
 import Badge from '../components/ui/Badge.jsx';
+import Alert, { InlineError } from '../components/ui/Alert.jsx';
+import SegmentedControl from '../components/ui/SegmentedControl.jsx';
+import SectionLabel from '../components/ui/SectionLabel.jsx';
 
 // Same "http(s), well-formed" bar as the backend's own intakeWebsiteUrl()
 // (server/pseo/websiteUrlIntake.js) — a UX nicety only (a fast, friendly
@@ -141,6 +144,7 @@ export default function PseoAgentSetup() {
     setAiModel(entry?.models?.[0]?.id || '');
   }
   const selectedProviderEntry = aiProviders.find((p) => p.id === aiProvider);
+  const aiProviderOptions = aiProviders.map((p) => ({ value: p.id, label: p.label, dot: p.keyConfigured ? 'bg-emerald-400' : 'bg-slate-300' }));
 
   const [fieldErrors, setFieldErrors] = useState({});
   const [connectionState, setConnectionState] = useState('idle'); // idle | verifying | connected | failed
@@ -240,17 +244,19 @@ export default function PseoAgentSetup() {
 
   return (
     <PseoAgentLayout showNewLink={false}>
-      <main className="px-4 py-8">
+      <main className="px-4 py-10">
         <div className="max-w-xl mx-auto">
-          <Link to="/" className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 mb-4">
+          <Link to="/" className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-900 mb-5 transition-colors">
             <ArrowLeft className="w-4 h-4" /> Back to dashboard
           </Link>
           <Card padding="lg">
-            <div className="flex items-center gap-2 mb-1">
-              <Search className="w-5 h-5 text-indigo-600" />
-              <h1 className="text-xl font-semibold text-slate-900">Start a PSEO Strategy</h1>
+            <div className="flex items-center gap-2 mb-1.5">
+              <span className="flex w-8 h-8 items-center justify-center rounded-lg bg-accent-soft">
+                <Search className="w-4 h-4 text-accent" />
+              </span>
+              <h1 className="text-xl font-bold text-slate-900 tracking-tight">Start a PSEO Strategy</h1>
             </div>
-            <p className="text-sm text-slate-500 mb-8">
+            <p className="text-sm text-slate-500 mb-8 leading-relaxed">
               Enter your website, choose where pages get published, and pick a page count. Once you click Analyze,
               we plan a batch of keyword-targeted page opportunities — from your own keyword/topic if you give one,
               or automatically from your site otherwise — and show them to you for review before anything is
@@ -258,23 +264,25 @@ export default function PseoAgentSetup() {
               validated, published, and confirmed live before the next starts.
             </p>
 
-            <form onSubmit={handleSubmit} className="space-y-6" noValidate>
+            <form onSubmit={handleSubmit} className="space-y-7" noValidate>
               <div className="space-y-5">
-                <Field
-                  label="Website URL"
-                  required
-                  type="url"
-                  inputMode="url"
-                  placeholder="https://example.com"
-                  value={websiteUrl}
-                  onChange={(e) => {
-                    setWebsiteUrl(e.target.value);
-                    if (fieldErrors.websiteUrl) setFieldErrors((f) => ({ ...f, websiteUrl: '' }));
-                  }}
-                  disabled={submitting}
-                  helperText="The site we'll analyze to build your content strategy."
-                />
-                {fieldErrors.websiteUrl && <p className="text-sm text-red-600 -mt-3">{fieldErrors.websiteUrl}</p>}
+                <div>
+                  <Field
+                    label="Website URL"
+                    required
+                    type="url"
+                    inputMode="url"
+                    placeholder="https://example.com"
+                    value={websiteUrl}
+                    onChange={(e) => {
+                      setWebsiteUrl(e.target.value);
+                      if (fieldErrors.websiteUrl) setFieldErrors((f) => ({ ...f, websiteUrl: '' }));
+                    }}
+                    disabled={submitting}
+                    helperText="The site we'll analyze to build your content strategy."
+                  />
+                  <InlineError>{fieldErrors.websiteUrl}</InlineError>
+                </div>
 
                 <Field
                   label="Company name (optional)"
@@ -306,44 +314,22 @@ export default function PseoAgentSetup() {
                 />
               </div>
 
-              <div className="border-t border-slate-100 pt-5">
-                <div className="flex items-center gap-2 mb-1">
-                  <Sparkles className="w-4 h-4 text-indigo-600" />
-                  <span className="block text-sm font-medium text-slate-700">AI model</span>
-                </div>
-                <p className="text-xs text-slate-500 mb-3">
+              <div className="border-t border-slate-100 pt-6">
+                <SectionLabel icon={Sparkles}>AI model</SectionLabel>
+                <p className="text-xs text-slate-500 mb-3 -mt-2">
                   Choose which AI powers keyword planning, research, and content generation for this website. You can
                   change this later from the project's connections page.
                 </p>
-                <div className="flex flex-wrap gap-2 mb-3">
-                  {aiProviders.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => handleSelectAiProvider(p.id)}
-                      className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors disabled:opacity-50 ${
-                        aiProvider === p.id
-                          ? 'bg-indigo-600 border-indigo-600 text-white'
-                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      {p.label}
-                      <span className={`ml-1.5 inline-block w-1.5 h-1.5 rounded-full ${p.keyConfigured ? 'bg-emerald-400' : 'bg-slate-300'}`} />
-                    </button>
-                  ))}
-                </div>
-                {aiProvider === 'openai' && (
-                  <p className="text-xs text-emerald-600 mb-3">Recommended for current testing.</p>
-                )}
+                <SegmentedControl options={aiProviderOptions} value={aiProvider} onChange={handleSelectAiProvider} disabled={submitting} />
+                {aiProvider === 'openai' && <p className="text-xs text-success mt-2.5">Recommended for current testing.</p>}
                 {aiProvider === 'claude' && (
-                  <p className="text-xs text-amber-600 mb-3">
+                  <p className="text-xs text-warning mt-2.5">
                     Currently unavailable — the connected Anthropic account has no API credits. You can still select
                     it; generation will fail until credits are restored.
                   </p>
                 )}
                 {selectedProviderEntry?.models?.length > 1 && (
-                  <div className="max-w-xs">
+                  <div className="max-w-xs mt-3">
                     <Field as="select" label="Model" value={aiModel} onChange={(e) => setAiModel(e.target.value)} disabled={submitting}>
                       {selectedProviderEntry.models.map((m) => (
                         <option key={m.id} value={m.id}>
@@ -355,131 +341,117 @@ export default function PseoAgentSetup() {
                 )}
               </div>
 
-              <div className="border-t border-slate-100 pt-5">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="block text-sm font-medium text-slate-700">Publishing method</span>
+              <div className="border-t border-slate-100 pt-6">
+                <div className="flex items-center justify-between mb-3">
+                  <SectionLabel icon={Rocket}>Publishing method</SectionLabel>
                   <ConnectionBadge state={connectionState} />
                 </div>
-                <p className="text-xs text-slate-500 mb-3">
+                <p className="text-xs text-slate-500 mb-3 -mt-2">
                   Pick exactly one destination. Only its credentials are needed — nothing else is required.
                 </p>
-                <div className="flex flex-wrap gap-2 mb-4">
-                  {PUBLISH_METHOD_OPTIONS.map((m) => (
-                    <button
-                      key={m.value}
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => handleSelectMethod(m.value)}
-                      className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors disabled:opacity-50 ${
-                        publishMethod === m.value
-                          ? 'bg-indigo-600 border-indigo-600 text-white'
-                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
+                <SegmentedControl options={PUBLISH_METHOD_OPTIONS} value={publishMethod} onChange={handleSelectMethod} disabled={submitting} />
+
+                <div className="mt-4">
+                  {publishMethod === 'github' && (
+                    <div>
+                      <div className="flex items-center gap-2 mb-3">
+                        <GitBranch className="w-4 h-4 text-slate-700" />
+                        <span className="text-xs text-slate-500">
+                          Where generated pages get committed. Connect a repository you have write access to — we
+                          verify access when you click Analyze, before anything is saved.
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <Field
+                            label="Repository owner / org"
+                            placeholder="acme-inc"
+                            value={owner}
+                            onChange={(e) => {
+                              setOwner(e.target.value);
+                              if (fieldErrors.owner) setFieldErrors((f) => ({ ...f, owner: '' }));
+                            }}
+                            disabled={submitting}
+                          />
+                          <InlineError>{fieldErrors.owner}</InlineError>
+                        </div>
+                        <div>
+                          <Field
+                            label="Repository name"
+                            placeholder="acme-website"
+                            value={repo}
+                            onChange={(e) => {
+                              setRepo(e.target.value);
+                              if (fieldErrors.repo) setFieldErrors((f) => ({ ...f, repo: '' }));
+                            }}
+                            disabled={submitting}
+                          />
+                          <InlineError>{fieldErrors.repo}</InlineError>
+                        </div>
+                      </div>
+
+                      <div className="mt-3">
+                        <Field
+                          label="Branch (optional)"
+                          placeholder="main"
+                          value={branch}
+                          onChange={(e) => setBranch(e.target.value)}
+                          disabled={submitting}
+                          helperText="Leave blank to use the repository's default branch."
+                        />
+                      </div>
+
+                      <div className="mt-3">
+                        <Field
+                          label="GitHub personal access token"
+                          type="password"
+                          autoComplete="off"
+                          placeholder="ghp_…"
+                          value={githubToken}
+                          onChange={(e) => {
+                            setGithubToken(e.target.value);
+                            if (fieldErrors.token) setFieldErrors((f) => ({ ...f, token: '' }));
+                          }}
+                          disabled={submitting}
+                          helperText="Needs Contents: Read and write on this repository. Stored encrypted, never shown again."
+                        />
+                        <InlineError>{fieldErrors.token}</InlineError>
+                      </div>
+                      <p className="flex items-center gap-1.5 text-xs text-slate-400 mt-3">
+                        <KeyRound className="w-3.5 h-3.5" /> Your token is encrypted on our server and is never sent
+                        back to any browser once saved.
+                      </p>
+                    </div>
+                  )}
+
+                  {publishMethod !== 'github' && (
+                    <div>
+                      <div className="flex items-center gap-2 mb-3">
+                        <Server className="w-4 h-4 text-slate-700" />
+                        <span className="text-xs text-slate-500">
+                          Pages are generated and published directly to this destination — connect the account you
+                          want them to go live on.
+                        </span>
+                      </div>
+                      <DeploymentMethodFields
+                        method={publishMethod}
+                        onMethodChange={setPublishMethod}
+                        forms={deployForms}
+                        onFieldChange={handleDeployFieldChange}
+                        disabled={submitting}
+                        showMethodPicker={false}
+                      />
+                      <p className="flex items-center gap-1.5 text-xs text-slate-400 mt-3">
+                        <KeyRound className="w-3.5 h-3.5" /> Your credentials are encrypted on our server and are never
+                        sent back to any browser once saved.
+                      </p>
+                    </div>
+                  )}
+                  {fieldErrors.method && <p className="text-xs text-danger mt-2">{fieldErrors.method}</p>}
                 </div>
-
-                {publishMethod === 'github' && (
-                  <div>
-                    <div className="flex items-center gap-2 mb-3">
-                      <GitBranch className="w-4 h-4 text-slate-700" />
-                      <span className="text-xs text-slate-500">
-                        Where generated pages get committed. Connect a repository you have write access to — we
-                        verify access when you click Analyze, before anything is saved.
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <Field
-                          label="Repository owner / org"
-                          placeholder="acme-inc"
-                          value={owner}
-                          onChange={(e) => {
-                            setOwner(e.target.value);
-                            if (fieldErrors.owner) setFieldErrors((f) => ({ ...f, owner: '' }));
-                          }}
-                          disabled={submitting}
-                        />
-                        {fieldErrors.owner && <p className="text-xs text-red-600 mt-1">{fieldErrors.owner}</p>}
-                      </div>
-                      <div>
-                        <Field
-                          label="Repository name"
-                          placeholder="acme-website"
-                          value={repo}
-                          onChange={(e) => {
-                            setRepo(e.target.value);
-                            if (fieldErrors.repo) setFieldErrors((f) => ({ ...f, repo: '' }));
-                          }}
-                          disabled={submitting}
-                        />
-                        {fieldErrors.repo && <p className="text-xs text-red-600 mt-1">{fieldErrors.repo}</p>}
-                      </div>
-                    </div>
-
-                    <div className="mt-3">
-                      <Field
-                        label="Branch (optional)"
-                        placeholder="main"
-                        value={branch}
-                        onChange={(e) => setBranch(e.target.value)}
-                        disabled={submitting}
-                        helperText="Leave blank to use the repository's default branch."
-                      />
-                    </div>
-
-                    <div className="mt-3">
-                      <Field
-                        label="GitHub personal access token"
-                        type="password"
-                        autoComplete="off"
-                        placeholder="ghp_…"
-                        value={githubToken}
-                        onChange={(e) => {
-                          setGithubToken(e.target.value);
-                          if (fieldErrors.token) setFieldErrors((f) => ({ ...f, token: '' }));
-                        }}
-                        disabled={submitting}
-                        helperText="Needs Contents: Read and write on this repository. Stored encrypted, never shown again."
-                      />
-                      {fieldErrors.token && <p className="text-xs text-red-600 mt-1">{fieldErrors.token}</p>}
-                    </div>
-                    <p className="flex items-center gap-1.5 text-xs text-slate-400 mt-2">
-                      <KeyRound className="w-3.5 h-3.5" /> Your token is encrypted on our server and is never sent
-                      back to any browser once saved.
-                    </p>
-                  </div>
-                )}
-
-                {publishMethod !== 'github' && (
-                  <div>
-                    <div className="flex items-center gap-2 mb-3">
-                      <Server className="w-4 h-4 text-slate-700" />
-                      <span className="text-xs text-slate-500">
-                        Pages are generated and published directly to this destination — connect the account you
-                        want them to go live on.
-                      </span>
-                    </div>
-                    <DeploymentMethodFields
-                      method={publishMethod}
-                      onMethodChange={setPublishMethod}
-                      forms={deployForms}
-                      onFieldChange={handleDeployFieldChange}
-                      disabled={submitting}
-                      showMethodPicker={false}
-                    />
-                    <p className="flex items-center gap-1.5 text-xs text-slate-400 mt-2">
-                      <KeyRound className="w-3.5 h-3.5" /> Your credentials are encrypted on our server and are never
-                      sent back to any browser once saved.
-                    </p>
-                  </div>
-                )}
-                {fieldErrors.method && <p className="text-xs text-red-600 mt-2">{fieldErrors.method}</p>}
               </div>
 
-              <div className="border-t border-slate-100 pt-5 max-w-[12rem]">
+              <div className="border-t border-slate-100 pt-6 max-w-[12rem]">
                 <Field
                   as="select"
                   label="Number of pages to generate"
@@ -493,13 +465,13 @@ export default function PseoAgentSetup() {
                     </option>
                   ))}
                 </Field>
-                <p className="text-xs text-slate-400 mt-1.5">
+                <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
                   Pages publish one at a time — each one confirmed live before the next starts. If a page fails, it's
                   marked with the reason and the run continues with the rest.
                 </p>
               </div>
 
-              {status === 'error' && serverError && <p className="text-sm text-red-600">{serverError}</p>}
+              {status === 'error' && serverError && <Alert tone="danger">{serverError}</Alert>}
 
               <Button type="submit" size="lg" loading={status === 'loading'} disabled={submitting} fullWidth>
                 {status === 'loading' ? 'Analyzing…' : 'Analyze Website'}

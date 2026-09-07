@@ -1,16 +1,18 @@
+// Solid-tint status pills — same tone names/prop contract as before
+// (callers derive `tone` from whatever shape their own status data happens
+// to be in), refined with a hairline ring so a pill reads as a distinct
+// object against a white card rather than a flat color patch.
 const TONES = {
-  live: 'bg-emerald-100 text-emerald-700',
-  failed: 'bg-red-100 text-red-700',
-  running: 'bg-amber-100 text-amber-700',
-  neutral: 'bg-slate-100 text-slate-600',
-  approved: 'bg-indigo-100 text-indigo-700',
+  live: 'bg-success-soft text-success ring-1 ring-inset ring-emerald-600/15',
+  failed: 'bg-danger-soft text-danger ring-1 ring-inset ring-red-600/15',
+  running: 'bg-warning-soft text-warning ring-1 ring-inset ring-amber-600/15',
+  neutral: 'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-500/10',
+  approved: 'bg-accent-soft text-accent ring-1 ring-inset ring-accent/15',
 };
 
-// Generalized status pill — callers derive `tone` from whatever shape their
-// own status data happens to be in.
 export default function Badge({ tone = 'neutral', children, className = '' }) {
   return (
-    <span className={`inline-flex items-center text-xs font-medium px-2 py-0.5 rounded-full ${TONES[tone]} ${className}`}>
+    <span className={`inline-flex items-center text-xs font-medium px-2 py-0.5 rounded-full whitespace-nowrap ${TONES[tone]} ${className}`}>
       {children}
     </span>
   );

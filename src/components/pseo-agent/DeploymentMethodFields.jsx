@@ -1,4 +1,5 @@
 import Field from '../ui/Field.jsx';
+import SegmentedControl from '../ui/SegmentedControl.jsx';
 
 // Shared "pick a hosting/deployment method, then fill in its credential
 // fields" building block — used identically by PublishTargetsSection.jsx
@@ -90,25 +91,7 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
 
   return (
     <div className="space-y-3">
-      {showMethodPicker && (
-        <div className="flex flex-wrap gap-2">
-          {DEPLOYMENT_METHODS.map((m) => (
-            <button
-              key={m.value}
-              type="button"
-              disabled={disabled}
-              onClick={() => onMethodChange(m.value)}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors disabled:opacity-50 ${
-                method === m.value
-                  ? 'bg-indigo-600 border-indigo-600 text-white'
-                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {m.label}
-            </button>
-          ))}
-        </div>
-      )}
+      {showMethodPicker && <SegmentedControl options={DEPLOYMENT_METHODS} value={method} onChange={onMethodChange} disabled={disabled} />}
 
       {method === 'vercel' && (
         <div className="space-y-2">

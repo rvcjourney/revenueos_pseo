@@ -1,43 +1,42 @@
 import { Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Activity, Rocket, Globe, ChevronsLeft, ChevronsRight, Bot } from 'lucide-react';
+import { LayoutDashboard, Activity, Rocket, Globe, ChevronsLeft, ChevronsRight, Sparkles } from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth.js';
 
 // The persistent left navigation. Two sections:
-// - Global (always shown): Dashboard — the project list. "Dashboard" and
-//   "Websites" collapse into this one link deliberately, not two — both
-//   would show the exact same list today (there's no separate aggregate-
-//   stats overview vs. website-list distinction in this product yet), and a
-//   second link pointing at the identical page would just be a confusing
-//   duplicate.
+// - Global (always shown): Dashboard — the project list.
 // - Project-scoped (only when `project` is given): the "PSEO" section,
-//   Agent Activity + Published Pages + Publishing. Agent Activity/Publishing
-//   are the same two destinations the old header tabs pointed at, just
-//   relocated; Published Pages is a later addition — a read-only list of
-//   every page a publish has actually completed for, independent of
-//   whichever run/batch produced it. Setup/Review are deliberately NOT here
-//   — they're a one-time wizard flow for adding a new website (Setup ->
-//   Review -> Run), never something you revisit for a website that already
-//   exists, so a permanent sidebar link for them would either do nothing
-//   useful or need to mean something different depending on when you
-//   clicked it.
+//   Agent Activity + Published Pages + Publishing. Setup/Review are
+//   deliberately NOT here — see the original comment history; unchanged
+//   from before this visual pass.
 //
-// Visual redesign (Lovable reference, PSEO Agent shell pass): logo lockup
-// moved here from the old single dark header (PseoAgentLayout.jsx now
-// renders a separate light Topbar instead) so the sidebar is a
-// self-contained brand+nav unit; active items get a left accent bar; the
-// collapse toggle moved to a footer row with its own label, matching the
-// reference's own composition. Every `to`/route/prop below is unchanged —
-// this file's external contract (props, links) is identical to before.
+// Reference pass 2 (seo-scale-agent.lovable.app — a Lovable mockup of this
+// exact product, now the authoritative visual target): back to a dark
+// sidebar with a SOLID-fill active item (not a subtle wash), matching that
+// reference exactly — the SEMrush pass's light-sidebar direction is
+// superseded here. The reference's sidebar footer also grounds a "who's
+// logged in" row below the nav; reused here as a read-only identity line
+// (name + avatar, real data via useAuth — no dropdown here, sign-out stays
+// on the topbar's UserProfileMenu, so there's exactly one interactive
+// account menu, not two). The reference's own footer also shows a "247
+// credits" chip and a fabricated "Starter plan" label — both are invented
+// numbers with no backing system in this app (see CreditsBadge.jsx's own
+// comment), so neither is reproduced here.
+function initialsFor(user) {
+  const name = user?.user_metadata?.full_name?.trim();
+  if (name) return name[0].toUpperCase();
+  return (user?.email || '?')[0].toUpperCase();
+}
+
 function SidebarLink({ to, icon: Icon, label, active, collapsed, onClick }) {
   return (
     <Link
       to={to}
       onClick={onClick}
       title={collapsed ? label : undefined}
-      className={`group relative flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+      className={`group relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
         collapsed ? 'justify-center px-0' : ''
-      } ${active ? 'bg-sidebar-accent text-sidebar-accent-foreground' : 'text-sidebar-foreground hover:bg-sidebar-border hover:text-sidebar-accent-foreground'}`}
+      } ${active ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-sidebar-foreground hover:bg-white/[0.06] hover:text-white'}`}
     >
-      {active && <span className="absolute left-0 top-1/2 h-6 w-[3px] -translate-y-1/2 rounded-r bg-sidebar-primary" />}
       <Icon className="w-[18px] h-[18px] shrink-0" />
       {!collapsed && <span className="truncate">{label}</span>}
     </Link>
@@ -46,6 +45,7 @@ function SidebarLink({ to, icon: Icon, label, active, collapsed, onClick }) {
 
 export default function Sidebar({ project, activeTab, collapsed, onToggleCollapse, mobileOpen, onCloseMobile }) {
   const location = useLocation();
+  const { user } = useAuth();
   const dashboardActive = location.pathname === '/';
 
   return (
@@ -62,24 +62,24 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
       >
         <div className={`flex h-16 items-center border-b border-sidebar-border px-4 ${collapsed ? 'justify-center px-0' : ''}`}>
           <Link to="/" className="flex items-center gap-2.5 min-w-0">
-            <span className="flex w-9 h-9 shrink-0 items-center justify-center rounded-[10px] bg-gradient-to-br from-indigo-500 to-fuchsia-500 text-white">
-              <Bot className="w-[18px] h-[18px]" />
+            <span className="flex w-9 h-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-white">
+              <Sparkles className="w-[18px] h-[18px]" />
             </span>
             {!collapsed && (
               <span className="leading-tight min-w-0">
-                <span className="block truncate text-sm font-semibold text-sidebar-accent-foreground">PSEO Agent</span>
+                <span className="block truncate text-sm font-semibold text-white tracking-tight">PSEO Agent</span>
                 <span className="block truncate text-[11px] text-sidebar-foreground">AI page builder</span>
               </span>
             )}
           </Link>
         </div>
 
-        <nav className="flex-1 px-2 py-4 space-y-1 overflow-y-auto">
+        <nav className="flex-1 px-2.5 py-4 space-y-0.5 overflow-y-auto">
           <SidebarLink to="/" icon={LayoutDashboard} label="Dashboard" active={dashboardActive} collapsed={collapsed} onClick={onCloseMobile} />
 
           {project && (
             <>
-              <div className={`px-2.5 pt-4 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-sidebar-foreground/70 ${collapsed ? 'text-center' : ''}`}>
+              <div className={`px-2.5 pt-5 pb-2 text-[10px] font-semibold uppercase tracking-wider text-sidebar-foreground/60 ${collapsed ? 'text-center' : ''}`}>
                 {collapsed ? '·' : 'PSEO'}
               </div>
               <SidebarLink
@@ -110,11 +110,11 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
           )}
         </nav>
 
-        <div className="border-t border-sidebar-border p-3">
+        <div className="border-t border-sidebar-border p-2.5 space-y-2">
           <button
             type="button"
             onClick={onToggleCollapse}
-            className={`hidden sm:flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-border hover:text-sidebar-accent-foreground ${
+            className={`hidden sm:flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-white/[0.06] hover:text-white ${
               collapsed ? 'justify-center' : ''
             }`}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
@@ -127,6 +127,22 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
               </>
             )}
           </button>
+
+          {user && (
+            <div className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 ${collapsed ? 'justify-center px-0' : ''}`}>
+              <span className="flex w-7 h-7 shrink-0 items-center justify-center rounded-full bg-white/10 text-xs font-semibold text-white">
+                {initialsFor(user)}
+              </span>
+              {!collapsed && (
+                <span className="min-w-0">
+                  <span className="block truncate text-xs font-medium text-white">{user.user_metadata?.full_name || user.email}</span>
+                  {user.user_metadata?.full_name && (
+                    <span className="block truncate text-[11px] text-sidebar-foreground">{user.email}</span>
+                  )}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </aside>
     </>

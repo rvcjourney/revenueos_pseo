@@ -21,8 +21,46 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      # A second, harder line of defense on top of the "Build frontend" step
+      # below actually wiring these in: if either secret is ever missing or
+      # empty (never configured, deleted, renamed), THIS step fails the
+      # whole workflow outright, before npm run build ever runs — so the
+      # worst case becomes "deploy never happens, CI shows a clear red X,"
+      # never "a broken bundle reaches production." That distinction is the
+      # entire lesson of the incident described below: the first version of
+      # this workflow had no such guard, so a missing secret produced a
+      # build that succeeded and deployed anyway, just with `undefined`
+      # baked in — visitors got a crashed app with no signal anywhere in CI
+      # that something was wrong.
+      - name: Verify required build secrets are configured
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          missing=""
+          if [ -z "$VITE_SUPABASE_URL" ]; then missing="$missing VITE_SUPABASE_URL"; fi
+          if [ -z "$VITE_SUPABASE_ANON_KEY" ]; then missing="$missing VITE_SUPABASE_ANON_KEY"; fi
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required repository secret(s):$missing — add them under Settings > Secrets and variables > Actions before this workflow can deploy. Without them the build would silently ship with these values undefined, crashing the app for every visitor (see this workflow's own history)."
+            exit 1
+          fi
+          echo "Required build secrets are present."
+
+      # Vite bakes every VITE_* var into the built JS at build time (not
+      # runtime) — it reads them from a .env file by default, which is
+      # gitignored and therefore doesn't exist on this fresh runner
+      # checkout. Without these set explicitly here, the build silently
+      # succeeds but produces a bundle with supabaseUrl/anon key baked in as
+      # undefined — a real incident this fixes: the app loaded and then
+      # immediately crashed with "Uncaught Error: supabaseUrl is required."
+      # for every visitor once that bundle reached production. Requires two
+      # NEW repository secrets (VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY) —
+      # see this project's own root .env/client .env for the values to use.
       - name: Build frontend
         run: npm run build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
 
       # dist/ is pure build output — nothing else is ever expected to live
       # there, so --delete is safe and desirable here (it clears out stale

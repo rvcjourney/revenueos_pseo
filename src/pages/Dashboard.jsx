@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Search,
@@ -13,10 +13,13 @@ import {
   FolderKanban,
   Globe,
   Loader2,
+  ListChecks,
+  MoreVertical,
 } from 'lucide-react';
 import { fetchProjects, fetchAutoRunStatus, deleteProject } from '../api.js';
 import { summarizeRunStatus } from '../lib/pseoStatus.js';
 import { formatRelativeTime } from '../lib/formatTimestamp.js';
+import { useAuth } from '../hooks/useAuth.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../components/ui/Card.jsx';
 import Button from '../components/ui/Button.jsx';
@@ -24,19 +27,12 @@ import Badge from '../components/ui/Badge.jsx';
 import Skeleton from '../components/ui/Skeleton.jsx';
 import StatCard from '../components/ui/StatCard.jsx';
 import ActivityFeed from '../components/ui/ActivityFeed.jsx';
+import ProgressBar from '../components/ui/ProgressBar.jsx';
 
-// How often the dashboard refreshes each project's status while at least
-// one is still running — cheap (one GET per project, already-established
-// polling cadence elsewhere in this app is 4s for a single active run; this
-// is a coarser, N-project view, so a longer interval is the right trade).
 const REFRESH_MS = 8000;
+const ONE_DAY_MS = 86400000;
 
-// generation_status -> { tone, verb } for the activity feed and per-card
-// page counts below. "In progress" intentionally groups every non-terminal
-// state together — the dashboard is a glance view, not a debug console;
-// PseoAgentRun.jsx (the per-project page) is where the exact stage matters.
 const IN_PROGRESS_STATUSES = new Set(['queued', 'generating', 'publishing', 'verifying']);
-const FAILED_STATUSES = new Set(['failed', 'verification_failed']);
 
 const ACTIVITY_META = {
   live: { tone: 'success', verb: 'went live' },
@@ -54,16 +50,15 @@ const ACTIVITY_META = {
 // for the status badges — no new API calls. Each entry contributes exactly
 // ONE item reflecting its CURRENT real status + real timestamp (there is no
 // historical event log in this app, so this is "what's true right now,
-// sorted by when it became true," not a fabricated audit trail — every
-// piece of it traces back to a real stored column). Capped to the 8 most
-// recent so this stays a glance view, not a second full page list.
+// sorted by when it became true," not a fabricated audit trail). Capped to
+// the 8 most recent so this stays a glance view, not a second full list.
 function buildActivityItems(projects, statuses) {
   const items = [];
   for (const project of projects) {
     const entries = statuses[project.id]?.entries || [];
     for (const entry of entries) {
       const meta = ACTIVITY_META[entry.generation_status];
-      if (!meta) continue; // 'idle'/'approved'/etc. — nothing happened yet, not an activity event
+      if (!meta) continue; // 'idle'/etc. — nothing happened yet, not an activity event
       const time = entry.published_at || entry.verified_at || entry.last_edited_at || entry.created_at;
       if (!time) continue;
       const title = entry.generated_content?.meta?.title || entry.keyword;
@@ -81,13 +76,30 @@ function buildActivityItems(projects, statuses) {
 }
 
 function initialsFor(name) {
-  return (name || '?')
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase())
-    .join('') || '?';
+  return (
+    (name || '?')
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase())
+      .join('') || '?'
+  );
 }
+
+// Real, derived from the logged-in user's own account — never hardcoded.
+function firstNameOf(user) {
+  const fullName = user?.user_metadata?.full_name?.trim();
+  if (fullName) return fullName.split(/\s+/)[0];
+  return (user?.email || 'there').split('@')[0];
+}
+
+function greetingForHour(hour) {
+  if (hour < 12) return 'Good morning';
+  if (hour < 18) return 'Good afternoon';
+  return 'Good evening';
+}
+
+const FULL_DATE_FORMAT = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
 
 const STEPS = [
   { icon: Search, title: 'Analyze your website', description: 'We read your site and figure out what it does, who it serves, and where it already ranks.' },
@@ -96,14 +108,78 @@ const STEPS = [
   { icon: Rocket, title: 'Publish, one at a time', description: 'Each page is generated, published, and confirmed live before the next one starts.' },
 ];
 
-// Front door for a returning user — the multi-project home. Empty state
-// (zero PSEO Agent projects yet) reuses PseoAgentHome.jsx's own pitch
-// content inline, so a brand-new user still gets the same explanation
-// before ever being asked for a website; a non-empty account instead shows
-// the project grid, which is the actual multi-tenant "manage several
-// websites" surface this app didn't have before.
+// Per-card overflow menu — consolidates the two bare icon buttons (create
+// pages / delete) into one kebab menu, matching the reference's pattern.
+// Same two real actions, no new functionality.
+function ProjectCardMenu({ onCreatePages, onDelete }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    function handleClickOutside(e) {
+      if (ref.current && !ref.current.contains(e.target)) setOpen(false);
+    }
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  return (
+    <div className="relative shrink-0" ref={ref} onClick={(e) => e.stopPropagation()}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="text-slate-300 hover:text-slate-600 hover:bg-slate-100 rounded-md p-1 transition-colors"
+        aria-label="Project options"
+      >
+        <MoreVertical className="w-4 h-4" />
+      </button>
+      {open && (
+        <div className="absolute right-0 top-full mt-1 w-44 bg-white rounded-lg shadow-popover border border-slate-200 z-20 overflow-hidden py-1">
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onCreatePages();
+            }}
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <FilePlus2 className="w-3.5 h-3.5" /> Create new pages
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onDelete();
+            }}
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-danger hover:bg-danger-soft"
+          >
+            <Trash2 className="w-3.5 h-3.5" /> Delete website
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Front door for a returning user — the multi-project home.
+//
+// Reference pass 2 (seo-scale-agent.lovable.app — a Lovable mockup of this
+// exact product, the authoritative visual target per "build the frontend
+// like this"): adopts that mockup's personalized greeting, KPI row, and
+// tag/progress project-card anatomy — every number here still traces back
+// to real, already-fetched state (`projects`/`statuses`, the exact same
+// data the previous version already rendered from). Three things visible in
+// that reference are DELIBERATELY not reproduced because nothing backs them
+// in this app: an "Avg SEO score" (no scoring system exists anywhere in this
+// codebase), a "credits remaining" count (no metering/billing exists — see
+// CreditsBadge.jsx), and its 4-tile "Quick Actions" grid (2 of its 4 actions
+// — CSV keyword import, traffic/position analytics — aren't real features
+// here; padding the grid with non-functional tiles just to match the
+// reference's layout would be inventing functionality, so it's left out
+// rather than faked).
 export default function Dashboard() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [projects, setProjects] = useState(null); // null = loading
   const [statuses, setStatuses] = useState({});
   const [loadError, setLoadError] = useState('');
@@ -118,10 +194,8 @@ export default function Dashboard() {
         if (cancelled) return;
         // This Supabase project is shared with the separate Landing Page
         // Builder app — source_url is only ever set by THIS app's own
-        // project-creation routes (POST /external-projects,
-        // POST /analyze-and-run), never by the main pipeline, so filtering
-        // on it is what keeps that product's projects out of this
-        // dashboard entirely.
+        // project-creation routes, so filtering on it keeps that product's
+        // projects out of this dashboard entirely.
         setProjects((all || []).filter((p) => p.source_url));
       })
       .catch((err) => !cancelled && setLoadError(err.message));
@@ -146,9 +220,6 @@ export default function Dashboard() {
       if (cancelled) return;
       const next = Object.fromEntries(results);
       setStatuses(next);
-      // Keep refreshing only while at least one project is actively
-      // running — an idle account shouldn't poll forever in the
-      // background.
       const anyRunning = Object.values(next).some((s) => s?.running);
       if (anyRunning) timer = setTimeout(refresh, REFRESH_MS);
     }
@@ -178,22 +249,8 @@ export default function Dashboard() {
     }
   }
 
-  // Every number below is derived from `projects`/`statuses` — the exact
-  // same state the existing project-card grid already renders from, no new
-  // fetches. `statuses[id].entries` only ever holds the project's LATEST
-  // plan (GET /auto-run-status/:projectId's own documented scope, api.js) —
-  // the same scope the existing per-card status badge already uses, so this
-  // doesn't introduce a new inconsistency, just extends the one that
-  // already existed. There is deliberately no "SEO/quality score" or
-  // "credits used" tile here — neither is backed by any real stored data in
-  // this app today (validatePage()'s score is computed and discarded at
-  // publish time, never persisted; credits/usage metering doesn't exist,
-  // see CreditsBadge.jsx's own comment) — showing either would mean
-  // inventing a number.
-  // `projects` is null while the initial fetch is still in flight — these
-  // hooks run on every render regardless (React's rules of hooks: they
-  // can't sit after the early `if (projects === null) return` below), so
-  // every callback here must tolerate a null `projects` on its own.
+  const now = Date.now();
+
   const liveCount = useMemo(
     () => (projects || []).reduce((sum, p) => sum + (statuses[p.id]?.entries || []).filter((e) => e.generation_status === 'live').length, 0),
     [projects, statuses]
@@ -202,19 +259,55 @@ export default function Dashboard() {
     () => (projects || []).reduce((sum, p) => sum + (statuses[p.id]?.entries || []).filter((e) => IN_PROGRESS_STATUSES.has(e.generation_status)).length, 0),
     [projects, statuses]
   );
+  // "Needs review" — entries sitting at 'idle' (planned, never finalized at
+  // the mandatory keyword-review gate). Scope note: fetchAutoRunStatus only
+  // returns each project's LATEST plan, so an older still-unreviewed plan
+  // sitting behind a newer already-actioned one wouldn't be counted here —
+  // an honest approximation from data already on hand, not a fabricated
+  // number.
+  const needsReviewCount = useMemo(
+    () => (projects || []).reduce((sum, p) => sum + (statuses[p.id]?.entries || []).filter((e) => e.generation_status === 'idle').length, 0),
+    [projects, statuses]
+  );
+  // Real trend deltas — a count of real rows whose real timestamp falls
+  // inside the last 7 days. Never a fabricated percentage.
+  const newProjectsThisWeek = useMemo(
+    () => (projects || []).filter((p) => p.created_at && now - new Date(p.created_at).getTime() < 7 * ONE_DAY_MS).length,
+    [projects, now]
+  );
+  const newLivePagesThisWeek = useMemo(
+    () =>
+      (projects || []).reduce(
+        (sum, p) =>
+          sum +
+          (statuses[p.id]?.entries || []).filter(
+            (e) => e.generation_status === 'live' && e.published_at && now - new Date(e.published_at).getTime() < 7 * ONE_DAY_MS
+          ).length,
+        0
+      ),
+    [projects, statuses, now]
+  );
   const statsLoaded = Object.keys(statuses).length > 0;
   const activityItems = useMemo(() => buildActivityItems(projects || [], statuses), [projects, statuses]);
 
   if (projects === null) {
     return (
       <PseoAgentLayout showNewLink={false}>
-        <main className="max-w-5xl mx-auto px-4 sm:px-6 py-10">
+        <main className="max-w-6xl mx-auto px-4 sm:px-6 py-10">
           {loadError ? (
-            <p className="text-sm text-red-600">{loadError}</p>
+            <p className="text-sm text-danger">{loadError}</p>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Skeleton className="h-32 rounded-2xl" />
-              <Skeleton className="h-32 rounded-2xl" />
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                <Skeleton className="h-24 rounded-2xl" />
+                <Skeleton className="h-24 rounded-2xl" />
+                <Skeleton className="h-24 rounded-2xl" />
+                <Skeleton className="h-24 rounded-2xl" />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Skeleton className="h-40 rounded-2xl" />
+                <Skeleton className="h-40 rounded-2xl" />
+              </div>
             </div>
           )}
         </main>
@@ -226,13 +319,14 @@ export default function Dashboard() {
     return (
       <PseoAgentLayout showNewLink={false}>
         <main>
-          <div className="bg-gradient-to-b from-slate-950 to-slate-900 text-white">
-            <div className="max-w-3xl mx-auto px-4 sm:px-6 py-20 sm:py-28 text-center">
-              <div className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-300 bg-indigo-500/10 border border-indigo-400/20 rounded-full px-3 py-1 mb-6">
+          <div className="bg-ink text-white relative overflow-hidden">
+            <div className="absolute -top-32 -right-24 w-[28rem] h-[28rem] rounded-full bg-accent/10 blur-3xl" />
+            <div className="relative max-w-3xl mx-auto px-4 sm:px-6 py-20 sm:py-28 text-center">
+              <div className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-200 bg-white/5 border border-white/10 rounded-full px-3 py-1 mb-6">
                 <Sparkles className="w-3 h-3" /> Programmatic SEO, on autopilot
               </div>
-              <h1 className="text-4xl sm:text-5xl font-semibold tracking-tight mb-5">PSEO Agent</h1>
-              <p className="text-lg text-slate-300 max-w-xl mx-auto mb-10">
+              <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight mb-5">PSEO Agent</h1>
+              <p className="text-lg text-slate-300 max-w-xl mx-auto mb-10 leading-relaxed">
                 Analyze your website, build a programmatic SEO strategy, and publish keyword-targeted pages
                 automatically — one at a time, each one verified live before the next begins.
               </p>
@@ -247,8 +341,8 @@ export default function Dashboard() {
               {STEPS.map((step, i) => (
                 <Card key={step.title} className="relative">
                   <span className="absolute top-4 right-4 text-xs font-medium text-slate-300">{i + 1}</span>
-                  <div className="w-9 h-9 rounded-lg bg-indigo-50 flex items-center justify-center mb-3">
-                    <step.icon className="w-4.5 h-4.5 text-indigo-600" />
+                  <div className="w-9 h-9 rounded-lg bg-accent-soft flex items-center justify-center mb-3">
+                    <step.icon className="w-4.5 h-4.5 text-accent" />
                   </div>
                   <h3 className="text-sm font-semibold text-slate-900 mb-1">{step.title}</h3>
                   <p className="text-xs text-slate-500 leading-relaxed">{step.description}</p>
@@ -256,7 +350,7 @@ export default function Dashboard() {
               ))}
             </div>
             <Card className="mt-6 flex items-start gap-3">
-              <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-4.5 h-4.5 text-success shrink-0 mt-0.5" />
               <p className="text-sm text-slate-600">
                 <span className="font-medium text-slate-900">No page goes live without proof.</span> Every publish is
                 independently checked at its real public URL before we ever call it live.
@@ -271,11 +365,21 @@ export default function Dashboard() {
   return (
     <PseoAgentLayout showNewLink={false}>
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-10">
-        <div className="flex items-center justify-between gap-4 mb-6">
+        <div className="flex items-start justify-between gap-4 mb-7 flex-wrap">
           <div>
-            <h1 className="text-xl font-semibold text-slate-900">Your websites</h1>
-            <p className="text-sm text-slate-500 mt-0.5">
-              {projects.length} website{projects.length === 1 ? '' : 's'} under management
+            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+              {greetingForHour(new Date().getHours())}, {firstNameOf(user)} 👋
+            </h1>
+            <p className="text-sm text-slate-500 mt-1">
+              {new Intl.DateTimeFormat(undefined, FULL_DATE_FORMAT).format(new Date())}
+              {statsLoaded && needsReviewCount > 0 && (
+                <>
+                  {' · '}
+                  <span className="text-warning font-medium">
+                    {needsReviewCount} page{needsReviewCount === 1 ? '' : 's'} need{needsReviewCount === 1 ? 's' : ''} your review
+                  </span>
+                </>
+              )}
             </p>
           </div>
           <Button onClick={() => navigate('/setup')}>
@@ -283,126 +387,130 @@ export default function Dashboard() {
           </Button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-          <StatCard icon={FolderKanban} label="Total projects" value={projects.length} tone="primary" />
-          <StatCard icon={Globe} label="Pages live" value={statsLoaded ? liveCount : null} tone="success" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+          <StatCard
+            icon={FolderKanban}
+            label="Total websites"
+            value={projects.length}
+            trend={newProjectsThisWeek > 0 ? `${newProjectsThisWeek} this week` : null}
+            tone="primary"
+          />
+          <StatCard
+            icon={Globe}
+            label="Pages live"
+            value={statsLoaded ? liveCount : null}
+            trend={newLivePagesThisWeek > 0 ? `${newLivePagesThisWeek} this week` : null}
+            tone="success"
+          />
           <StatCard icon={Loader2} label="Pages in progress" value={statsLoaded ? inProgressCount : null} tone="warning" />
+          <StatCard icon={ListChecks} label="Need your review" value={statsLoaded ? needsReviewCount : null} tone="primary" />
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {projects.map((project) => {
-            const { label, tone } = summarizeRunStatus(statuses[project.id]);
-            const entries = statuses[project.id]?.entries || [];
-            const liveEntryCount = entries.filter((e) => e.generation_status === 'live').length;
-            const lastActivityTime = entries.reduce((latest, e) => {
-              const t = e.published_at || e.last_edited_at || e.created_at;
-              return t && (!latest || new Date(t) > new Date(latest)) ? t : latest;
-            }, null) || project.created_at;
-            return (
-              <Card
-                key={project.id}
-                className="cursor-pointer hover:border-indigo-200 hover:shadow-md transition-all"
-                onClick={() => navigate(`/projects/${project.id}`)}
-              >
-                <div className="flex items-start justify-between gap-3 mb-2">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <span className="flex w-9 h-9 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-fuchsia-500 text-xs font-semibold text-white">
-                      {initialsFor(project.company_name)}
-                    </span>
-                    <div className="min-w-0">
-                      <h2 className="text-sm font-semibold text-slate-900 truncate">{project.company_name}</h2>
-                      {project.source_url && (
-                        <p className="text-xs text-slate-400 truncate">{project.source_url.replace(/^https?:\/\//, '')}</p>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <Badge tone={tone}>{label}</Badge>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigate(`/projects/${project.id}/add-pages`);
-                      }}
-                      className="text-slate-300 hover:text-indigo-600"
-                      aria-label="Create new pages for this website"
-                      title="Create new pages"
-                    >
-                      <FilePlus2 className="w-3.5 h-3.5" />
-                    </button>
-                    {confirmingId === project.id ? (
-                      <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          disabled={deletingId === project.id}
-                          onClick={() => handleDelete(project.id)}
-                          className="text-xs font-medium text-red-600 hover:text-red-700 disabled:opacity-50"
-                        >
-                          {deletingId === project.id ? 'Deleting…' : 'Delete?'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deletingId === project.id}
-                          onClick={() => setConfirmingId(null)}
-                          className="text-xs font-medium text-slate-400 hover:text-slate-600 disabled:opacity-50"
-                        >
-                          Cancel
-                        </button>
+          <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4 content-start">
+            {projects.map((project) => {
+              const { label, tone } = summarizeRunStatus(statuses[project.id]);
+              const entries = statuses[project.id]?.entries || [];
+              const liveEntryCount = entries.filter((e) => e.generation_status === 'live').length;
+              const idleEntryCount = entries.filter((e) => e.generation_status === 'idle').length;
+              const awaitingReview = statsLoaded && entries.length > 0 && idleEntryCount === entries.length;
+              const lastActivityTime =
+                entries.reduce((latest, e) => {
+                  const t = e.published_at || e.last_edited_at || e.created_at;
+                  return t && (!latest || new Date(t) > new Date(latest)) ? t : latest;
+                }, null) || project.created_at;
+              return (
+                <Card
+                  key={project.id}
+                  className="group cursor-pointer hover:border-accent/30 hover:shadow-popover transition-all"
+                  onClick={() => navigate(awaitingReview ? `/projects/${project.id}/review` : `/projects/${project.id}`)}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <span className="flex w-9 h-9 shrink-0 items-center justify-center rounded-lg bg-accent text-xs font-semibold text-white">
+                        {initialsFor(project.company_name)}
+                      </span>
+                      <div className="min-w-0 pt-0.5">
+                        <h2 className="text-sm font-semibold text-slate-900 truncate">{project.company_name}</h2>
+                        {project.source_url && (
+                          <p className="text-xs font-mono text-slate-400 truncate">{project.source_url.replace(/^https?:\/\//, '')}</p>
+                        )}
                       </div>
-                    ) : (
+                    </div>
+                    <ProjectCardMenu
+                      onCreatePages={() => navigate(`/projects/${project.id}/add-pages`)}
+                      onDelete={() => setConfirmingId(project.id)}
+                    />
+                  </div>
+
+                  {confirmingId === project.id && (
+                    <div className="flex items-center gap-2 mt-2" onClick={(e) => e.stopPropagation()}>
+                      <span className="text-xs text-slate-500">Delete this website?</span>
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setConfirmingId(project.id);
-                        }}
-                        className="text-slate-300 hover:text-red-600"
-                        aria-label="Delete website"
+                        disabled={deletingId === project.id}
+                        onClick={() => handleDelete(project.id)}
+                        className="text-xs font-medium text-danger hover:text-red-700 disabled:opacity-50"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        {deletingId === project.id ? 'Deleting…' : 'Yes, delete'}
                       </button>
-                    )}
-                  </div>
-                </div>
-                {deleteErrors[project.id] && (
-                  <p className="text-xs text-red-600 mb-2" onClick={(e) => e.stopPropagation()}>
-                    {deleteErrors[project.id]}
-                  </p>
-                )}
-                <p className="text-xs text-slate-500 mt-3">
-                  {liveEntryCount} page{liveEntryCount === 1 ? '' : 's'} live
-                  {lastActivityTime && <> · {formatRelativeTime(lastActivityTime)}</>}
-                </p>
-                <div className="flex items-center justify-between mt-3">
-                  {project.live_url ? (
-                    <a
-                      href={project.live_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      className="text-xs text-slate-500 hover:text-slate-700"
-                    >
-                      {project.live_url.replace(/^https?:\/\//, '')}
-                    </a>
-                  ) : (
-                    <span />
+                      <button
+                        type="button"
+                        disabled={deletingId === project.id}
+                        onClick={() => setConfirmingId(null)}
+                        className="text-xs font-medium text-slate-400 hover:text-slate-600 disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   )}
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600">
-                    Open project <ArrowRight className="w-3 h-3" />
-                  </span>
-                </div>
-              </Card>
-            );
-          })}
-        </div>
+                  {deleteErrors[project.id] && (
+                    <p className="text-xs text-danger mt-2" onClick={(e) => e.stopPropagation()}>
+                      {deleteErrors[project.id]}
+                    </p>
+                  )}
 
-        <div className="lg:col-span-1">
-          <Card>
-            <h2 className="text-sm font-semibold text-slate-900 mb-4">Recent activity</h2>
-            <ActivityFeed items={activityItems} />
-          </Card>
-        </div>
+                  <div className="mt-3">
+                    <Badge tone={tone}>{label}</Badge>
+                  </div>
+
+                  {entries.length > 0 && !awaitingReview && (
+                    <div className="mt-3">
+                      <ProgressBar value={liveEntryCount} max={entries.length} sublabel={`${liveEntryCount} of ${entries.length} pages live`} />
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between mt-3 pt-3 border-t border-slate-100 gap-2">
+                    <div className="min-w-0">
+                      {lastActivityTime && <span className="text-xs text-slate-400 whitespace-nowrap">{formatRelativeTime(lastActivityTime)}</span>}
+                      {project.live_url && (
+                        <a
+                          href={project.live_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="block text-[11px] font-mono text-slate-400 hover:text-accent truncate mt-0.5"
+                        >
+                          {project.live_url.replace(/^https?:\/\//, '')}
+                        </a>
+                      )}
+                    </div>
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-accent shrink-0">
+                      {awaitingReview ? 'Review keywords' : 'Open project'}{' '}
+                      <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
+                    </span>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+
+          <div className="lg:col-span-1">
+            <Card>
+              <h2 className="text-sm font-semibold text-slate-900 mb-4">Recent activity</h2>
+              <ActivityFeed items={activityItems} />
+            </Card>
+          </div>
         </div>
       </main>
     </PseoAgentLayout>

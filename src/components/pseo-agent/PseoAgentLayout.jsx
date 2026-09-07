@@ -11,24 +11,12 @@ import UserProfileMenu from './UserProfileMenu.jsx';
 // Published Pages/Publishing links) plus a light sticky Topbar (project
 // switcher, credits, account menu). Same external prop API as before
 // (children/showNewLink/project/activeTab), so every page that already
-// renders <PseoAgentLayout> needed zero changes for this visual pass. This
-// is a standalone product: no "back to Landing Page Builder" link, no LPB
-// branding, no LPB routes reachable from here.
-//
-// Visual redesign (Lovable reference): the brand lockup that used to live
-// in this file's own dark header moved into Sidebar.jsx (which now owns it
-// at the top of the nav), so this Topbar is now a separate, light,
-// content-area bar — the same two-tier shell shape the reference uses
-// (dark sidebar + light top bar), not a second dark bar stacked under the
-// first. ProjectSwitcher/CreditsBadge are unchanged components, only
-// restyled for a light background (their dropdown panels were already
-// light).
+// renders <PseoAgentLayout> needed zero changes for this visual pass.
 //
 // `project` (optional — {id, company_name, source_url}) is what turns this
 // into "workspace" chrome — see Sidebar.jsx's own comment for exactly which
-// links that adds and why Setup/Review deliberately aren't among them.
-// Pages with no project yet (Setup, the review gate, Dashboard) omit this
-// prop and get the plain global sidebar only.
+// links that adds. Pages with no project yet (Setup, the review gate,
+// Dashboard) omit this prop and get the plain global sidebar only.
 export default function PseoAgentLayout({ children, showNewLink = true, project = null, activeTab = null }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -46,7 +34,7 @@ export default function PseoAgentLayout({ children, showNewLink = true, project 
 
       <div className="flex-1 flex flex-col min-w-0">
         <header className="sticky top-0 z-20 bg-white/85 backdrop-blur border-b border-slate-200">
-          <div className="px-4 sm:px-6 h-16 flex items-center gap-4">
+          <div className="px-4 sm:px-6 h-14 flex items-center gap-4">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
@@ -62,12 +50,13 @@ export default function PseoAgentLayout({ children, showNewLink = true, project 
               {showNewLink && (
                 <Link
                   to="/setup"
-                  className="hidden lg:inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-900 font-medium"
+                  className="hidden lg:inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-900 font-medium transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" /> New strategy
                 </Link>
               )}
               <CreditsBadge />
+              <span className="h-5 w-px bg-slate-200 hidden sm:block" />
               <UserProfileMenu />
             </div>
           </div>
