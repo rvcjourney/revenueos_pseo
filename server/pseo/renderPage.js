@@ -259,7 +259,16 @@ function buildScopedStyleBlock(siteProfile) {
   const cardBgName = findToken(props, ['card', 'color-card', 'muted']);
   const borderName = findToken(props, ['border', 'color-border']);
 
-  const primaryVar = primaryName ? `var(--${primaryName}, var(--color-primary, #2563eb))` : 'var(--color-primary, #2563eb)';
+  // FIX (root cause of "generated pages are always blue," internal
+  // buildable-repo path): this was a hardcoded blue (#2563eb, Tailwind
+  // blue-600) fallback used whenever the site's own theme has no
+  // primary/accent custom property (findToken() above found nothing) —
+  // not a detected brand color, a literal masquerading as one, same class
+  // of bug fixed in staticPageRenderer.js's own accentColor fallbacks.
+  // Changed to a true neutral (zinc-800) for the same reason: a page with
+  // no detected theme color should look deliberately neutral, not
+  // accidentally on-brand for a color the site's theme never actually set.
+  const primaryVar = primaryName ? `var(--${primaryName}, var(--color-primary, #27272a))` : 'var(--color-primary, #27272a)';
   const primaryFgVar = primaryFgName
     ? `var(--${primaryFgName}, var(--color-primary-foreground, #ffffff))`
     : 'var(--color-primary-foreground, #ffffff)';

@@ -382,9 +382,19 @@ export default function Dashboard() {
               )}
             </p>
           </div>
-          <Button onClick={() => navigate('/setup')}>
-            <Plus className="w-4 h-4" /> Add website
-          </Button>
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Distinct from "Add website" below: secondary/outline style +
+                a different icon+verb (Add New Page / create a page on an
+                EXISTING website) so the two are never confused for the same
+                action. Routes into PseoAgentSelectWebsite.jsx (choose which
+                website), not directly into any generation flow. */}
+            <Button variant="secondary" onClick={() => navigate('/add-page')}>
+              <FilePlus2 className="w-4 h-4" /> Add Page
+            </Button>
+            <Button onClick={() => navigate('/setup')}>
+              <Plus className="w-4 h-4" /> Add website
+            </Button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">

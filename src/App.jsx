@@ -4,6 +4,7 @@ import { useAuth } from './hooks/useAuth.js';
 import Login from './pages/Login.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import PseoAgentSetup from './pages/PseoAgentSetup.jsx';
+import PseoAgentSelectWebsite from './pages/PseoAgentSelectWebsite.jsx';
 import PseoAgentAddPages from './pages/PseoAgentAddPages.jsx';
 import PseoAgentReview from './pages/PseoAgentReview.jsx';
 import PseoAgentRun from './pages/PseoAgentRun.jsx';
@@ -22,12 +23,17 @@ function RequireAuth({ children }) {
   return user ? children : <Navigate to="/login" replace />;
 }
 
-// The entire router for this standalone, multi-project product — five PSEO
+// The entire router for this standalone, multi-project product — PSEO
 // Agent routes plus /login. "/" is now the multi-project Dashboard (list +
 // switch between the user's own websites; PseoAgentHome.jsx's old pitch
 // content is folded into Dashboard's own empty state for a brand-new
 // account, so that file is no longer routed to but is left in place, not
 // deleted). No old Landing Page Builder route of any kind.
+// /add-page is the "Add New Page" entry point (Sidebar.jsx/Dashboard.jsx) —
+// deliberately separate from /setup ("Add New Website"): it picks among the
+// user's ALREADY-connected websites (PseoAgentSelectWebsite.jsx, reusing
+// fetchProjects()) and hands off to the existing /projects/:id/add-pages
+// flow below, never creating a new website itself.
 // /projects/:id/review is the mandatory keyword-review gate
 // PseoAgentSetup.jsx navigates to instead of straight to /projects/:id —
 // nothing generates/publishes until the user finalizes their keyword
@@ -50,6 +56,14 @@ export default function App() {
           element={
             <RequireAuth>
               <PseoAgentSetup />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/add-page"
+          element={
+            <RequireAuth>
+              <PseoAgentSelectWebsite />
             </RequireAuth>
           }
         />

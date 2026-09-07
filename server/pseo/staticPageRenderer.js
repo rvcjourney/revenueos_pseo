@@ -175,10 +175,17 @@ function renderFaqJsonLd(faq) {
 // (padding/radius/color/cursor) without the hover animation the other two
 // paths' real stylesheets provide; not worth embedding a <style> tag into
 // post content just for a hover microinteraction.
+// FIX (root cause of "generated pages are always blue," WordPress path):
+// same hardcoded indigo literal as the two static-HTML templates above, but
+// with no override mechanism at all here (renderContentBodyHtml() never
+// receives a siteProfile — see its own comment) — every WordPress-published
+// page's CTA button was unconditionally this exact color regardless of the
+// destination site's real theme/branding. Changed to the same neutral
+// (zinc-800) used everywhere else in this file for consistency.
 const CTA_BUTTON_INLINE_STYLE =
-  'display:inline-block;margin-top:1rem;padding:0.9rem 2.25rem;border-radius:9999px;font-weight:700;font-size:0.9375rem;text-decoration:none;background-color:#4f46e5;color:#fff;cursor:pointer;';
+  'display:inline-block;margin-top:1rem;padding:0.9rem 2.25rem;border-radius:9999px;font-weight:700;font-size:0.9375rem;text-decoration:none;background-color:#27272a;color:#fff;cursor:pointer;';
 const RESOURCE_CTA_BUTTON_INLINE_STYLE =
-  'display:inline-block;padding:0.3rem 0.85rem;margin:0 0.15rem;border-radius:9999px;border:1.5px solid #4f46e5;font-weight:600;font-size:0.9em;line-height:1.5;text-decoration:none;color:#4f46e5;cursor:pointer;';
+  'display:inline-block;padding:0.3rem 0.85rem;margin:0 0.15rem;border-radius:9999px;border:1.5px solid #27272a;font-weight:600;font-size:0.9em;line-height:1.5;text-decoration:none;color:#27272a;cursor:pointer;';
 
 export function buildCtaHtml(cta) {
   if (!cta) return '';
@@ -249,7 +256,19 @@ function buildConclusionHtml(conclusion) {
 const PSEO_BODY_FONT_SIZE = '1.125rem'; // ~18px — a real, noticeable step up from the ~16px browser/theme default
 const PSEO_BODY_LINE_HEIGHT = '1.75';
 const PSEO_CONTENT_INLINE_STYLE = `font-size:${PSEO_BODY_FONT_SIZE};line-height:${PSEO_BODY_LINE_HEIGHT};`;
-const PSEO_PARAGRAPH_INLINE_STYLE = `font-size:${PSEO_BODY_FONT_SIZE} !important;line-height:${PSEO_BODY_LINE_HEIGHT} !important;`;
+// margin-bottom added here (issue: paragraph spacing) alongside the
+// pre-existing font-size/line-height !important rules, same reasoning as
+// both of those: a destination WordPress theme can zero paragraph margin
+// entirely (the exact reset already confirmed on quickicp.com's own
+// stylesheet, a different destination but the same class of theme reset),
+// and a non-!important inline style alone isn't always specific enough to
+// beat a theme's own `.entry-content p` rule.
+const PSEO_PARAGRAPH_INLINE_STYLE = `font-size:${PSEO_BODY_FONT_SIZE} !important;line-height:${PSEO_BODY_LINE_HEIGHT} !important;margin:0 0 1.25rem !important;`;
+// A list item wants a visibly smaller gap than a full paragraph break — the
+// same 1.25rem value here would read as oddly sparse between consecutive
+// <li>s in one list, so this uses the same smaller value the other two
+// templates in this file already use for list-item spacing.
+const PSEO_LIST_ITEM_INLINE_STYLE = `font-size:${PSEO_BODY_FONT_SIZE} !important;line-height:${PSEO_BODY_LINE_HEIGHT} !important;margin:0 0 0.5rem !important;`;
 
 // Applies the scoped body-copy sizing directly to every <p>/<li> in a chunk
 // of already-generated HTML (contentWriter.js's own output — lead/section
@@ -263,7 +282,7 @@ function applyBodyFontSize(html) {
   if (!html) return html;
   return html
     .replace(/<p(\s[^>]*)?>/gi, (match, attrs) => `<p${attrs || ''} style="${PSEO_PARAGRAPH_INLINE_STYLE}">`)
-    .replace(/<li(\s[^>]*)?>/gi, (match, attrs) => `<li${attrs || ''} style="${PSEO_PARAGRAPH_INLINE_STYLE}">`);
+    .replace(/<li(\s[^>]*)?>/gi, (match, attrs) => `<li${attrs || ''} style="${PSEO_LIST_ITEM_INLINE_STYLE}">`);
 }
 
 // Body-only HTML — no <html>/<head>/<style> wrapper, and deliberately NO
@@ -458,16 +477,28 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
     const baseTag = chrome.assetBaseUrl ? `<base href="${escapeHtml(chrome.assetBaseUrl)}/" />` : '';
     // Accent color — matches the destination site's own real brand color
     // (websiteSnapshot.js's detectAccentColor(), always returned as a
-    // normalized "rgb(r, g, b)" string) instead of a generic indigo
-    // default, so the CTA button/hero border never visibly clash with a
-    // site's own header button (confirmed via a real screenshot:
-    // motsb2b.com's real button is red/orange, this template's old
-    // hardcoded button was indigo). Falls back to the original indigo
-    // values whenever no accent color was detected (e.g. quickicp.com,
-    // whose colors are Tailwind-class-based rather than inline color
-    // literals) — same "never invent a color the site doesn't have"
-    // principle renderPage.js already applies to Tailwind config tokens.
-    const accentColor = chrome.accentColor || 'rgb(99, 102, 241)';
+    // normalized "rgb(r, g, b)" string) instead of a generic default, so the
+    // CTA button/hero border never visibly clash with a site's own header
+    // button (confirmed via a real screenshot: motsb2b.com's real button is
+    // red/orange, this template's old hardcoded button was indigo).
+    //
+    // FIX (root cause of "generated pages are always blue," confirmed via a
+    // real project, quickicp.com): detectAccentColor() reads colors from
+    // inline style attributes / literal color values in captured markup —
+    // it has no Tailwind-utility-class parser, so a site whose color comes
+    // from classes like `bg-indigo-600` (quickicp.com does exactly this)
+    // never yields a detected accentColor at all, and every page for that
+    // site fell back to this literal. The fallback itself was the same
+    // indigo-family value ('rgb(99, 102, 241)') every time — a hardcoded
+    // brand-looking color masquerading as a neutral default. Changed to a
+    // true neutral (zinc-800, hue-free — never reads as "blue" or as any
+    // other brand color) so a page with no detected site color looks
+    // deliberately neutral/professional instead of accidentally on-brand
+    // for a color the site never actually chose. This does NOT touch the
+    // detection logic itself (websiteSnapshot.js's detectAccentColor() is
+    // publishing/business logic, out of scope here) — only what this
+    // renderer falls back to when detection legitimately finds nothing.
+    const accentColor = chrome.accentColor || '#27272a';
     const accentColorTint = accentColor.replace(/^rgb\(/, 'rgba(').replace(/\)$/, ', 0.08)');
 
     const html = `<!doctype html>
@@ -486,7 +517,21 @@ ${stylesheetLinks}
      linked stylesheet(s) above already style the captured header/footer,
      and this must never override that (no :root/body-level rules here,
      unlike the fallback template below). */
-  .pseo-generated-content { max-width: 760px; margin: 0 auto; padding: 3rem 1.5rem 4rem; font-size: 1.125rem; line-height: 1.75; }
+  /* FIX (H1 hidden behind the destination site's own header): the captured
+     headerHtml/navHtml above is rendered as a real sibling element directly
+     before this <main>, and on a real site that header is very often
+     position:fixed/sticky in the SITE'S OWN linked stylesheet — confirmed
+     the exact same failure mode renderPage.js already had to fix for
+     internally-hosted pages (see that file's buildContainerStyle(), which
+     uses this same 7rem value for this same reason). The previous 3rem here
+     was never enough clearance for a real fixed header, so the H1 rendered
+     partly or fully underneath it. readSite/websiteSnapshot don't measure a
+     captured header's actual rendered height (no reliable way to do that
+     from markup alone), so — matching renderPage.js's own already-proven
+     fix — this uses a fixed, generous value in the same 7rem range rather
+     than a detected one; on a site whose header is normal-flow (not fixed),
+     this just reads as extra breathing room, not a bug. */
+  .pseo-generated-content { max-width: 760px; margin: 0 auto; padding: 7rem 1.5rem 4rem; font-size: 1.125rem; line-height: 1.75; }
   .pseo-generated-content .pseo-hero { border-left: 3px solid ${accentColor}; padding-left: 1rem; margin-bottom: 2.5rem; }
   /* font-weight is explicit on every heading rule below, not left to the
      browser default — confirmed on a real live page that the destination
@@ -505,6 +550,15 @@ ${stylesheetLinks}
      from this fix the first time — headings/tables were covered, plain <p>
      spacing wasn't. */
   .pseo-generated-content p { margin: 0 0 1.25rem; }
+  /* List spacing — confirmed missing entirely (no rule at all previously):
+     the same destination-site reset that zeroes paragraph margin typically
+     also strips list margin/padding, so a generated <ul>/<ol> ran together
+     with no indent and no gap from surrounding paragraphs. */
+  .pseo-generated-content ul,
+  .pseo-generated-content ol { margin: 0 0 1.25rem; padding-left: 1.5rem; }
+  .pseo-generated-content ul { list-style: disc; }
+  .pseo-generated-content ol { list-style: decimal; }
+  .pseo-generated-content li { margin-bottom: 0.5rem; }
   .pseo-generated-content .pseo-section { margin: 2.5rem 0; }
   .pseo-generated-content .pseo-section h2 { font-size: 1.5rem; font-weight: 700; border-bottom: 2px solid #e2e8f0; padding-bottom: 0.4rem; }
   .pseo-generated-content .pseo-section h3 { font-size: 1.2rem; font-weight: 700; }
@@ -582,8 +636,31 @@ ${renderFaqJsonLd(content.faq)}
      affects paragraphs/lists/FAQ answers/CTA copy — heading sizes are
      completely unaffected by this cascade. */
   body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1e293b; background: #ffffff; font-size: 1.125rem; line-height: 1.75; }
+  /* This fallback template (no captured site chrome to clear, so no extra
+     top padding is needed the way the chrome-wrapped template above needs
+     — see its own comment) never had a top-padding overlap problem; the
+     issue here was paragraph/list spacing, fixed below. */
   .pseo-page { max-width: 760px; margin: 0 auto; padding: 3rem 1.5rem 4rem; }
-  .pseo-hero { border-left: 3px solid #6366f1; padding-left: 1rem; margin-bottom: 2.5rem; }
+  /* FIX: this rule was missing entirely — paragraphs had no explicit margin
+     at all and relied purely on the browser's UA-default <p> spacing, which
+     read as visibly cramped next to this page's deliberately large
+     font-size/line-height. Confirmed as a real gap: the chrome-wrapped
+     template above already had this exact rule, this one never did. */
+  .pseo-page p { margin: 0 0 1.25rem; }
+  .pseo-page ul,
+  .pseo-page ol { margin: 0 0 1.25rem; padding-left: 1.5rem; }
+  .pseo-page ul { list-style: disc; }
+  .pseo-page ol { list-style: decimal; }
+  .pseo-page li { margin-bottom: 0.5rem; }
+  /* FIX (root cause of "generated pages are always blue"): this was a
+     hardcoded indigo literal used unconditionally on EVERY page that falls
+     back to this fully self-contained template (no site branding to match
+     at all, by definition — see usableExternalChrome() above) — not a
+     detected brand color, just a hardcoded default masquerading as one.
+     Changed to a true neutral (zinc-800) so a page with no known site
+     branding looks deliberately neutral/professional rather than
+     accidentally shipping with an indigo/blue theme no one configured. */
+  .pseo-hero { border-left: 3px solid #27272a; padding-left: 1rem; margin-bottom: 2.5rem; }
   .pseo-hero h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); margin: 0 0 1rem; }
   .pseo-section { margin: 2.5rem 0; }
   .pseo-section h2 { font-size: 1.5rem; border-bottom: 2px solid #e2e8f0; padding-bottom: 0.4rem; }
@@ -592,13 +669,13 @@ ${renderFaqJsonLd(content.faq)}
   .faq-item { border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 0.9rem 1.1rem; margin-bottom: 0.75rem; }
   .faq-item summary { cursor: pointer; font-weight: 600; }
   .faq-answer { margin-top: 0.6rem; color: #334155; }
-  .pseo-cta { margin-top: 3rem; padding: 2rem; border-radius: 1rem; background: #eef2ff; text-align: center; }
-  .pseo-cta-button { display: inline-block; margin-top: 1rem; padding: 0.7rem 1.6rem; border-radius: 999px; background: #4f46e5; color: #fff; text-decoration: none; font-weight: 600; cursor: pointer; transition: opacity 0.2s ease; }
+  .pseo-cta { margin-top: 3rem; padding: 2rem; border-radius: 1rem; background: #f4f4f5; text-align: center; }
+  .pseo-cta-button { display: inline-block; margin-top: 1rem; padding: 0.7rem 1.6rem; border-radius: 999px; background: #27272a; color: #fff; text-decoration: none; font-weight: 600; cursor: pointer; transition: opacity 0.2s ease; }
   .pseo-cta-button:hover { opacity: 0.9; }
   .pseo-resource-cta { margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid #e2e8f0; color: #64748b; }
   .pseo-resource-cta p { margin: 0; }
-  .pseo-resource-cta-button { display: inline-block; padding: 0.3rem 0.85rem; margin: 0 0.15rem; border-radius: 999px; border: 1.5px solid #4f46e5; color: #4f46e5; font-weight: 600; font-size: 0.9em; text-decoration: none; cursor: pointer; transition: background-color 0.2s ease, color 0.2s ease; }
-  .pseo-resource-cta-button:hover { background-color: #4f46e5; color: #fff; }
+  .pseo-resource-cta-button { display: inline-block; padding: 0.3rem 0.85rem; margin: 0 0.15rem; border-radius: 999px; border: 1.5px solid #27272a; color: #27272a; font-weight: 600; font-size: 0.9em; text-decoration: none; cursor: pointer; transition: background-color 0.2s ease, color 0.2s ease; }
+  .pseo-resource-cta-button:hover { background-color: #27272a; color: #fff; }
   .pseo-meta { color: #64748b; font-size: 0.85rem; margin-bottom: 0.5rem; }
 </style>
 </head>

@@ -1,5 +1,5 @@
 import { Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Activity, Rocket, Globe, ChevronsLeft, ChevronsRight, Sparkles } from 'lucide-react';
+import { LayoutDashboard, Activity, Rocket, Globe, ChevronsLeft, ChevronsRight, Sparkles, FilePlus2 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth.js';
 
 // The persistent left navigation. Two sections:
@@ -76,6 +76,21 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
 
         <nav className="flex-1 px-2.5 py-4 space-y-0.5 overflow-y-auto">
           <SidebarLink to="/" icon={LayoutDashboard} label="Dashboard" active={dashboardActive} collapsed={collapsed} onClick={onCloseMobile} />
+          {/* "Add New Page" — deliberately its own, clearly-labeled global
+              link, distinct from "Add website"/"New strategy" (which create
+              a brand-new website): this is the entry point for adding
+              another page to a website the user already has. Always visible
+              here (not project-scoped), same reasoning as Dashboard above —
+              reachable from anywhere in the app, not just from a specific
+              project's own pages. */}
+          <SidebarLink
+            to="/add-page"
+            icon={FilePlus2}
+            label="Add New Page"
+            active={location.pathname === '/add-page'}
+            collapsed={collapsed}
+            onClick={onCloseMobile}
+          />
 
           {project && (
             <>
