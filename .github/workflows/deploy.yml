@@ -10,7 +10,67 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Deploy PSEO Agent to VPS via SSH
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      # dist/ is pure build output — nothing else is ever expected to live
+      # there, so --delete is safe and desirable here (it clears out stale
+      # asset files from a previous build, the same cleanup this project's
+      # manual deploys have always done by hand).
+      - name: Deploy built frontend (dist/) to VPS
+        uses: burnett01/rsync-deployments@7.0.2
+        with:
+          switches: -avzr --delete
+          path: dist/
+          remote_path: /var/www/pseo-agent/dist/
+          remote_host: ${{ secrets.VPS_HOST }}
+          remote_user: ${{ secrets.VPS_USER }}
+          remote_key: ${{ secrets.VPS_SSH_KEY }}
+
+      # server/ is NOT synced with --delete, and never will be: unlike
+      # dist/, this directory also holds real production runtime state that
+      # has no equivalent in the git checkout at all — server/.env (real
+      # secrets), server/.env.bak-* (a manual backup from an earlier
+      # incident), and server/node_modules (this workflow's own later step
+      # installs/updates it in place, it does not come from the repo). A
+      # --delete sync would treat every one of those as "extra files not in
+      # the source" and erase them. The --exclude flags below are a second,
+      # explicit layer on top of that (not merely "these happen to be
+      # gitignored so they won't exist in the checkout") — they guarantee
+      # this step can never touch a same-named file on the VPS even if one
+      # ever ends up tracked by accident in the future.
+      - name: Deploy backend source to VPS
+        uses: burnett01/rsync-deployments@7.0.2
+        with:
+          switches: >-
+            -avzr
+            --exclude=.env
+            --exclude=.env.bak-*
+            --exclude=node_modules
+          path: server/
+          remote_path: /var/www/pseo-agent/server/
+          remote_host: ${{ secrets.VPS_HOST }}
+          remote_user: ${{ secrets.VPS_USER }}
+          remote_key: ${{ secrets.VPS_SSH_KEY }}
+
+      # The only remaining SSH step — no git of any kind, ever, on the VPS.
+      # npm install here (not --delete, not a fresh node_modules wipe) picks
+      # up any new/updated backend dependency; a clean install is never
+      # forced, so this can't strand the process mid-restart if a package
+      # fails to resolve. Restarts pseo-server specifically, never `pm2
+      # restart all` or any other process on this box.
+      - name: Install backend dependencies and restart pseo-server
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -20,14 +80,9 @@ jobs:
           script: |
             set -e
 
-            cd /opt/landing-page-builder/pseo-agent
+            cd /var/www/pseo-agent/server
 
-            git fetch origin main
-            git reset --hard origin/main
-
-            npm install --omit=dev || npm install
-
-            npm run build
+            npm install --omit=dev
 
             pm2 restart pseo-server
 
@@ -35,4 +90,3 @@ jobs:
 
       - name: Report success
         run: echo "✅ PSEO Agent deployed successfully"
-        
