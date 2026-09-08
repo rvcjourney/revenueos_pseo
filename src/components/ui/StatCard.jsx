@@ -27,9 +27,9 @@ export default function StatCard({ icon: Icon, label, value, trend, tone = 'prim
         {value === null ? (
           <Skeleton className="h-7 w-12 mb-1" />
         ) : (
-          <p className="text-2xl font-bold text-slate-900 leading-tight">{value}</p>
+          <p className="text-2xl font-bold text-gray-900 leading-tight">{value}</p>
         )}
-        <p className="text-xs text-slate-500 mt-0.5">{label}</p>
+        <p className="text-xs text-gray-500 mt-0.5">{label}</p>
         {trend && value !== null && (
           <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-success mt-1">
             <ArrowUp className="w-3 h-3" /> {trend}

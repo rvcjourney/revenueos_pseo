@@ -33,7 +33,7 @@ function EntryRow({ entry, selected, onToggle, onSave, onRemove, savingId, remov
   }
 
   return (
-    <div className={`py-3.5 border-b border-slate-100 last:border-0 transition-colors ${selected ? '' : 'opacity-60'}`}>
+    <div className={`py-3.5 border-b border-gray-100 last:border-0 transition-colors ${selected ? '' : 'opacity-60'}`}>
       <div className="flex items-start gap-3">
         <button
           type="button"
@@ -41,7 +41,7 @@ function EntryRow({ entry, selected, onToggle, onSave, onRemove, savingId, remov
           className="mt-0.5 text-accent hover:text-accent-hover shrink-0"
           aria-label={selected ? 'Deselect keyword' : 'Select keyword'}
         >
-          {selected ? <CheckSquare className="w-5 h-5" /> : <Square className="w-5 h-5 text-slate-300" />}
+          {selected ? <CheckSquare className="w-5 h-5" /> : <Square className="w-5 h-5 text-gray-300" />}
         </button>
 
         <div className="min-w-0 flex-1">
@@ -61,10 +61,10 @@ function EntryRow({ entry, selected, onToggle, onSave, onRemove, savingId, remov
           ) : (
             <>
               <div className="flex items-center gap-1.5 flex-wrap">
-                <p className={`text-sm font-medium truncate ${selected ? 'text-slate-900' : 'text-slate-400 line-through'}`}>{entry.keyword}</p>
+                <p className={`text-sm font-medium truncate ${selected ? 'text-gray-900' : 'text-gray-400 line-through'}`}>{entry.keyword}</p>
                 {entry.page_type && <Badge tone="neutral">{entry.page_type}</Badge>}
               </div>
-              {entry.topic && <p className="text-xs text-slate-500 mt-0.5">{entry.topic}</p>}
+              {entry.topic && <p className="text-xs text-gray-500 mt-0.5">{entry.topic}</p>}
             </>
           )}
 
@@ -72,7 +72,7 @@ function EntryRow({ entry, selected, onToggle, onSave, onRemove, savingId, remov
 
           {!editing && (
             <div className="flex items-center gap-4 mt-2 flex-wrap">
-              <button type="button" onClick={() => setEditing(true)} className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors">
+              <button type="button" onClick={() => setEditing(true)} className="inline-flex items-center gap-1 text-xs font-medium text-gray-500 hover:text-gray-900 transition-colors">
                 <Pencil className="w-3.5 h-3.5" /> Edit
               </button>
               <button
@@ -87,7 +87,7 @@ function EntryRow({ entry, selected, onToggle, onSave, onRemove, savingId, remov
                 <button
                   type="button"
                   onClick={() => setExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-slate-600 ml-auto transition-colors"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-gray-400 hover:text-gray-600 ml-auto transition-colors"
                 >
                   {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />} Strategy notes
                 </button>
@@ -96,23 +96,23 @@ function EntryRow({ entry, selected, onToggle, onSave, onRemove, savingId, remov
           )}
 
           {expanded && hasNotes && (
-            <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-slate-50 rounded-xl p-3.5">
+            <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-gray-50 rounded-xl p-3.5">
               {entry.seo_notes && (
                 <div>
-                  <p className="font-semibold text-slate-600 mb-0.5">SEO</p>
-                  <p className="text-slate-500 leading-relaxed">{entry.seo_notes}</p>
+                  <p className="font-semibold text-gray-600 mb-0.5">SEO</p>
+                  <p className="text-gray-500 leading-relaxed">{entry.seo_notes}</p>
                 </div>
               )}
               {entry.geo_notes && (
                 <div>
-                  <p className="font-semibold text-slate-600 mb-0.5">GEO</p>
-                  <p className="text-slate-500 leading-relaxed">{entry.geo_notes}</p>
+                  <p className="font-semibold text-gray-600 mb-0.5">GEO</p>
+                  <p className="text-gray-500 leading-relaxed">{entry.geo_notes}</p>
                 </div>
               )}
               {entry.aeo_notes && (
                 <div>
-                  <p className="font-semibold text-slate-600 mb-0.5">AEO</p>
-                  <p className="text-slate-500 leading-relaxed">{entry.aeo_notes}</p>
+                  <p className="font-semibold text-gray-600 mb-0.5">AEO</p>
+                  <p className="text-gray-500 leading-relaxed">{entry.aeo_notes}</p>
                 </div>
               )}
             </div>
@@ -300,15 +300,15 @@ export default function PseoAgentReview() {
               <span className="flex w-8 h-8 items-center justify-center rounded-lg bg-accent-soft">
                 <ListChecks className="w-4 h-4 text-accent" />
               </span>
-              <h1 className="text-xl font-bold text-slate-900 tracking-tight">Review Keywords</h1>
+              <h1 className="text-xl font-bold text-gray-900 tracking-tight">Review Keywords</h1>
             </div>
-            {companyName && <p className="text-sm text-slate-500 mb-1 pl-10">{companyName}</p>}
+            {companyName && <p className="text-sm text-gray-500 mb-1 pl-10">{companyName}</p>}
             {inputAnalysis?.type && (
-              <p className="text-xs text-slate-400 mb-3 pl-10">
-                Input type: <span className="font-medium text-slate-600">{INPUT_TYPE_LABEL[inputAnalysis.type] || inputAnalysis.type}</span>
+              <p className="text-xs text-gray-400 mb-3 pl-10">
+                Input type: <span className="font-medium text-gray-600">{INPUT_TYPE_LABEL[inputAnalysis.type] || inputAnalysis.type}</span>
               </p>
             )}
-            <p className="text-sm text-slate-500 leading-relaxed pl-10">
+            <p className="text-sm text-gray-500 leading-relaxed pl-10">
               These are candidate keyword opportunities — nothing has been generated or published yet. Select, edit, add,
               or remove keywords below, then finalize your list to start generating pages, one at a time.
             </p>
@@ -316,19 +316,19 @@ export default function PseoAgentReview() {
 
           <Card>
             <div className="flex items-center justify-between mb-1">
-              <h2 className="text-sm font-semibold text-slate-900">Candidate keywords ({entries.length})</h2>
+              <h2 className="text-sm font-semibold text-gray-900">Candidate keywords ({entries.length})</h2>
               <div className="flex items-center gap-3 text-xs">
                 <button type="button" onClick={selectAll} className="text-accent hover:text-accent-hover font-medium transition-colors">
                   Select all
                 </button>
-                <button type="button" onClick={selectNone} className="text-slate-400 hover:text-slate-600 font-medium transition-colors">
+                <button type="button" onClick={selectNone} className="text-gray-400 hover:text-gray-600 font-medium transition-colors">
                   Select none
                 </button>
               </div>
             </div>
 
             {entries.length === 0 ? (
-              <p className="text-sm text-slate-400 py-4">No candidate keywords — add one below.</p>
+              <p className="text-sm text-gray-400 py-4">No candidate keywords — add one below.</p>
             ) : (
               <div>
                 {entries.map((entry) => (
@@ -347,7 +347,7 @@ export default function PseoAgentReview() {
               </div>
             )}
 
-            <form onSubmit={handleAddKeyword} className="mt-4 pt-4 border-t border-slate-100 space-y-2">
+            <form onSubmit={handleAddKeyword} className="mt-4 pt-4 border-t border-gray-100 space-y-2">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <Field label="Add a keyword" placeholder="e.g. B2B lead generation for manufacturers in Pune" value={addKeyword} onChange={(e) => setAddKeyword(e.target.value)} disabled={adding} />
                 <Field label="Topic (optional)" value={addTopic} onChange={(e) => setAddTopic(e.target.value)} disabled={adding} />
@@ -360,16 +360,16 @@ export default function PseoAgentReview() {
           </Card>
 
           <Card padding="lg" className="text-center">
-            <p className="text-sm text-slate-500 mb-3">
-              Selected: <span className="font-semibold text-slate-900">{selectedCount}</span> of {entries.length}
+            <p className="text-sm text-gray-500 mb-3">
+              Selected: <span className="font-semibold text-gray-900">{selectedCount}</span> of {entries.length}
             </p>
             <Button size="lg" fullWidth loading={finalizing} disabled={!selectedCount} onClick={handleFinalize}>
               {finalizing ? 'Starting…' : 'Finalize Keywords'}
             </Button>
-            {!selectedCount && <p className="text-xs text-slate-400 mt-2">Select at least one keyword to continue.</p>}
+            {!selectedCount && <p className="text-xs text-gray-400 mt-2">Select at least one keyword to continue.</p>}
             {finalizeError && <p className="text-sm text-danger mt-2">{finalizeError}</p>}
             {finalizing && (
-              <p className="text-xs text-slate-400 mt-2 flex items-center justify-center gap-1.5">
+              <p className="text-xs text-gray-400 mt-2 flex items-center justify-center gap-1.5">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" /> Starting generation for {selectedCount} page(s)…
               </p>
             )}

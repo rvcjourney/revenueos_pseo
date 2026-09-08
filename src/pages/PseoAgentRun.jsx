@@ -160,15 +160,15 @@ function targetStageState(target) {
 function StageRow({ label, state, isLast }) {
   // state: 'done' | 'active' | 'pending' | 'failed'
   const Icon = state === 'done' ? CheckCircle2 : state === 'failed' ? XCircle : state === 'active' ? Loader2 : Circle;
-  const color = state === 'done' ? 'text-success' : state === 'failed' ? 'text-danger' : state === 'active' ? 'text-warning' : 'text-slate-300';
-  const ring = state === 'done' ? 'ring-success-soft' : state === 'failed' ? 'ring-danger-soft' : state === 'active' ? 'ring-warning-soft' : 'ring-slate-100';
+  const color = state === 'done' ? 'text-success' : state === 'failed' ? 'text-danger' : state === 'active' ? 'text-warning' : 'text-gray-300';
+  const ring = state === 'done' ? 'ring-success-soft' : state === 'failed' ? 'ring-danger-soft' : state === 'active' ? 'ring-warning-soft' : 'ring-gray-100';
   return (
     <div className="relative flex items-start gap-3 pb-5 last:pb-0">
-      {!isLast && <span className="absolute left-[11px] top-6 bottom-0 w-px bg-slate-200" />}
+      {!isLast && <span className="absolute left-[11px] top-6 bottom-0 w-px bg-gray-200" />}
       <span className={`relative z-10 shrink-0 rounded-full ring-4 ${ring} bg-white`}>
         <Icon className={`w-[22px] h-[22px] ${color} ${state === 'active' ? 'animate-spin' : ''}`} />
       </span>
-      <span className={`text-sm pt-0.5 ${state === 'pending' ? 'text-slate-400' : 'text-slate-800'}`}>{label}</span>
+      <span className={`text-sm pt-0.5 ${state === 'pending' ? 'text-gray-400' : 'text-gray-800'}`}>{label}</span>
     </div>
   );
 }
@@ -193,7 +193,7 @@ function PreviewModal({ entryId, keyword, onClose }) {
 
   return (
     <Modal title="Page preview" subtitle={keyword} onClose={onClose} size="xl">
-      <div className="h-full bg-slate-50">
+      <div className="h-full bg-gray-50">
         {error && (
           <div className="p-4">
             <Alert tone="danger">{error}</Alert>
@@ -201,7 +201,7 @@ function PreviewModal({ entryId, keyword, onClose }) {
         )}
         {!error && !html && (
           <div className="flex items-center justify-center h-full">
-            <Loader2 className="w-5 h-5 text-slate-400 animate-spin" />
+            <Loader2 className="w-5 h-5 text-gray-400 animate-spin" />
           </div>
         )}
         {html && <iframe title="Page preview" srcDoc={html} className="w-full h-full border-0" sandbox="" />}
@@ -238,7 +238,7 @@ function RegeneratableField({ label, value, onChange, entryId, sectionId, onRege
   }
 
   return (
-    <div className="space-y-1.5 bg-slate-50/70 border border-slate-100 rounded-xl p-3.5">
+    <div className="space-y-1.5 bg-gray-50/70 border border-gray-100 rounded-xl p-3.5">
       <Field as="textarea" label={label} rows={rows} value={value || ''} onChange={onChange} className="font-mono text-xs" />
       <div className="flex items-center gap-2">
         <input
@@ -247,7 +247,7 @@ function RegeneratableField({ label, value, onChange, entryId, sectionId, onRege
           value={instruction}
           onChange={(e) => setInstruction(e.target.value)}
           disabled={busy}
-          className="flex-1 rounded-lg border-slate-300 text-xs placeholder:text-slate-400 shadow-sm focus:border-accent focus:ring-accent disabled:bg-slate-50"
+          className="flex-1 rounded-lg border-gray-300 text-xs placeholder:text-gray-400 shadow-sm focus:border-accent focus:ring-accent disabled:bg-gray-50"
         />
         <Button size="sm" variant="secondary" loading={busy} disabled={!instruction.trim()} onClick={handleRegenerate}>
           <Sparkles className="w-3 h-3" /> Regenerate
@@ -351,7 +351,7 @@ function EditModal({ entryId, keyword, onClose, onSavedContent }) {
         {loadError && <Alert tone="danger">{loadError}</Alert>}
         {!loadError && !content && (
           <div className="flex items-center justify-center h-32">
-            <Loader2 className="w-5 h-5 text-slate-400 animate-spin" />
+            <Loader2 className="w-5 h-5 text-gray-400 animate-spin" />
           </div>
         )}
 
@@ -430,15 +430,15 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
   const lastEdited = formatExactTimestamp(entry.last_edited_at);
 
   return (
-    <div className="py-4 border-b border-slate-100 last:border-0">
+    <div className="py-4 border-b border-gray-100 last:border-0">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <p className="text-xs font-medium text-slate-400">Page {index + 1}</p>
-            {entry.page_type && <span className="text-[10px] uppercase tracking-wide text-slate-300">{entry.page_type}</span>}
+            <p className="text-xs font-medium text-gray-400">Page {index + 1}</p>
+            {entry.page_type && <span className="text-[10px] uppercase tracking-wide text-gray-300">{entry.page_type}</span>}
           </div>
-          <p className="text-sm font-semibold text-slate-900 truncate">{entry.keyword}</p>
-          {entry.topic && <p className="text-xs text-slate-500 truncate">{entry.topic}</p>}
+          <p className="text-sm font-semibold text-gray-900 truncate">{entry.keyword}</p>
+          {entry.topic && <p className="text-xs text-gray-500 truncate">{entry.topic}</p>}
         </div>
         <Badge tone={meta.tone} className="shrink-0">
           <Icon className={`w-3 h-3 mr-1 inline ${meta.spin ? 'animate-spin' : ''}`} />
@@ -471,9 +471,9 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
         </div>
       )}
       {entry.generation_status === 'stopped' && (
-        <p className="text-xs text-slate-500 mt-2">
+        <p className="text-xs text-gray-500 mt-2">
           Stopped at:{' '}
-          <span className="font-medium text-slate-700">
+          <span className="font-medium text-gray-700">
             {entry.stopped_at_stage === 'generating' ? 'Generating' : entry.stopped_at_stage === 'verifying' ? 'Verifying' : 'Publishing'}
           </span>
         </p>
@@ -481,7 +481,7 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
       <InlineError>{retryError}</InlineError>
 
       {(liveSince || lastEdited) && (
-        <p className="text-[11px] text-slate-400 mt-1.5">
+        <p className="text-[11px] text-gray-400 mt-1.5">
           {liveSince && <span>Live since: {liveSince}</span>}
           {liveSince && lastEdited && <span className="mx-1.5">·</span>}
           {lastEdited && <span>Last edited: {lastEdited}</span>}
@@ -512,7 +512,7 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
             href={entry.live_url}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-700 transition-colors"
+            className="inline-flex items-center gap-1 text-xs font-medium text-gray-500 hover:text-gray-700 transition-colors"
           >
             <ExternalLink className="w-3.5 h-3.5" /> View live page
           </a>
@@ -541,7 +541,7 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
           <button
             type="button"
             onClick={onToggleExpand}
-            className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 hover:text-slate-600 ml-auto transition-colors"
+            className="inline-flex items-center gap-1 text-xs font-medium text-gray-400 hover:text-gray-600 ml-auto transition-colors"
           >
             {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />} Strategy notes
           </button>
@@ -549,23 +549,23 @@ function EntryRow({ entry, index, onRetry, retrying, retryError, onStop, stoppin
       </div>
 
       {expanded && hasNotes && (
-        <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-slate-50 rounded-xl p-3.5">
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-gray-50 rounded-xl p-3.5">
           {entry.seo_notes && (
             <div>
-              <p className="font-semibold text-slate-600 mb-0.5">SEO</p>
-              <p className="text-slate-500 leading-relaxed">{entry.seo_notes}</p>
+              <p className="font-semibold text-gray-600 mb-0.5">SEO</p>
+              <p className="text-gray-500 leading-relaxed">{entry.seo_notes}</p>
             </div>
           )}
           {entry.geo_notes && (
             <div>
-              <p className="font-semibold text-slate-600 mb-0.5">GEO (AI answers)</p>
-              <p className="text-slate-500 leading-relaxed">{entry.geo_notes}</p>
+              <p className="font-semibold text-gray-600 mb-0.5">GEO (AI answers)</p>
+              <p className="text-gray-500 leading-relaxed">{entry.geo_notes}</p>
             </div>
           )}
           {entry.aeo_notes && (
             <div>
-              <p className="font-semibold text-slate-600 mb-0.5">AEO (featured snippets)</p>
-              <p className="text-slate-500 leading-relaxed">{entry.aeo_notes}</p>
+              <p className="font-semibold text-gray-600 mb-0.5">AEO (featured snippets)</p>
+              <p className="text-gray-500 leading-relaxed">{entry.aeo_notes}</p>
             </div>
           )}
         </div>
@@ -821,7 +821,7 @@ export default function PseoAgentRun() {
                 <span className="flex w-10 h-10 shrink-0 items-center justify-center rounded-xl bg-ink text-sm font-semibold text-white">
                   {(project.companyName || '?').trim().charAt(0).toUpperCase()}
                 </span>
-                <h1 className="text-xl font-bold text-slate-900 tracking-tight pt-1.5 truncate">{project.companyName}</h1>
+                <h1 className="text-xl font-bold text-gray-900 tracking-tight pt-1.5 truncate">{project.companyName}</h1>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <Badge tone={running ? 'running' : isComplete ? 'live' : 'neutral'}>
@@ -835,21 +835,21 @@ export default function PseoAgentRun() {
               </div>
             </div>
             {stopError && <p className="text-xs text-danger mb-2">{stopError}</p>}
-            {project.sourceUrl && <p className="text-sm font-mono text-slate-500 mb-3 pl-[3.25rem]">{project.sourceUrl}</p>}
+            {project.sourceUrl && <p className="text-sm font-mono text-gray-500 mb-3 pl-[3.25rem]">{project.sourceUrl}</p>}
 
-            <div className="flex flex-col gap-1 text-xs text-slate-500">
+            <div className="flex flex-col gap-1 text-xs text-gray-500">
               {sourceTarget && (
                 <div className="flex items-center gap-1.5">
                   <GitBranch className="w-3.5 h-3.5" />
-                  Publishing via: <span className="font-medium text-slate-700 capitalize">{sourceTarget.method}</span>
-                  {describeTarget(sourceTarget) && <span className="text-slate-400 font-mono">— {describeTarget(sourceTarget)}</span>}
+                  Publishing via: <span className="font-medium text-gray-700 capitalize">{sourceTarget.method}</span>
+                  {describeTarget(sourceTarget) && <span className="text-gray-400 font-mono">— {describeTarget(sourceTarget)}</span>}
                 </div>
               )}
               {deploymentTarget && (
                 <div className="flex items-center gap-1.5">
                   <Server className="w-3.5 h-3.5" />
-                  Deployment: <span className="font-medium text-slate-700 capitalize">{deploymentTarget.method}</span>
-                  {describeTarget(deploymentTarget) && <span className="text-slate-400 font-mono">— {describeTarget(deploymentTarget)}</span>}
+                  Deployment: <span className="font-medium text-gray-700 capitalize">{deploymentTarget.method}</span>
+                  {describeTarget(deploymentTarget) && <span className="text-gray-400 font-mono">— {describeTarget(deploymentTarget)}</span>}
                 </div>
               )}
             </div>
@@ -866,8 +866,8 @@ export default function PseoAgentRun() {
             )}
 
             {stoppedEarly && (
-              <div className="mt-4 pt-4 border-t border-slate-100">
-                <p className="text-xs text-slate-500 mb-2 leading-relaxed">
+              <div className="mt-4 pt-4 border-t border-gray-100">
+                <p className="text-xs text-gray-500 mb-2 leading-relaxed">
                   {stoppedByUserCount > 0
                     ? `Stopped before every page was processed (${stoppedByUserCount} page${stoppedByUserCount === 1 ? '' : 's'} paused). Already-live pages won't be regenerated.`
                     : "This run was interrupted before every page was processed (e.g. a server restart). Already-live pages won't be regenerated."}
@@ -881,7 +881,7 @@ export default function PseoAgentRun() {
           </Card>
 
           <Card>
-            <h2 className="text-sm font-semibold text-slate-900 mb-3">Workflow progress</h2>
+            <h2 className="text-sm font-semibold text-gray-900 mb-3">Workflow progress</h2>
             {stages.map((s, i) => (
               <StageRow key={s.label} label={s.label} state={s.state} isLast={i === stages.length - 1} />
             ))}
@@ -916,8 +916,8 @@ export default function PseoAgentRun() {
 
           {isComplete && (
             <Card className="text-center">
-              <p className="text-sm font-medium text-slate-900 mb-1">Publishing complete</p>
-              <p className="text-sm text-slate-500">
+              <p className="text-sm font-medium text-gray-900 mb-1">Publishing complete</p>
+              <p className="text-sm text-gray-500">
                 {entries.length} requested · {liveCount} live · {committedCount} committed
                 {failedCount ? ` · ${failedCount} failed` : ''}
               </p>

@@ -9,6 +9,7 @@ import meRouter from './routes/me.js';
 import pseoRouter from './pseo/pseoRoutes.js';
 import domainsRouter, { askHandler } from './routes/domains.js';
 import { handleLeadSubmission, leadsCors, leadsRateLimit } from './routes/leads.js';
+import { handleContactRequest, contactRateLimit } from './routes/contact.js';
 import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
 import { resumeInterruptedAutoRuns } from './pseo/autoRunner.js';
@@ -115,6 +116,16 @@ app.use(express.json());
 // (which IS behind requireAuth, for the user-facing CRUD endpoints below) —
 // registration ORDER is what keeps this one public, not its path.
 app.get('/api/domains/ask', askHandler);
+
+// QuickSEO's own public "Contact us" form (routes/contact.js) — a visitor
+// who hasn't signed up yet, so this must be public too. Same reasoning as
+// /api/domains/ask above: mounted here, before requireAuth, so registration
+// order (not path) is what keeps it public. Unlike /api/leads (registered
+// above, before the main cors() middleware), this is only ever called from
+// this app's own frontend origin, so the normal allowedOrigins CORS policy
+// already in effect by this point covers it — no separate CORS policy
+// needed.
+app.post('/api/contact-requests', contactRateLimit, wrapHandler(handleContactRequest));
 
 // Every /api/* route requires a valid Supabase session — mounted once, here,
 // ahead of every route below, rather than per-route.

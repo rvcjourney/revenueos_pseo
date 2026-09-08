@@ -20,7 +20,7 @@ export default function SegmentedControl({ options, value, onChange, disabled })
             disabled={disabled}
             onClick={() => onChange(opt.value)}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-              active ? 'bg-accent border-accent text-white shadow-sm' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50 hover:border-slate-400'
+              active ? 'bg-accent border-accent text-white shadow-sm' : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50 hover:border-gray-400'
             }`}
           >
             {opt.label}

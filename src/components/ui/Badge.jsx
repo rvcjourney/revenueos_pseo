@@ -6,7 +6,7 @@ const TONES = {
   live: 'bg-success-soft text-success ring-1 ring-inset ring-emerald-600/15',
   failed: 'bg-danger-soft text-danger ring-1 ring-inset ring-red-600/15',
   running: 'bg-warning-soft text-warning ring-1 ring-inset ring-amber-600/15',
-  neutral: 'bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-500/10',
+  neutral: 'bg-gray-100 text-gray-600 ring-1 ring-inset ring-gray-500/10',
   approved: 'bg-accent-soft text-accent ring-1 ring-inset ring-accent/15',
 };
 

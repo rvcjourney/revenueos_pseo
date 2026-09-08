@@ -35,7 +35,7 @@ function SidebarLink({ to, icon: Icon, label, active, collapsed, onClick }) {
       title={collapsed ? label : undefined}
       className={`group relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
         collapsed ? 'justify-center px-0' : ''
-      } ${active ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-sidebar-foreground hover:bg-white/[0.06] hover:text-white'}`}
+      } ${active ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm' : 'text-sidebar-foreground hover:bg-gray-100 hover:text-gray-900'}`}
     >
       <Icon className="w-[18px] h-[18px] shrink-0" />
       {!collapsed && <span className="truncate">{label}</span>}
@@ -53,10 +53,10 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
       {/* Mobile backdrop — clicking it closes the slide-over sidebar, same
           two-step-dismiss convention (click outside) used by every other
           dropdown in this app. */}
-      {mobileOpen && <div className="fixed inset-0 bg-slate-950/50 z-30 sm:hidden" onClick={onCloseMobile} />}
+      {mobileOpen && <div className="fixed inset-0 bg-gray-950/50 z-30 sm:hidden" onClick={onCloseMobile} />}
 
       <aside
-        className={`fixed sm:static inset-y-0 left-0 z-40 bg-sidebar flex flex-col shrink-0 transition-[width,transform] duration-200 ${
+        className={`fixed sm:static inset-y-0 left-0 z-40 bg-sidebar border-r border-sidebar-border flex flex-col shrink-0 transition-[width,transform] duration-200 ${
           collapsed ? 'sm:w-16' : 'sm:w-60'
         } w-60 ${mobileOpen ? 'translate-x-0' : '-translate-x-full'} sm:translate-x-0`}
       >
@@ -67,7 +67,7 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
             </span>
             {!collapsed && (
               <span className="leading-tight min-w-0">
-                <span className="block truncate text-sm font-semibold text-white tracking-tight">PSEO Agent</span>
+                <span className="block truncate text-sm font-semibold text-gray-900 tracking-tight">QuickSEO</span>
                 <span className="block truncate text-[11px] text-sidebar-foreground">AI page builder</span>
               </span>
             )}
@@ -129,7 +129,7 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
           <button
             type="button"
             onClick={onToggleCollapse}
-            className={`hidden sm:flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-white/[0.06] hover:text-white ${
+            className={`hidden sm:flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-gray-100 hover:text-gray-900 ${
               collapsed ? 'justify-center' : ''
             }`}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
@@ -145,12 +145,12 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
 
           {user && (
             <div className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 ${collapsed ? 'justify-center px-0' : ''}`}>
-              <span className="flex w-7 h-7 shrink-0 items-center justify-center rounded-full bg-white/10 text-xs font-semibold text-white">
+              <span className="flex w-7 h-7 shrink-0 items-center justify-center rounded-full bg-blue-100 text-xs font-semibold text-blue-700">
                 {initialsFor(user)}
               </span>
               {!collapsed && (
                 <span className="min-w-0">
-                  <span className="block truncate text-xs font-medium text-white">{user.user_metadata?.full_name || user.email}</span>
+                  <span className="block truncate text-xs font-medium text-gray-900">{user.user_metadata?.full_name || user.email}</span>
                   {user.user_metadata?.full_name && (
                     <span className="block truncate text-[11px] text-sidebar-foreground">{user.email}</span>
                   )}

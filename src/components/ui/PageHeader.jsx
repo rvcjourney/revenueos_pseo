@@ -14,7 +14,7 @@ export default function PageHeader({ backTo, backLabel = 'Back to workflow', ico
   return (
     <div className="space-y-3">
       {backTo && (
-        <Link to={backTo} className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-900 transition-colors">
+        <Link to={backTo} className="flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-900 transition-colors">
           <ArrowLeft className="w-4 h-4" /> {backLabel}
         </Link>
       )}
@@ -26,11 +26,11 @@ export default function PageHeader({ backTo, backLabel = 'Back to workflow', ico
             </span>
           )}
           <div className="min-w-0">
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight truncate">{title}</h1>
+            <h1 className="text-xl font-bold text-gray-900 tracking-tight truncate">{title}</h1>
             {subtitleLoading ? (
               <Skeleton className="h-4 w-32 mt-1" />
             ) : (
-              subtitle && <p className="text-sm text-slate-500 mt-0.5 truncate">{subtitle}</p>
+              subtitle && <p className="text-sm text-gray-500 mt-0.5 truncate">{subtitle}</p>
             )}
           </div>
         </div>

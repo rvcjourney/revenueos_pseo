@@ -22,7 +22,7 @@ export default function PseoAgentLayout({ children, showNewLink = true, project 
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
-    <div className="min-h-screen flex bg-slate-50">
+    <div className="min-h-screen flex bg-gray-50">
       <Sidebar
         project={project}
         activeTab={activeTab}
@@ -33,12 +33,12 @@ export default function PseoAgentLayout({ children, showNewLink = true, project 
       />
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-20 bg-white/85 backdrop-blur border-b border-slate-200">
+        <header className="sticky top-0 z-20 bg-white/85 backdrop-blur border-b border-gray-200">
           <div className="px-4 sm:px-6 h-14 flex items-center gap-4">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="sm:hidden text-slate-500 hover:text-slate-900 shrink-0"
+              className="sm:hidden text-gray-500 hover:text-gray-900 shrink-0"
               aria-label="Open menu"
             >
               <Menu className="w-5 h-5" />
@@ -50,13 +50,13 @@ export default function PseoAgentLayout({ children, showNewLink = true, project 
               {showNewLink && (
                 <Link
                   to="/setup"
-                  className="hidden lg:inline-flex items-center gap-1.5 text-slate-500 hover:text-slate-900 font-medium transition-colors"
+                  className="hidden lg:inline-flex items-center gap-1.5 text-gray-500 hover:text-gray-900 font-medium transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" /> New strategy
                 </Link>
               )}
               <CreditsBadge />
-              <span className="h-5 w-px bg-slate-200 hidden sm:block" />
+              <span className="h-5 w-px bg-gray-200 hidden sm:block" />
               <UserProfileMenu />
             </div>
           </div>

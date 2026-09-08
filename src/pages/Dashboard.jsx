@@ -128,20 +128,20 @@ function ProjectCardMenu({ onCreatePages, onDelete }) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="text-slate-300 hover:text-slate-600 hover:bg-slate-100 rounded-md p-1 transition-colors"
+        className="text-gray-300 hover:text-gray-600 hover:bg-gray-100 rounded-md p-1 transition-colors"
         aria-label="Project options"
       >
         <MoreVertical className="w-4 h-4" />
       </button>
       {open && (
-        <div className="absolute right-0 top-full mt-1 w-44 bg-white rounded-lg shadow-popover border border-slate-200 z-20 overflow-hidden py-1">
+        <div className="absolute right-0 top-full mt-1 w-44 bg-white rounded-lg shadow-popover border border-gray-200 z-20 overflow-hidden py-1">
           <button
             type="button"
             onClick={() => {
               setOpen(false);
               onCreatePages();
             }}
-            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50"
           >
             <FilePlus2 className="w-3.5 h-3.5" /> Create new pages
           </button>
@@ -322,11 +322,11 @@ export default function Dashboard() {
           <div className="bg-ink text-white relative overflow-hidden">
             <div className="absolute -top-32 -right-24 w-[28rem] h-[28rem] rounded-full bg-accent/10 blur-3xl" />
             <div className="relative max-w-3xl mx-auto px-4 sm:px-6 py-20 sm:py-28 text-center">
-              <div className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-200 bg-white/5 border border-white/10 rounded-full px-3 py-1 mb-6">
+              <div className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-200 bg-white/5 border border-white/10 rounded-full px-3 py-1 mb-6">
                 <Sparkles className="w-3 h-3" /> Programmatic SEO, on autopilot
               </div>
-              <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight mb-5">PSEO Agent</h1>
-              <p className="text-lg text-slate-300 max-w-xl mx-auto mb-10 leading-relaxed">
+              <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight mb-5">QuickSEO</h1>
+              <p className="text-lg text-gray-300 max-w-xl mx-auto mb-10 leading-relaxed">
                 Analyze your website, build a programmatic SEO strategy, and publish keyword-targeted pages
                 automatically — one at a time, each one verified live before the next begins.
               </p>
@@ -340,19 +340,19 @@ export default function Dashboard() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {STEPS.map((step, i) => (
                 <Card key={step.title} className="relative">
-                  <span className="absolute top-4 right-4 text-xs font-medium text-slate-300">{i + 1}</span>
+                  <span className="absolute top-4 right-4 text-xs font-medium text-gray-300">{i + 1}</span>
                   <div className="w-9 h-9 rounded-lg bg-accent-soft flex items-center justify-center mb-3">
                     <step.icon className="w-4.5 h-4.5 text-accent" />
                   </div>
-                  <h3 className="text-sm font-semibold text-slate-900 mb-1">{step.title}</h3>
-                  <p className="text-xs text-slate-500 leading-relaxed">{step.description}</p>
+                  <h3 className="text-sm font-semibold text-gray-900 mb-1">{step.title}</h3>
+                  <p className="text-xs text-gray-500 leading-relaxed">{step.description}</p>
                 </Card>
               ))}
             </div>
             <Card className="mt-6 flex items-start gap-3">
               <CheckCircle2 className="w-4.5 h-4.5 text-success shrink-0 mt-0.5" />
-              <p className="text-sm text-slate-600">
-                <span className="font-medium text-slate-900">No page goes live without proof.</span> Every publish is
+              <p className="text-sm text-gray-600">
+                <span className="font-medium text-gray-900">No page goes live without proof.</span> Every publish is
                 independently checked at its real public URL before we ever call it live.
               </p>
             </Card>
@@ -367,10 +367,10 @@ export default function Dashboard() {
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-10">
         <div className="flex items-start justify-between gap-4 mb-7 flex-wrap">
           <div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+            <h1 className="font-serif text-2xl sm:text-3xl text-gray-900 tracking-tight">
               {greetingForHour(new Date().getHours())}, {firstNameOf(user)} 👋
             </h1>
-            <p className="text-sm text-slate-500 mt-1">
+            <p className="text-sm text-gray-500 mt-1">
               {new Intl.DateTimeFormat(undefined, FULL_DATE_FORMAT).format(new Date())}
               {statsLoaded && needsReviewCount > 0 && (
                 <>
@@ -441,9 +441,9 @@ export default function Dashboard() {
                         {initialsFor(project.company_name)}
                       </span>
                       <div className="min-w-0 pt-0.5">
-                        <h2 className="text-sm font-semibold text-slate-900 truncate">{project.company_name}</h2>
+                        <h2 className="text-sm font-semibold text-gray-900 truncate">{project.company_name}</h2>
                         {project.source_url && (
-                          <p className="text-xs font-mono text-slate-400 truncate">{project.source_url.replace(/^https?:\/\//, '')}</p>
+                          <p className="text-xs font-mono text-gray-400 truncate">{project.source_url.replace(/^https?:\/\//, '')}</p>
                         )}
                       </div>
                     </div>
@@ -455,7 +455,7 @@ export default function Dashboard() {
 
                   {confirmingId === project.id && (
                     <div className="flex items-center gap-2 mt-2" onClick={(e) => e.stopPropagation()}>
-                      <span className="text-xs text-slate-500">Delete this website?</span>
+                      <span className="text-xs text-gray-500">Delete this website?</span>
                       <button
                         type="button"
                         disabled={deletingId === project.id}
@@ -468,7 +468,7 @@ export default function Dashboard() {
                         type="button"
                         disabled={deletingId === project.id}
                         onClick={() => setConfirmingId(null)}
-                        className="text-xs font-medium text-slate-400 hover:text-slate-600 disabled:opacity-50"
+                        className="text-xs font-medium text-gray-400 hover:text-gray-600 disabled:opacity-50"
                       >
                         Cancel
                       </button>
@@ -490,16 +490,16 @@ export default function Dashboard() {
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between mt-3 pt-3 border-t border-slate-100 gap-2">
+                  <div className="flex items-center justify-between mt-3 pt-3 border-t border-gray-100 gap-2">
                     <div className="min-w-0">
-                      {lastActivityTime && <span className="text-xs text-slate-400 whitespace-nowrap">{formatRelativeTime(lastActivityTime)}</span>}
+                      {lastActivityTime && <span className="text-xs text-gray-400 whitespace-nowrap">{formatRelativeTime(lastActivityTime)}</span>}
                       {project.live_url && (
                         <a
                           href={project.live_url}
                           target="_blank"
                           rel="noreferrer"
                           onClick={(e) => e.stopPropagation()}
-                          className="block text-[11px] font-mono text-slate-400 hover:text-accent truncate mt-0.5"
+                          className="block text-[11px] font-mono text-gray-400 hover:text-accent truncate mt-0.5"
                         >
                           {project.live_url.replace(/^https?:\/\//, '')}
                         </a>
@@ -517,7 +517,7 @@ export default function Dashboard() {
 
           <div className="lg:col-span-1">
             <Card>
-              <h2 className="text-sm font-semibold text-slate-900 mb-4">Recent activity</h2>
+              <h2 className="text-sm font-semibold text-gray-900 mb-4">Recent activity</h2>
               <ActivityFeed items={activityItems} />
             </Card>
           </div>

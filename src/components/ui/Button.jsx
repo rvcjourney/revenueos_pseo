@@ -7,8 +7,8 @@ import { Loader2 } from 'lucide-react';
 // every existing call site needed zero changes.
 const VARIANTS = {
   primary: 'bg-primary text-primary-foreground shadow-sm hover:bg-primary-hover active:bg-primary-active',
-  secondary: 'bg-white text-slate-700 border border-slate-300 shadow-sm hover:bg-slate-50 hover:border-slate-400',
-  ghost: 'text-slate-500 hover:text-slate-900 hover:bg-slate-100',
+  secondary: 'bg-white text-gray-700 border border-gray-300 shadow-sm hover:bg-gray-50 hover:border-gray-400',
+  ghost: 'text-gray-500 hover:text-gray-900 hover:bg-gray-100',
   danger: 'bg-white text-danger border border-red-200 shadow-sm hover:bg-danger-soft hover:border-red-300',
 };
 

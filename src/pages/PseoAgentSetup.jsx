@@ -144,7 +144,7 @@ export default function PseoAgentSetup() {
     setAiModel(entry?.models?.[0]?.id || '');
   }
   const selectedProviderEntry = aiProviders.find((p) => p.id === aiProvider);
-  const aiProviderOptions = aiProviders.map((p) => ({ value: p.id, label: p.label, dot: p.keyConfigured ? 'bg-emerald-400' : 'bg-slate-300' }));
+  const aiProviderOptions = aiProviders.map((p) => ({ value: p.id, label: p.label, dot: p.keyConfigured ? 'bg-emerald-400' : 'bg-gray-300' }));
 
   const [fieldErrors, setFieldErrors] = useState({});
   const [connectionState, setConnectionState] = useState('idle'); // idle | verifying | connected | failed
@@ -246,7 +246,7 @@ export default function PseoAgentSetup() {
     <PseoAgentLayout showNewLink={false}>
       <main className="px-4 py-10">
         <div className="max-w-xl mx-auto">
-          <Link to="/" className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-900 mb-5 transition-colors">
+          <Link to="/" className="flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-900 mb-5 transition-colors">
             <ArrowLeft className="w-4 h-4" /> Back to dashboard
           </Link>
           <Card padding="lg">
@@ -254,9 +254,9 @@ export default function PseoAgentSetup() {
               <span className="flex w-8 h-8 items-center justify-center rounded-lg bg-accent-soft">
                 <Search className="w-4 h-4 text-accent" />
               </span>
-              <h1 className="text-xl font-bold text-slate-900 tracking-tight">Start a PSEO Strategy</h1>
+              <h1 className="text-xl font-bold text-gray-900 tracking-tight">Start a PSEO Strategy</h1>
             </div>
-            <p className="text-sm text-slate-500 mb-8 leading-relaxed">
+            <p className="text-sm text-gray-500 mb-8 leading-relaxed">
               Enter your website, choose where pages get published, and pick a page count. Once you click Analyze,
               we plan a batch of keyword-targeted page opportunities — from your own keyword/topic if you give one,
               or automatically from your site otherwise — and show them to you for review before anything is
@@ -314,9 +314,9 @@ export default function PseoAgentSetup() {
                 />
               </div>
 
-              <div className="border-t border-slate-100 pt-6">
+              <div className="border-t border-gray-100 pt-6">
                 <SectionLabel icon={Sparkles}>AI model</SectionLabel>
-                <p className="text-xs text-slate-500 mb-3 -mt-2">
+                <p className="text-xs text-gray-500 mb-3 -mt-2">
                   Choose which AI powers keyword planning, research, and content generation for this website. You can
                   change this later from the project's connections page.
                 </p>
@@ -341,12 +341,12 @@ export default function PseoAgentSetup() {
                 )}
               </div>
 
-              <div className="border-t border-slate-100 pt-6">
+              <div className="border-t border-gray-100 pt-6">
                 <div className="flex items-center justify-between mb-3">
                   <SectionLabel icon={Rocket}>Publishing method</SectionLabel>
                   <ConnectionBadge state={connectionState} />
                 </div>
-                <p className="text-xs text-slate-500 mb-3 -mt-2">
+                <p className="text-xs text-gray-500 mb-3 -mt-2">
                   Pick exactly one destination. Only its credentials are needed — nothing else is required.
                 </p>
                 <SegmentedControl options={PUBLISH_METHOD_OPTIONS} value={publishMethod} onChange={handleSelectMethod} disabled={submitting} />
@@ -355,8 +355,8 @@ export default function PseoAgentSetup() {
                   {publishMethod === 'github' && (
                     <div>
                       <div className="flex items-center gap-2 mb-3">
-                        <GitBranch className="w-4 h-4 text-slate-700" />
-                        <span className="text-xs text-slate-500">
+                        <GitBranch className="w-4 h-4 text-gray-700" />
+                        <span className="text-xs text-gray-500">
                           Where generated pages get committed. Connect a repository you have write access to — we
                           verify access when you click Analyze, before anything is saved.
                         </span>
@@ -417,7 +417,7 @@ export default function PseoAgentSetup() {
                         />
                         <InlineError>{fieldErrors.token}</InlineError>
                       </div>
-                      <p className="flex items-center gap-1.5 text-xs text-slate-400 mt-3">
+                      <p className="flex items-center gap-1.5 text-xs text-gray-400 mt-3">
                         <KeyRound className="w-3.5 h-3.5" /> Your token is encrypted on our server and is never sent
                         back to any browser once saved.
                       </p>
@@ -427,8 +427,8 @@ export default function PseoAgentSetup() {
                   {publishMethod !== 'github' && (
                     <div>
                       <div className="flex items-center gap-2 mb-3">
-                        <Server className="w-4 h-4 text-slate-700" />
-                        <span className="text-xs text-slate-500">
+                        <Server className="w-4 h-4 text-gray-700" />
+                        <span className="text-xs text-gray-500">
                           Pages are generated and published directly to this destination — connect the account you
                           want them to go live on.
                         </span>
@@ -441,7 +441,7 @@ export default function PseoAgentSetup() {
                         disabled={submitting}
                         showMethodPicker={false}
                       />
-                      <p className="flex items-center gap-1.5 text-xs text-slate-400 mt-3">
+                      <p className="flex items-center gap-1.5 text-xs text-gray-400 mt-3">
                         <KeyRound className="w-3.5 h-3.5" /> Your credentials are encrypted on our server and are never
                         sent back to any browser once saved.
                       </p>
@@ -451,7 +451,7 @@ export default function PseoAgentSetup() {
                 </div>
               </div>
 
-              <div className="border-t border-slate-100 pt-6 max-w-[12rem]">
+              <div className="border-t border-gray-100 pt-6 max-w-[12rem]">
                 <Field
                   as="select"
                   label="Number of pages to generate"
@@ -465,7 +465,7 @@ export default function PseoAgentSetup() {
                     </option>
                   ))}
                 </Field>
-                <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
                   Pages publish one at a time — each one confirmed live before the next starts. If a page fails, it's
                   marked with the reason and the run continues with the rest.
                 </p>
@@ -478,7 +478,7 @@ export default function PseoAgentSetup() {
               </Button>
 
               {status === 'loading' && (
-                <p className="text-xs text-slate-400 text-center">
+                <p className="text-xs text-gray-400 text-center">
                   Verifying your connection, then starting page generation — this page will move on automatically.
                 </p>
               )}

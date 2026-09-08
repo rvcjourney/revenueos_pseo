@@ -343,3 +343,28 @@ alter table lpb_projects add column if not exists ai_model text;
 -- fields elsewhere in this schema).
 alter table lpb_projects add column if not exists resource_page_url text;
 alter table lpb_projects add column if not exists resource_map jsonb not null default '[]'::jsonb;
+
+-- QuickSEO's own public marketing homepage "Contact us" form (src/pages/
+-- Contact.jsx) — a visitor who isn't a signed-up user yet leaving their
+-- details for the team to follow up with, since there is no real billing/
+-- self-serve signup flow yet (see the Pricing section's own honesty note).
+-- Deliberately its own table, NOT lpb_pseo_entries/lpb_projects: this has
+-- nothing to do with an existing project or a generated site's own contact
+-- form (that's routes/leads.js's separate, existing mechanism, keyed by
+-- project_id + emailed via Resend to that project's own lead_email) — this
+-- is a lead about QuickSEO itself, with no project_id to key off at all.
+-- No user_id either — submitted by a visitor who has not signed in.
+create table if not exists lpb_pseo_contact_requests (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  email text not null,
+  company text,
+  message text,
+  -- 'new' -> 'contacted' -> 'closed'; prose-only, no CHECK constraint, same
+  -- convention as every other status-ish column in this file. Set/advanced
+  -- only by whoever reviews submissions directly in the Supabase table
+  -- editor — no UI in this app reads or writes this column.
+  status text not null default 'new',
+  created_at timestamptz not null default now()
+);
+create index if not exists lpb_pseo_contact_requests_created_at_idx on lpb_pseo_contact_requests (created_at desc);

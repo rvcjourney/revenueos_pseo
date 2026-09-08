@@ -76,14 +76,14 @@ export default function Login() {
           page (matches this app's own "desktop primary, mobile must still
           work beautifully" requirement). */}
       <div className="hidden lg:flex lg:w-[44%] xl:w-2/5 bg-ink text-white flex-col justify-between p-12 relative overflow-hidden">
-        <div className="absolute -top-24 -right-24 w-96 h-96 rounded-full bg-indigo-500/10 blur-3xl" />
-        <div className="absolute -bottom-32 -left-16 w-96 h-96 rounded-full bg-fuchsia-500/10 blur-3xl" />
+        <div className="absolute -top-24 -right-24 w-96 h-96 rounded-full bg-blue-500/10 blur-3xl" />
+        <div className="absolute -bottom-32 -left-16 w-96 h-96 rounded-full bg-blue-300/10 blur-3xl" />
 
         <div className="relative flex items-center gap-2.5">
-          <span className="flex w-9 h-9 items-center justify-center rounded-lg bg-sidebar-primary text-ink">
+          <span className="flex w-9 h-9 items-center justify-center rounded-lg bg-sidebar-primary text-white">
             <Sparkles className="w-[18px] h-[18px]" />
           </span>
-          <span className="text-base font-semibold tracking-tight">PSEO Agent</span>
+          <span className="text-base font-semibold tracking-tight">QuickSEO</span>
         </div>
 
         <div className="relative">
@@ -94,15 +94,15 @@ export default function Login() {
             {PROOF_POINTS.map((p) => (
               <li key={p.text} className="flex items-start gap-3">
                 <span className="flex w-7 h-7 shrink-0 items-center justify-center rounded-md bg-white/10">
-                  <p.icon className="w-3.5 h-3.5 text-indigo-300" />
+                  <p.icon className="w-3.5 h-3.5 text-blue-300" />
                 </span>
-                <span className="text-sm text-slate-300 leading-relaxed pt-0.5">{p.text}</span>
+                <span className="text-sm text-gray-300 leading-relaxed pt-0.5">{p.text}</span>
               </li>
             ))}
           </ul>
         </div>
 
-        <div className="relative flex items-center gap-2 text-xs text-slate-400">
+        <div className="relative flex items-center gap-2 text-xs text-gray-400">
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           No page goes live without proof — every publish is independently verified.
         </div>
@@ -115,20 +115,20 @@ export default function Login() {
             <span className="flex w-8 h-8 items-center justify-center rounded-lg bg-ink text-white">
               <Sparkles className="w-4 h-4" />
             </span>
-            <span className="text-lg font-semibold text-slate-900 tracking-tight">PSEO Agent</span>
+            <span className="text-lg font-semibold text-gray-900 tracking-tight">QuickSEO</span>
           </div>
 
-          <h1 className="text-3xl font-bold text-slate-900 tracking-tight mb-1.5">
+          <h1 className="font-serif text-3xl text-gray-900 tracking-tight mb-1.5">
             {isSignUp ? 'Create your account' : 'Welcome back'}
           </h1>
-          <p className="text-sm text-slate-500 mb-8">
+          <p className="text-sm text-gray-500 mb-8">
             {isSignUp ? 'Start generating PSEO pages in minutes.' : 'Sign in to manage your PSEO strategies.'}
           </p>
 
           <button
             type="button"
             onClick={handleGoogle}
-            className="w-full flex items-center justify-center gap-2 border border-slate-300 rounded-lg py-2.5 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 hover:border-slate-400 transition-colors"
+            className="w-full flex items-center justify-center gap-2 border border-gray-300 rounded-lg py-2.5 text-sm font-medium text-gray-700 shadow-sm hover:bg-gray-50 hover:border-gray-400 transition-colors"
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24">
               <path
@@ -152,9 +152,9 @@ export default function Login() {
           </button>
 
           <div className="flex items-center gap-3 my-5">
-            <div className="h-px bg-slate-200 flex-1" />
-            <span className="text-xs text-slate-400">or</span>
-            <div className="h-px bg-slate-200 flex-1" />
+            <div className="h-px bg-gray-200 flex-1" />
+            <span className="text-xs text-gray-400">or</span>
+            <div className="h-px bg-gray-200 flex-1" />
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-3">
@@ -163,7 +163,7 @@ export default function Login() {
                 placeholder="Your name (optional)"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 shadow-sm focus:border-accent focus:ring-accent"
+                className="w-full rounded-lg border-gray-300 text-sm placeholder:text-gray-400 shadow-sm focus:border-accent focus:ring-accent"
               />
             )}
             <input
@@ -172,7 +172,7 @@ export default function Login() {
               placeholder="Email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 shadow-sm focus:border-accent focus:ring-accent"
+              className="w-full rounded-lg border-gray-300 text-sm placeholder:text-gray-400 shadow-sm focus:border-accent focus:ring-accent"
             />
             <input
               type="password"
@@ -181,7 +181,7 @@ export default function Login() {
               placeholder="Password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 shadow-sm focus:border-accent focus:ring-accent"
+              className="w-full rounded-lg border-gray-300 text-sm placeholder:text-gray-400 shadow-sm focus:border-accent focus:ring-accent"
             />
             {error && <p className="text-sm text-danger">{error}</p>}
             {message && <p className="text-sm text-success">{message}</p>}
@@ -190,7 +190,7 @@ export default function Login() {
             </Button>
           </form>
 
-          <p className="text-sm text-slate-500 text-center mt-6">
+          <p className="text-sm text-gray-500 text-center mt-6">
             {isSignUp ? 'Already have an account?' : "Don't have an account?"}{' '}
             <button
               type="button"

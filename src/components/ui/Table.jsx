@@ -14,7 +14,7 @@ export function Table({ children }) {
 export function Th({ children, align = 'left', className = '' }) {
   return (
     <th
-      className={`px-4 py-3 text-[11px] font-semibold uppercase tracking-wide text-subtle-foreground bg-slate-50/60 border-b border-slate-200 ${align === 'right' ? 'text-right' : 'text-left'} ${className}`}
+      className={`px-4 py-3 text-[11px] font-semibold uppercase tracking-wide text-subtle-foreground bg-gray-50/60 border-b border-gray-200 ${align === 'right' ? 'text-right' : 'text-left'} ${className}`}
     >
       {children}
     </th>
@@ -23,10 +23,10 @@ export function Th({ children, align = 'left', className = '' }) {
 
 export function Td({ children, align = 'left', className = '' }) {
   return (
-    <td className={`px-4 py-3 border-b border-slate-100 ${align === 'right' ? 'text-right' : 'text-left'} ${className}`}>{children}</td>
+    <td className={`px-4 py-3 border-b border-gray-100 ${align === 'right' ? 'text-right' : 'text-left'} ${className}`}>{children}</td>
   );
 }
 
 export function Tr({ children, className = '' }) {
-  return <tr className={`hover:bg-slate-50/70 transition-colors ${className}`}>{children}</tr>;
+  return <tr className={`hover:bg-gray-50/70 transition-colors ${className}`}>{children}</tr>;
 }

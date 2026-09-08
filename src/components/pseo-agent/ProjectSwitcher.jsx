@@ -73,28 +73,28 @@ export default function ProjectSwitcher({ currentProject }) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-2 text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 transition-colors max-w-[16rem]"
+        className="flex items-center gap-2 text-left px-2.5 py-1.5 rounded-lg hover:bg-gray-100 transition-colors max-w-[16rem]"
       >
         <div className="min-w-0">
-          <p className="text-sm font-medium text-slate-900 truncate">{currentProject?.company_name || 'Select a website'}</p>
+          <p className="text-sm font-medium text-gray-900 truncate">{currentProject?.company_name || 'Select a website'}</p>
           {currentProject?.source_url && (
-            <p className="text-[11px] font-mono text-slate-400 truncate">{currentProject.source_url.replace(/^https?:\/\//, '')}</p>
+            <p className="text-[11px] font-mono text-gray-400 truncate">{currentProject.source_url.replace(/^https?:\/\//, '')}</p>
           )}
         </div>
-        <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+        <ChevronDown className="w-3.5 h-3.5 text-gray-400 shrink-0" />
       </button>
 
       {open && (
-        <div className="absolute left-0 top-full mt-1.5 w-72 bg-white rounded-xl shadow-popover border border-slate-200 z-50 overflow-hidden">
-          <div className="p-2 border-b border-slate-100">
+        <div className="absolute left-0 top-full mt-1.5 w-72 bg-white rounded-xl shadow-popover border border-gray-200 z-50 overflow-hidden">
+          <div className="p-2 border-b border-gray-100">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 autoFocus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search websites…"
-                className="w-full pl-8 pr-2 py-1.5 text-sm rounded-lg border border-slate-200 focus:border-accent focus:ring-accent"
+                className="w-full pl-8 pr-2 py-1.5 text-sm rounded-lg border border-gray-200 focus:border-accent focus:ring-accent"
               />
             </div>
           </div>
@@ -102,12 +102,12 @@ export default function ProjectSwitcher({ currentProject }) {
           <div className="max-h-72 overflow-y-auto">
             {projects === null && (
               <div className="flex items-center justify-center py-6">
-                <Loader2 className="w-4 h-4 text-slate-300 animate-spin" />
+                <Loader2 className="w-4 h-4 text-gray-300 animate-spin" />
               </div>
             )}
             {loadError && <p className="text-xs text-red-600 px-3 py-3">{loadError}</p>}
             {projects !== null && !filtered.length && (
-              <p className="text-xs text-slate-400 px-3 py-4 text-center">
+              <p className="text-xs text-gray-400 px-3 py-4 text-center">
                 {projects.length ? 'No websites match your search.' : 'No websites yet.'}
               </p>
             )}
@@ -119,11 +119,11 @@ export default function ProjectSwitcher({ currentProject }) {
                   key={p.id}
                   type="button"
                   onClick={() => goToProject(p.id)}
-                  className={`w-full text-left px-3 py-2.5 flex items-center justify-between gap-2 hover:bg-slate-50 transition-colors ${active ? 'bg-accent-soft/60' : ''}`}
+                  className={`w-full text-left px-3 py-2.5 flex items-center justify-between gap-2 hover:bg-gray-50 transition-colors ${active ? 'bg-accent-soft/60' : ''}`}
                 >
                   <div className="min-w-0">
-                    <p className={`text-sm font-medium truncate ${active ? 'text-accent' : 'text-slate-800'}`}>{p.company_name}</p>
-                    {p.source_url && <p className="text-[11px] font-mono text-slate-400 truncate">{p.source_url.replace(/^https?:\/\//, '')}</p>}
+                    <p className={`text-sm font-medium truncate ${active ? 'text-accent' : 'text-gray-800'}`}>{p.company_name}</p>
+                    {p.source_url && <p className="text-[11px] font-mono text-gray-400 truncate">{p.source_url.replace(/^https?:\/\//, '')}</p>}
                   </div>
                   <Badge tone={tone} className="shrink-0">
                     {label}
@@ -133,7 +133,7 @@ export default function ProjectSwitcher({ currentProject }) {
             })}
           </div>
 
-          <div className="border-t border-slate-100">
+          <div className="border-t border-gray-100">
             <button
               type="button"
               onClick={() => {
@@ -150,7 +150,7 @@ export default function ProjectSwitcher({ currentProject }) {
                 setOpen(false);
                 navigate('/');
               }}
-              className="w-full text-left px-3 py-2 text-xs text-slate-400 hover:text-slate-600"
+              className="w-full text-left px-3 py-2 text-xs text-gray-400 hover:text-gray-600"
             >
               Manage websites →
             </button>
