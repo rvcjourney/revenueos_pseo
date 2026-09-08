@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft } from 'lucide-react';
 import { fetchProjects } from '../../api.js';
-import PseoAgentLayout from '../../components/pseo-agent/PseoAgentLayout.jsx';
+import { AppLayout } from '../../components/layout/AppLayout.jsx';
+import { TopNav } from '../../components/layout/TopNav.jsx';
 import PublishTargetsSection from '../../components/PublishTargetsSection.jsx';
 import Skeleton from '../../components/ui/Skeleton.jsx';
 
@@ -26,22 +26,22 @@ export default function PseoAgentConnections() {
   }, [projectId]);
 
   return (
-    <PseoAgentLayout>
-      <main className="px-4 py-8">
-        <div className="max-w-xl mx-auto space-y-4">
-          <Link
-            to={`/projects/${projectId}/pseo`}
-            className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"
-          >
-            <ArrowLeft className="w-4 h-4" /> Back to content plan
+    <AppLayout>
+      <TopNav
+        title="Publishing connections"
+        subtitle={companyName === null ? undefined : companyName}
+        actions={
+          <Link to={`/projects/${projectId}/pseo`} className="text-sm font-medium text-gray-500 hover:text-gray-700 whitespace-nowrap">
+            Back to content plan
           </Link>
-          <div>
-            <h1 className="text-xl font-semibold text-slate-900">Publishing connections</h1>
-            {companyName === null ? <Skeleton className="h-4 w-32 mt-1" /> : <p className="text-sm text-slate-500 mt-0.5">{companyName}</p>}
-          </div>
+        }
+      />
+      <main className="flex-1 overflow-y-auto px-4 py-8">
+        <div className="max-w-xl mx-auto space-y-4">
+          {companyName === null && <Skeleton className="h-4 w-32" />}
           <PublishTargetsSection projectId={projectId} />
         </div>
       </main>
-    </PseoAgentLayout>
+    </AppLayout>
   );
 }

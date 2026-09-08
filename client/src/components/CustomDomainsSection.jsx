@@ -50,7 +50,7 @@ function CopyButton({ value }) {
       type="button"
       onClick={handleCopy}
       title="Copy"
-      className="inline-flex items-center text-slate-400 hover:text-indigo-600 shrink-0"
+      className="inline-flex items-center text-gray-400 hover:text-blue-600 shrink-0"
     >
       {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
     </button>
@@ -60,22 +60,22 @@ function CopyButton({ value }) {
 function DnsInstructions({ row }) {
   const { type, name, value } = buildInstructions(row);
   return (
-    <div className="mt-2 rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs space-y-2">
-      <p className="text-slate-600">
+    <div className="mt-2 rounded-[6px] bg-gray-50 border border-gray-200 p-3 text-xs space-y-2">
+      <p className="text-gray-600">
         Add a <strong>{type} record</strong> at your domain registrar (GoDaddy, Namecheap, Cloudflare, etc.):
       </p>
       <div className="grid grid-cols-[3rem_1fr_auto] gap-x-3 gap-y-1.5 items-center">
-        <span className="text-slate-400">Type</span>
-        <span className="font-mono text-slate-900">{type}</span>
+        <span className="text-gray-400">Type</span>
+        <span className="font-mono text-gray-900">{type}</span>
         <span />
-        <span className="text-slate-400">Name</span>
-        <span className="font-mono text-slate-900 truncate">{name}</span>
+        <span className="text-gray-400">Name</span>
+        <span className="font-mono text-gray-900 truncate">{name}</span>
         <CopyButton value={name} />
-        <span className="text-slate-400">Value</span>
-        <span className="font-mono text-slate-900 truncate">{value}</span>
+        <span className="text-gray-400">Value</span>
+        <span className="font-mono text-gray-900 truncate">{value}</span>
         <CopyButton value={value} />
       </div>
-      <p className="text-slate-500">
+      <p className="text-gray-500">
         Log in to your domain registrar, go to its DNS settings, and add the record above. It can take a few minutes
         to a few hours to take effect.
       </p>
@@ -88,13 +88,13 @@ function DomainRow({ row, onVerify, onRemove, verifying, removing, confirmingRem
   const liveUrl = `https://${row.domain}`;
 
   return (
-    <div className="py-3 border-b border-slate-100 last:border-0">
+    <div className="py-3 border-b border-gray-100 last:border-0">
       <div className="flex items-center gap-3 flex-wrap">
-        <span className="text-sm font-medium text-slate-900 truncate flex-1 min-w-0">{row.domain}</span>
+        <span className="text-sm font-medium text-gray-900 truncate flex-1 min-w-0">{row.domain}</span>
         <Badge tone={STATUS_TONE[row.status] || 'neutral'} className="shrink-0">
           {STATUS_LABEL[row.status] || row.status}
         </Badge>
-        <Button variant="secondary" size="md" loading={verifying} onClick={onVerify} className="shrink-0">
+        <Button variant="secondary" size="sm" loading={verifying} onClick={onVerify} className="shrink-0">
           Check now
         </Button>
         {!confirmingRemove ? (
@@ -102,17 +102,17 @@ function DomainRow({ row, onVerify, onRemove, verifying, removing, confirmingRem
             type="button"
             onClick={onStartRemove}
             title="Disconnect domain"
-            className="text-slate-400 hover:text-red-600 shrink-0"
+            className="text-gray-400 hover:text-red-600 shrink-0"
           >
             <Trash2 className="w-4 h-4" />
           </button>
         ) : (
           <span className="flex items-center gap-2 text-xs shrink-0">
-            <span className="text-slate-500">Remove?</span>
+            <span className="text-gray-500">Remove?</span>
             <button type="button" onClick={onRemove} disabled={removing} className="text-red-600 font-medium hover:underline">
               {removing ? 'Removing…' : 'Yes'}
             </button>
-            <button type="button" onClick={onCancelRemove} className="text-slate-500 hover:underline">
+            <button type="button" onClick={onCancelRemove} className="text-gray-500 hover:underline">
               Cancel
             </button>
           </span>
@@ -136,12 +136,12 @@ function DomainRow({ row, onVerify, onRemove, verifying, removing, confirmingRem
       {showInstructions && <DnsInstructions row={row} />}
 
       {row.status === 'pending' && (
-        <p className="text-xs text-slate-400 mt-1.5">
+        <p className="text-xs text-gray-400 mt-1.5">
           DNS not detected yet — this can take time. We'll keep checking automatically.
         </p>
       )}
       {row.status === 'dns_verified' && (
-        <p className="text-xs text-slate-400 mt-1.5">
+        <p className="text-xs text-gray-400 mt-1.5">
           DNS looks good — your site will go live and get HTTPS automatically the next time it's visited.
         </p>
       )}
@@ -245,10 +245,10 @@ export default function CustomDomainsSection({ projectId }) {
   return (
     <Card>
       <div className="flex items-center gap-2 mb-1">
-        <Link2 className="w-4 h-4 text-indigo-600" />
-        <h2 className="font-semibold text-slate-900">Custom domain</h2>
+        <Link2 className="w-4 h-4 text-blue-600" />
+        <h2 className="font-semibold text-gray-900">Custom domain</h2>
       </div>
-      <p className="text-sm text-slate-500 mb-4">
+      <p className="text-sm text-gray-500 mb-4">
         Connect your own domain (like mycompany.com) so visitors see your brand instead of the default address.
       </p>
 
@@ -256,7 +256,7 @@ export default function CustomDomainsSection({ projectId }) {
 
       {domains === null && !loadError && (
         <div className="space-y-2 mb-4">
-          <Skeleton className="h-10 rounded-lg" />
+          <Skeleton className="h-10 rounded-[6px]" />
         </div>
       )}
 
@@ -288,7 +288,7 @@ export default function CustomDomainsSection({ projectId }) {
           disabled={adding}
         />
         {addError && <p className="text-sm text-red-600">{addError}</p>}
-        <Button type="submit" size="md" loading={adding} disabled={!newDomain.trim()}>
+        <Button type="submit" size="sm" loading={adding} disabled={!newDomain.trim()}>
           Connect
         </Button>
       </form>

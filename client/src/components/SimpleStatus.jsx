@@ -24,9 +24,9 @@ export default function SimpleStatus({ progress }) {
         return (
           <div key={label} className="flex items-center gap-2.5">
             {state === 'done' && <Check className="w-4 h-4 text-emerald-600 shrink-0" />}
-            {state === 'active' && <Loader2 className="w-4 h-4 text-indigo-600 animate-spin shrink-0" />}
-            {state === 'pending' && <div className="w-4 h-4 rounded-full border-2 border-slate-200 shrink-0" />}
-            <span className={`text-sm ${state === 'pending' ? 'text-slate-400' : 'text-slate-700'}`}>{label}</span>
+            {state === 'active' && <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />}
+            {state === 'pending' && <div className="w-4 h-4 rounded-full border-2 border-gray-200 shrink-0" />}
+            <span className={`text-sm ${state === 'pending' ? 'text-gray-400' : 'text-gray-700'}`}>{label}</span>
           </div>
         );
       })}

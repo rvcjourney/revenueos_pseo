@@ -11,7 +11,7 @@ export default function StageTracker({ progress, now }) {
         const st = stageDisplayStatus(s.key, progress);
         return (
           <div key={s.key} className="flex items-center justify-between py-1.5">
-            <span className={`text-sm ${st === 'pending' ? 'text-slate-400' : 'text-slate-700'}`}>{s.label}</span>
+            <span className={`text-sm ${st === 'pending' ? 'text-gray-400' : 'text-gray-700'}`}>{s.label}</span>
             <span
               className={`flex items-center gap-1.5 text-sm ${
                 st === 'failed'
@@ -20,7 +20,7 @@ export default function StageTracker({ progress, now }) {
                     ? 'text-emerald-600'
                     : st === 'running'
                       ? 'text-amber-600 font-medium'
-                      : 'text-slate-300'
+                      : 'text-gray-300'
               }`}
             >
               {st === 'pending' && <Minus className="w-4 h-4" />}

@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Search, GitBranch, CheckCircle2, XCircle, Loader2, KeyRound, Server } from 'lucide-react';
 import { analyzeAndRunPseo } from '../../api.js';
-import PseoAgentLayout from '../../components/pseo-agent/PseoAgentLayout.jsx';
+import { AppLayout } from '../../components/layout/AppLayout.jsx';
+import { TopNav } from '../../components/layout/TopNav.jsx';
 import DeploymentMethodFields, {
   DEPLOYMENT_METHODS,
   EMPTY_DEPLOYMENT_FORMS,
@@ -154,15 +155,16 @@ export default function PseoAgentSetup() {
   }
 
   return (
-    <PseoAgentLayout showNewLink={false}>
-      <main className="px-4 py-8">
+    <AppLayout>
+      <TopNav title="Start a PSEO Strategy" />
+      <main className="flex-1 overflow-y-auto px-4 py-8">
         <div className="max-w-xl mx-auto">
           <Card padding="lg">
             <div className="flex items-center gap-2 mb-1">
-              <Search className="w-5 h-5 text-indigo-600" />
-              <h1 className="text-xl font-semibold text-slate-900">Start a PSEO Strategy</h1>
+              <Search className="w-5 h-5 text-blue-600" />
+              <h1 className="text-xl font-semibold text-gray-900">Start a PSEO Strategy</h1>
             </div>
-            <p className="text-sm text-slate-500 mb-8">
+            <p className="text-sm text-gray-500 mb-8">
               Enter your website, connect where pages get published, and pick a page count. Once you click Analyze,
               we read your site, plan a batch of keyword-targeted pages, generate all of them, then publish them
               automatically — one at a time, no further clicks needed.
@@ -196,15 +198,15 @@ export default function PseoAgentSetup() {
                 />
               </div>
 
-              <div className="border-t border-slate-100 pt-5">
+              <div className="border-t border-gray-100 pt-5">
                 <div className="flex items-center justify-between mb-1">
                   <div className="flex items-center gap-2">
-                    <GitBranch className="w-4 h-4 text-slate-700" />
-                    <h2 className="text-sm font-semibold text-slate-900">Publishing source (GitHub)</h2>
+                    <GitBranch className="w-4 h-4 text-gray-700" />
+                    <h2 className="text-sm font-semibold text-gray-900">Publishing source (GitHub)</h2>
                   </div>
                   <ConnectionBadge state={connectionState} />
                 </div>
-                <p className="text-xs text-slate-500 mb-4">
+                <p className="text-xs text-gray-500 mb-4">
                   Where generated pages get committed. Connect a repository you have write access to — we verify
                   access when you click Analyze, before anything is saved.
                 </p>
@@ -265,18 +267,18 @@ export default function PseoAgentSetup() {
                   />
                   {fieldErrors.token && <p className="text-xs text-red-600 mt-1">{fieldErrors.token}</p>}
                 </div>
-                <p className="flex items-center gap-1.5 text-xs text-slate-400 mt-2">
+                <p className="flex items-center gap-1.5 text-xs text-gray-400 mt-2">
                   <KeyRound className="w-3.5 h-3.5" /> Your token is encrypted on our server and is never sent back to
                   any browser once saved.
                 </p>
               </div>
 
-              <div className="border-t border-slate-100 pt-5">
+              <div className="border-t border-gray-100 pt-5">
                 <div className="flex items-center gap-2 mb-1">
-                  <Server className="w-4 h-4 text-slate-700" />
-                  <h2 className="text-sm font-semibold text-slate-900">Hosting / Deployment</h2>
+                  <Server className="w-4 h-4 text-gray-700" />
+                  <h2 className="text-sm font-semibold text-gray-900">Hosting / Deployment</h2>
                 </div>
-                <p className="text-xs text-slate-500 mb-3">
+                <p className="text-xs text-gray-500 mb-3">
                   Optional. Pick a separate host that makes pages live — Vercel, a VPS, or WordPress. Leave "GitHub
                   only" selected if your repository already deploys itself (e.g. a site this app already built).
                 </p>
@@ -287,10 +289,10 @@ export default function PseoAgentSetup() {
                       type="button"
                       disabled={submitting}
                       onClick={() => setHostingMethod(m.value)}
-                      className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors disabled:opacity-50 ${
+                      className={`px-3 py-1.5 rounded-[6px] text-sm font-medium border transition-colors disabled:opacity-50 ${
                         hostingMethod === m.value
-                          ? 'bg-indigo-600 border-indigo-600 text-white'
-                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
                       }`}
                     >
                       {m.label}
@@ -310,8 +312,8 @@ export default function PseoAgentSetup() {
                 {fieldErrors.hosting && <p className="text-xs text-red-600 mt-2">{fieldErrors.hosting}</p>}
               </div>
 
-              <div className="border-t border-slate-100 pt-5">
-                <span className="block text-sm font-medium text-slate-700 mb-1.5">Pages to generate</span>
+              <div className="border-t border-gray-100 pt-5">
+                <span className="block text-sm font-medium text-gray-700 mb-1.5">Pages to generate</span>
                 <div className="flex flex-wrap gap-2">
                   {PAGE_COUNT_OPTIONS.map((n) => (
                     <button
@@ -319,17 +321,17 @@ export default function PseoAgentSetup() {
                       key={n}
                       disabled={submitting}
                       onClick={() => setPagesToGenerate(n)}
-                      className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors disabled:opacity-50 ${
+                      className={`px-3 py-1.5 rounded-[6px] text-sm font-medium border transition-colors disabled:opacity-50 ${
                         pagesToGenerate === n
-                          ? 'bg-indigo-600 border-indigo-600 text-white'
-                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
                       }`}
                     >
                       {n}
                     </button>
                   ))}
                 </div>
-                <p className="text-xs text-slate-400 mt-1.5">
+                <p className="text-xs text-gray-400 mt-1.5">
                   All pages generate together first. Once every page is generated, they publish one at a time — each
                   one confirmed live before the next starts.
                 </p>
@@ -342,7 +344,7 @@ export default function PseoAgentSetup() {
               </Button>
 
               {status === 'loading' && (
-                <p className="text-xs text-slate-400 text-center">
+                <p className="text-xs text-gray-400 text-center">
                   Verifying your connections, then starting page generation — this page will move on automatically.
                 </p>
               )}
@@ -350,6 +352,6 @@ export default function PseoAgentSetup() {
           </Card>
         </div>
       </main>
-    </PseoAgentLayout>
+    </AppLayout>
   );
 }

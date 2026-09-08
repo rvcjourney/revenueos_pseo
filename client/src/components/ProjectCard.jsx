@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { ExternalLink, Pencil } from 'lucide-react';
+import Card from './ui/Card.jsx';
 import Badge from './ui/Badge.jsx';
 
 function projectStatus(project) {
@@ -28,8 +29,8 @@ function initials(name) {
 export default function ProjectCard({ project }) {
   const status = projectStatus(project);
   return (
-    <div className="group bg-white rounded-2xl border border-slate-200 overflow-hidden hover:shadow-md hover:border-slate-300 transition-all">
-      <Link to={`/projects/${project.id}`} className="block h-32 bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center">
+    <Card padding="none" className="group overflow-hidden hover:shadow-md hover:border-gray-300 transition-all">
+      <Link to={`/projects/${project.id}`} className="block h-32 bg-blue-600 flex items-center justify-center">
         {project.thumbnailUrl ? (
           <img src={project.thumbnailUrl} alt="" className="w-full h-full object-cover" />
         ) : (
@@ -39,7 +40,7 @@ export default function ProjectCard({ project }) {
       <div className="p-4">
         <div className="flex items-start justify-between gap-2 mb-1.5">
           <Link to={`/projects/${project.id}`} className="min-w-0">
-            <h3 className="font-medium text-slate-900 truncate hover:text-indigo-600 transition-colors">
+            <h3 className="font-medium text-gray-900 truncate hover:text-blue-600 transition-colors">
               {project.company_name}
             </h3>
           </Link>
@@ -49,20 +50,20 @@ export default function ProjectCard({ project }) {
         </div>
         <div className="flex items-center justify-between gap-2">
           {project.live_url ? (
-            <span className="flex items-center gap-1 text-sm text-slate-500 truncate min-w-0">
+            <span className="flex items-center gap-1 text-sm text-gray-500 truncate min-w-0">
               {project.live_url.replace(/^https?:\/\//, '')} <ExternalLink className="w-3 h-3 shrink-0" />
             </span>
           ) : (
-            <span className="text-sm text-slate-400">Not deployed yet</span>
+            <span className="text-sm text-gray-400">Not deployed yet</span>
           )}
           <Link
             to={`/projects/${project.id}`}
-            className="shrink-0 flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+            className="shrink-0 flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
           >
             <Pencil className="w-3.5 h-3.5" /> Update
           </Link>
         </div>
       </div>
-    </div>
+    </Card>
   );
 }

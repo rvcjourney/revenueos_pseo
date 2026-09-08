@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
-  ArrowLeft,
   Check,
   Undo2,
   Pencil,
@@ -28,6 +27,8 @@ import {
   savePseoSchedule,
   fetchPublishTargets,
 } from '../api.js';
+import { AppLayout } from '../components/layout/AppLayout.jsx';
+import { TopNav } from '../components/layout/TopNav.jsx';
 import Card from '../components/ui/Card.jsx';
 import Button from '../components/ui/Button.jsx';
 import Field from '../components/ui/Field.jsx';
@@ -56,21 +57,21 @@ function PublishingStatusStrip({ projectId }) {
   return (
     <Card className="flex items-center justify-between gap-3 flex-wrap">
       <div className="flex items-center gap-2 text-sm min-w-0">
-        <Rocket className="w-4 h-4 text-indigo-600 shrink-0" />
+        <Rocket className="w-4 h-4 text-blue-600 shrink-0" />
         {targets === null ? (
-          <span className="text-slate-400">Checking publishing connections…</span>
+          <span className="text-gray-400">Checking publishing connections…</span>
         ) : configured ? (
-          <span className="text-slate-700 flex items-center gap-1">
+          <span className="text-gray-700 flex items-center gap-1">
             Publishing configured <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-            <span className="text-slate-400">({connectedCount} connected)</span>
+            <span className="text-gray-400">({connectedCount} connected)</span>
           </span>
         ) : (
-          <span className="text-slate-500">No publishing connections configured yet.</span>
+          <span className="text-gray-500">No publishing connections configured yet.</span>
         )}
       </div>
       <Link
         to={`/pseo-agent/projects/${projectId}/connections`}
-        className="text-sm font-medium text-indigo-600 hover:underline shrink-0"
+        className="text-sm font-medium text-blue-600 hover:underline shrink-0"
       >
         Manage connections →
       </Link>
@@ -136,7 +137,7 @@ function PseoEntryRow({
 
   if (editing) {
     return (
-      <div className="py-3 border-b border-slate-100 last:border-0 space-y-3">
+      <div className="py-3 border-b border-gray-100 last:border-0 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <Field label="Keyword" value={draft.keyword} onChange={(e) => setDraft({ ...draft, keyword: e.target.value })} />
           <Field label="Topic" value={draft.topic} onChange={(e) => setDraft({ ...draft, topic: e.target.value })} />
@@ -180,20 +181,20 @@ function PseoEntryRow({
   }
 
   return (
-    <div className="py-3 border-b border-slate-100 last:border-0">
+    <div className="py-3 border-b border-gray-100 last:border-0">
       <div className="flex items-center gap-3">
         <input
           type="checkbox"
           checked={selected}
           onChange={onToggleSelect}
-          className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+          className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
         />
-        <button type="button" onClick={onToggleExpand} className="text-slate-400 hover:text-slate-600 shrink-0">
+        <button type="button" onClick={onToggleExpand} className="text-gray-400 hover:text-gray-600 shrink-0">
           {expanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
         </button>
         <div className="flex-1 min-w-0">
-          <p className="text-sm font-medium text-slate-900 truncate">{entry.keyword}</p>
-          <p className="text-xs text-slate-500 truncate">{entry.topic}</p>
+          <p className="text-sm font-medium text-gray-900 truncate">{entry.keyword}</p>
+          <p className="text-xs text-gray-500 truncate">{entry.topic}</p>
         </div>
         <Badge tone="neutral" className="shrink-0 hidden sm:inline-flex">
           {entry.page_type}
@@ -206,27 +207,27 @@ function PseoEntryRow({
           onClick={onToggleApprove}
           disabled={saving}
           title={entry.status === 'approved' ? 'Move back to pending' : 'Approve'}
-          className="text-slate-400 hover:text-indigo-600 shrink-0 disabled:opacity-50"
+          className="text-gray-400 hover:text-blue-600 shrink-0 disabled:opacity-50"
         >
           {entry.status === 'approved' ? <Undo2 className="w-4 h-4" /> : <Check className="w-4 h-4" />}
         </button>
-        <button type="button" onClick={onStartEdit} className="text-slate-400 hover:text-slate-600 shrink-0">
+        <button type="button" onClick={onStartEdit} className="text-gray-400 hover:text-gray-600 shrink-0">
           <Pencil className="w-4 h-4" />
         </button>
       </div>
       {expanded && (
         <div className="mt-3 ml-10 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div>
-            <p className="font-medium text-slate-500 mb-1">SEO</p>
-            <p className="text-slate-600">{entry.seo_notes || '—'}</p>
+            <p className="font-medium text-gray-500 mb-1">SEO</p>
+            <p className="text-gray-600">{entry.seo_notes || '—'}</p>
           </div>
           <div>
-            <p className="font-medium text-slate-500 mb-1">GEO</p>
-            <p className="text-slate-600">{entry.geo_notes || '—'}</p>
+            <p className="font-medium text-gray-500 mb-1">GEO</p>
+            <p className="text-gray-600">{entry.geo_notes || '—'}</p>
           </div>
           <div>
-            <p className="font-medium text-slate-500 mb-1">AEO</p>
-            <p className="text-slate-600">{entry.aeo_notes || '—'}</p>
+            <p className="font-medium text-gray-500 mb-1">AEO</p>
+            <p className="text-gray-600">{entry.aeo_notes || '—'}</p>
           </div>
         </div>
       )}
@@ -242,7 +243,7 @@ function PseoEntryRow({
             href={entry.live_url}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
+            className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
           >
             View live page
             <ExternalLink className="w-3 h-3" />
@@ -251,7 +252,7 @@ function PseoEntryRow({
         {entry.generated_content && (
           <Link
             to={`/projects/${projectId}/pseo/edit/${entry.id}`}
-            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-indigo-600"
+            className="inline-flex items-center gap-1 text-xs font-medium text-gray-500 hover:text-blue-600"
           >
             <PenLine className="w-3.5 h-3.5" /> Edit page
           </Link>
@@ -270,7 +271,7 @@ function PseoEntryRow({
             <Button variant="danger" size="md" loading={stopping} onClick={onStop}>
               <Square className="w-3.5 h-3.5" /> Stop
             </Button>
-            <span className="text-xs text-slate-500">
+            <span className="text-xs text-gray-500">
               Publishing… this can take a few minutes if it needs to generate fresh content.
             </span>
           </>
@@ -641,57 +642,60 @@ export default function PseoPlan() {
 
   if (loadError) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4">
-        <div className="text-center">
-          <p className="text-slate-600 mb-4">{loadError}</p>
-          <Link to={`/projects/${id}`} className="text-indigo-600 font-medium hover:underline">
-            Back to project
-          </Link>
-        </div>
-      </div>
+      <AppLayout>
+        <TopNav title="Content plan" />
+        <main className="flex-1 flex items-center justify-center px-4">
+          <div className="text-center">
+            <p className="text-gray-600 mb-4">{loadError}</p>
+            <Link to={`/projects/${id}`} className="text-blue-600 font-medium hover:underline">
+              Back to project
+            </Link>
+          </div>
+        </main>
+      </AppLayout>
     );
   }
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 py-4 flex items-center gap-3">
-          <Link to={`/projects/${id}`} className="text-slate-400 hover:text-slate-600">
-            <ArrowLeft className="w-5 h-5" />
-          </Link>
-          <div className="flex-1 min-w-0">
-            <h1 className="text-lg font-semibold text-slate-900 truncate">Content plan</h1>
-            <p className="text-xs text-slate-400 truncate">{project?.company_name || id}</p>
-          </div>
-          <Link
-            to={`/projects/${id}/pseo/pages`}
-            className="text-sm font-medium text-indigo-600 hover:underline shrink-0 whitespace-nowrap"
-          >
-            View all generated pages →
-          </Link>
-        </div>
-      </header>
+    <AppLayout>
+      <TopNav
+        title="Content plan"
+        subtitle={project?.company_name || id}
+        actions={
+          <>
+            <Link to={`/projects/${id}`} className="text-sm font-medium text-gray-500 hover:text-gray-700 whitespace-nowrap">
+              Back to project
+            </Link>
+            <Link
+              to={`/projects/${id}/pseo/pages`}
+              className="text-sm font-medium text-blue-600 hover:underline whitespace-nowrap"
+            >
+              View all generated pages →
+            </Link>
+          </>
+        }
+      />
 
-      <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+      <main className="flex-1 overflow-y-auto max-w-4xl mx-auto w-full px-4 sm:px-6 py-8 space-y-6">
         <PublishingStatusStrip projectId={id} />
 
         {plans !== null && (
           <Card>
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">Bulk-add keywords</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <h2 className="text-sm font-semibold text-gray-900">Bulk-add keywords</h2>
+                <p className="text-xs text-gray-500 mt-0.5">
                   Upload a CSV — we'll add each keyword as a new plan entry. No AI credits used.
                 </p>
               </div>
               <label
-                className={`inline-flex items-center gap-2 rounded-lg border-2 border-dashed px-4 py-2 text-sm transition-colors ${
+                className={`inline-flex items-center gap-2 rounded-[6px] border-2 border-dashed px-4 py-2 text-sm transition-colors ${
                   uploadingKeywords
-                    ? 'border-slate-200 text-slate-400 cursor-not-allowed'
-                    : 'border-slate-300 text-slate-600 cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/40'
+                    ? 'border-gray-200 text-gray-400 cursor-not-allowed'
+                    : 'border-gray-300 text-gray-600 cursor-pointer hover:border-blue-400 hover:bg-blue-50/40'
                 }`}
               >
-                <Upload className="w-4 h-4 text-slate-400" />
+                <Upload className="w-4 h-4 text-gray-400" />
                 {uploadingKeywords ? 'Uploading…' : 'Upload keywords (CSV)'}
                 <input
                   type="file"
@@ -702,19 +706,19 @@ export default function PseoPlan() {
                 />
               </label>
             </div>
-            {uploadSummary && <p className="text-xs text-slate-600 mt-3">{uploadSummary}</p>}
+            {uploadSummary && <p className="text-xs text-gray-600 mt-3">{uploadSummary}</p>}
             {uploadError && <p className="text-xs text-red-600 mt-3">{uploadError}</p>}
           </Card>
         )}
 
         {schedule === null ? (
-          <Skeleton className="h-24 rounded-2xl" />
+          <Skeleton className="h-24 rounded-[8px]" />
         ) : (
           <Card>
             <div className="flex items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">Auto-publish</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <h2 className="text-sm font-semibold text-gray-900">Auto-publish</h2>
+                <p className="text-xs text-gray-500 mt-0.5">
                   {schedule.autoPublishEnabled
                     ? `Auto-publishing ${schedule.pagesPerDay} page${schedule.pagesPerDay === 1 ? '' : 's'}/day at ${String(schedule.publishHour).padStart(2, '0')}:00 ${schedule.timezone}`
                     : 'Manual — publish pages yourself using the Publish buttons below.'}
@@ -727,7 +731,7 @@ export default function PseoPlan() {
                   onChange={(e) => setScheduleDraft((d) => ({ ...d, autoPublishEnabled: e.target.checked }))}
                   className="sr-only peer"
                 />
-                <div className="w-11 h-6 bg-slate-200 rounded-full peer-checked:bg-indigo-600 transition-colors" />
+                <div className="w-11 h-6 bg-gray-200 rounded-full peer-checked:bg-blue-600 transition-colors" />
                 <div className="absolute left-0.5 top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5" />
               </label>
             </div>
@@ -735,7 +739,7 @@ export default function PseoPlan() {
             {scheduleDraft.autoPublishEnabled && (
               <div className="mt-4 space-y-4">
                 <div>
-                  <span className="block text-sm font-medium text-slate-700 mb-1.5">Publishing pace</span>
+                  <span className="block text-sm font-medium text-gray-700 mb-1.5">Publishing pace</span>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-w-lg">
                     {PACE_PRESETS.map((preset) => {
                       const selected = paceMode === 'preset' && Number(scheduleDraft.pagesPerDay) === preset.value;
@@ -747,29 +751,29 @@ export default function PseoPlan() {
                             setPaceMode('preset');
                             setScheduleDraft((d) => ({ ...d, pagesPerDay: preset.value }));
                           }}
-                          className={`relative text-left rounded-lg border p-2.5 transition-all ${
+                          className={`relative text-left rounded-[6px] border p-2.5 transition-all ${
                             selected
-                              ? 'border-indigo-500 ring-2 ring-indigo-100 bg-indigo-50/40'
-                              : 'border-slate-200 hover:border-slate-300'
+                              ? 'border-blue-500 ring-2 ring-blue-100 bg-blue-50/40'
+                              : 'border-gray-200 hover:border-gray-300'
                           }`}
                         >
-                          <p className="text-sm font-medium text-slate-900">{preset.label}</p>
-                          <p className="text-xs text-slate-400">{preset.description}</p>
-                          <p className="text-xs text-slate-400 mt-0.5">{preset.value}/day</p>
+                          <p className="text-sm font-medium text-gray-900">{preset.label}</p>
+                          <p className="text-xs text-gray-400">{preset.description}</p>
+                          <p className="text-xs text-gray-400 mt-0.5">{preset.value}/day</p>
                         </button>
                       );
                     })}
                     <button
                       type="button"
                       onClick={() => setPaceMode('custom')}
-                      className={`relative text-left rounded-lg border p-2.5 transition-all ${
+                      className={`relative text-left rounded-[6px] border p-2.5 transition-all ${
                         paceMode === 'custom'
-                          ? 'border-indigo-500 ring-2 ring-indigo-100 bg-indigo-50/40'
-                          : 'border-slate-200 hover:border-slate-300'
+                          ? 'border-blue-500 ring-2 ring-blue-100 bg-blue-50/40'
+                          : 'border-gray-200 hover:border-gray-300'
                       }`}
                     >
-                      <p className="text-sm font-medium text-slate-900">Custom</p>
-                      <p className="text-xs text-slate-400">Pick your own number</p>
+                      <p className="text-sm font-medium text-gray-900">Custom</p>
+                      <p className="text-xs text-gray-400">Pick your own number</p>
                     </button>
                   </div>
 
@@ -799,7 +803,7 @@ export default function PseoPlan() {
               </div>
             )}
 
-            <p className="text-xs text-slate-400 mt-3">
+            <p className="text-xs text-gray-400 mt-3">
               When on, we'll automatically publish up to {scheduleDraft.pagesPerDay || 'N'} approved page
               {Number(scheduleDraft.pagesPerDay) === 1 ? '' : 's'} per day to your site. Turn off to publish manually.
             </p>
@@ -816,8 +820,8 @@ export default function PseoPlan() {
 
         {plans === null && (
           <div className="space-y-4">
-            <Skeleton className="h-32 rounded-2xl" />
-            <Skeleton className="h-32 rounded-2xl" />
+            <Skeleton className="h-32 rounded-[8px]" />
+            <Skeleton className="h-32 rounded-[8px]" />
           </div>
         )}
 
@@ -841,7 +845,7 @@ export default function PseoPlan() {
               <Button loading disabled className="mb-3">
                 Generating…
               </Button>
-              <p className="text-sm text-slate-500 max-w-sm">
+              <p className="text-sm text-gray-500 max-w-sm">
                 This researches your niche and drafts up to 50 pages — it typically takes 2 to 4 minutes. Keep this
                 page open.
               </p>
@@ -857,17 +861,17 @@ export default function PseoPlan() {
               <Card key={plan.id}>
                 <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
                   <div className="flex items-center gap-2">
-                    <h2 className="font-semibold text-slate-900">Month {plan.month_index}</h2>
+                    <h2 className="font-semibold text-gray-900">Month {plan.month_index}</h2>
                     <Badge tone="neutral">{plan.status}</Badge>
-                    <span className="text-xs text-slate-400">{plan.entries.length} entries</span>
+                    <span className="text-xs text-gray-400">{plan.entries.length} entries</span>
                   </div>
                   <div className="flex items-center gap-3">
-                    <label className="flex items-center gap-1.5 text-xs text-slate-500">
+                    <label className="flex items-center gap-1.5 text-xs text-gray-500">
                       <input
                         type="checkbox"
                         checked={allSelected}
                         onChange={() => toggleSelectAll(plan.entries)}
-                        className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
                       />
                       Select all
                     </label>
@@ -900,7 +904,7 @@ export default function PseoPlan() {
                 </div>
 
                 {batchPlanId === plan.id && (
-                  <p className="text-xs text-slate-500 mb-3">
+                  <p className="text-xs text-gray-500 mb-3">
                     Publishing one page at a time — this can take a while for a large batch. Don't close this tab.
                   </p>
                 )}
@@ -943,6 +947,6 @@ export default function PseoPlan() {
           </div>
         )}
       </main>
-    </div>
+    </AppLayout>
   );
 }

@@ -63,27 +63,27 @@ export default function Login() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-slate-50 to-indigo-50/40 px-4">
+    <div className="min-h-screen flex items-center justify-center bg-gray-50 px-4">
       <div className="w-full max-w-sm">
         <div className="flex items-center justify-center gap-2 mb-8">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center">
+          <div className="w-8 h-8 rounded-[6px] bg-blue-600 flex items-center justify-center">
             <Sparkles className="w-4 h-4 text-white" />
           </div>
-          <span className="text-lg font-semibold text-slate-900">Landing Page Builder</span>
+          <span className="text-lg font-semibold text-gray-900">QuickSEO</span>
         </div>
 
         <Card padding="lg">
-          <h1 className="text-xl font-semibold text-slate-900 mb-1">
+          <h1 className="font-serif text-2xl text-gray-900 mb-1">
             {isSignUp ? 'Create your account' : 'Welcome back'}
           </h1>
-          <p className="text-sm text-slate-500 mb-6">
+          <p className="text-sm text-gray-500 mb-6">
             {isSignUp ? 'Start building sites in minutes.' : 'Sign in to see your projects.'}
           </p>
 
           <button
             type="button"
             onClick={handleGoogle}
-            className="w-full flex items-center justify-center gap-2 border border-slate-300 rounded-lg py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+            className="w-full flex items-center justify-center gap-2 border border-gray-200 rounded-[6px] py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24">
               <path
@@ -107,9 +107,9 @@ export default function Login() {
           </button>
 
           <div className="flex items-center gap-3 my-5">
-            <div className="h-px bg-slate-200 flex-1" />
-            <span className="text-xs text-slate-400">or</span>
-            <div className="h-px bg-slate-200 flex-1" />
+            <div className="h-px bg-gray-200 flex-1" />
+            <span className="text-xs text-gray-400">or</span>
+            <div className="h-px bg-gray-200 flex-1" />
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-3">
@@ -118,7 +118,7 @@ export default function Login() {
                 placeholder="Your name (optional)"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500"
+                className="w-full rounded-[6px] border-gray-200 text-sm placeholder:text-gray-400 focus:border-blue-500 focus:ring-blue-500"
               />
             )}
             <input
@@ -127,7 +127,7 @@ export default function Login() {
               placeholder="Email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500"
+              className="w-full rounded-[6px] border-gray-200 text-sm placeholder:text-gray-400 focus:border-blue-500 focus:ring-blue-500"
             />
             <input
               type="password"
@@ -136,7 +136,7 @@ export default function Login() {
               placeholder="Password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-lg border-slate-300 text-sm placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500"
+              className="w-full rounded-[6px] border-gray-200 text-sm placeholder:text-gray-400 focus:border-blue-500 focus:ring-blue-500"
             />
             {error && <p className="text-sm text-red-600">{error}</p>}
             {message && <p className="text-sm text-emerald-600">{message}</p>}
@@ -145,7 +145,7 @@ export default function Login() {
             </Button>
           </form>
 
-          <p className="text-sm text-slate-500 text-center mt-5">
+          <p className="text-sm text-gray-500 text-center mt-5">
             {isSignUp ? 'Already have an account?' : "Don't have an account?"}{' '}
             <button
               type="button"
@@ -154,7 +154,7 @@ export default function Login() {
                 setError('');
                 setMessage('');
               }}
-              className="text-indigo-600 font-medium hover:underline"
+              className="text-blue-600 font-medium hover:underline"
             >
               {isSignUp ? 'Sign in' : 'Sign up'}
             </button>

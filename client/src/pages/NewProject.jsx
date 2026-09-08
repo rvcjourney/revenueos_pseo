@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, Sparkles, Upload, X, FileText } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Sparkles, Upload, X, FileText } from 'lucide-react';
 import { generate } from '../api.js';
+import { AppLayout } from '../components/layout/AppLayout.jsx';
+import { TopNav } from '../components/layout/TopNav.jsx';
 import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
@@ -75,159 +77,158 @@ export default function NewProject() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-8">
-      <div className="max-w-2xl mx-auto">
-        <Link to="/" className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 mb-6">
-          <ArrowLeft className="w-4 h-4" /> Back to dashboard
-        </Link>
+    <AppLayout>
+      <TopNav title="New Project" subtitle="Describe the site you want — we'll design, build, and deploy it." />
+      <main className="flex-1 overflow-y-auto p-6">
+        <div className="max-w-2xl mx-auto">
+          <Card padding="lg">
+            <div className="flex items-center gap-2 mb-1">
+              <Sparkles className="w-5 h-5 text-blue-600" />
+              <h1 className="text-xl font-semibold text-gray-900">New Project</h1>
+            </div>
+            <p className="text-sm text-gray-500 mb-8">Describe the site you want — we'll design, build, and deploy it.</p>
 
-        <Card padding="lg">
-          <div className="flex items-center gap-2 mb-1">
-            <Sparkles className="w-5 h-5 text-indigo-600" />
-            <h1 className="text-xl font-semibold text-slate-900">New Project</h1>
-          </div>
-          <p className="text-sm text-slate-500 mb-8">Describe the site you want — we'll design, build, and deploy it.</p>
+            <form onSubmit={handleSubmit} className="space-y-8">
+              <section className="space-y-4">
+                <h2 className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Basics</h2>
+                <Field
+                  label="Company name"
+                  required
+                  value={companyName}
+                  onChange={(e) => setCompanyName(e.target.value)}
+                  placeholder="Acme Corp"
+                />
+                <Field
+                  type="email"
+                  label="Email to receive leads"
+                  required
+                  value={leadEmail}
+                  onChange={(e) => setLeadEmail(e.target.value)}
+                  placeholder="you@company.com"
+                  helperText="Every contact form and CTA on the generated site (Book Consultation, Contact Us, etc.) sends enquiries to this address."
+                />
+                <Field
+                  as="textarea"
+                  label="What do you want built?"
+                  required
+                  rows={5}
+                  placeholder="A landing page for a project management SaaS aimed at small teams, with a hero, feature highlights, pricing, and a signup CTA…"
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  helperText="The more specific you are, the closer the first draft will be to what you want."
+                />
+              </section>
 
-          <form onSubmit={handleSubmit} className="space-y-8">
-            <section className="space-y-4">
-              <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Basics</h2>
-              <Field
-                label="Company name"
-                required
-                value={companyName}
-                onChange={(e) => setCompanyName(e.target.value)}
-                placeholder="Acme Corp"
-              />
-              <Field
-                type="email"
-                label="Email to receive leads"
-                required
-                value={leadEmail}
-                onChange={(e) => setLeadEmail(e.target.value)}
-                placeholder="you@company.com"
-                helperText="Every contact form and CTA on the generated site (Book Consultation, Contact Us, etc.) sends enquiries to this address."
-              />
-              <Field
-                as="textarea"
-                label="What do you want built?"
-                required
-                rows={5}
-                placeholder="A landing page for a project management SaaS aimed at small teams, with a hero, feature highlights, pricing, and a signup CTA…"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                helperText="The more specific you are, the closer the first draft will be to what you want."
-              />
-            </section>
-
-            <section className="space-y-4 pt-6 border-t border-slate-100">
-              <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Company details (optional)</h2>
-              <Field
-                as="textarea"
-                label="Company data"
-                rows={4}
-                placeholder="Services, differentiators, stats, clients, contact details…"
-                value={companyData}
-                onChange={(e) => setCompanyData(e.target.value)}
-                helperText="Anything you paste here gets folded into the copy we write."
-              />
-              <Field
-                label="Company website"
-                placeholder="https://example.com"
-                value={websiteUrl}
-                onChange={(e) => setWebsiteUrl(e.target.value)}
-                helperText="We'll scrape it for tone and facts to match your existing brand."
-              />
-              <div>
-                <span className="block text-sm font-medium text-slate-700 mb-1.5">Company files</span>
-                <label className="flex items-center justify-center gap-2 rounded-lg border-2 border-dashed border-slate-300 py-6 px-4 cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/40 transition-colors">
-                  <Upload className="w-4 h-4 text-slate-400" />
-                  <span className="text-sm text-slate-500">Click to upload PDF, DOCX, or TXT files</span>
-                  <input
-                    type="file"
-                    multiple
-                    accept={ACCEPTED_FILE_TYPES}
-                    onChange={handleFilesChange}
-                    className="hidden"
-                  />
-                </label>
-                <span className="block text-xs text-slate-400 mt-1.5">
-                  Brochures, decks, or docs about the company — we'll extract the text and fold it into the copy we write.
-                </span>
-                {files.length > 0 && (
-                  <ul className="mt-3 space-y-1.5">
-                    {files.map((file, index) => (
-                      <li
-                        key={`${file.name}-${index}`}
-                        className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-sm text-slate-600"
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <FileText className="w-4 h-4 text-slate-400 shrink-0" />
-                          <span className="truncate">{file.name}</span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => removeFile(index)}
-                          className="text-slate-400 hover:text-red-600 shrink-0"
-                          aria-label={`Remove ${file.name}`}
+              <section className="space-y-4 pt-6 border-t border-gray-100">
+                <h2 className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Company details (optional)</h2>
+                <Field
+                  as="textarea"
+                  label="Company data"
+                  rows={4}
+                  placeholder="Services, differentiators, stats, clients, contact details…"
+                  value={companyData}
+                  onChange={(e) => setCompanyData(e.target.value)}
+                  helperText="Anything you paste here gets folded into the copy we write."
+                />
+                <Field
+                  label="Company website"
+                  placeholder="https://example.com"
+                  value={websiteUrl}
+                  onChange={(e) => setWebsiteUrl(e.target.value)}
+                  helperText="We'll scrape it for tone and facts to match your existing brand."
+                />
+                <div>
+                  <span className="block text-sm font-medium text-gray-700 mb-1.5">Company files</span>
+                  <label className="flex items-center justify-center gap-2 rounded-[6px] border-2 border-dashed border-gray-300 py-6 px-4 cursor-pointer hover:border-blue-400 hover:bg-blue-50/40 transition-colors">
+                    <Upload className="w-4 h-4 text-gray-400" />
+                    <span className="text-sm text-gray-500">Click to upload PDF, DOCX, or TXT files</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept={ACCEPTED_FILE_TYPES}
+                      onChange={handleFilesChange}
+                      className="hidden"
+                    />
+                  </label>
+                  <span className="block text-xs text-gray-400 mt-1.5">
+                    Brochures, decks, or docs about the company — we'll extract the text and fold it into the copy we write.
+                  </span>
+                  {files.length > 0 && (
+                    <ul className="mt-3 space-y-1.5">
+                      {files.map((file, index) => (
+                        <li
+                          key={`${file.name}-${index}`}
+                          className="flex items-center justify-between gap-2 rounded-[6px] bg-gray-50 border border-gray-200 px-3 py-2 text-sm text-gray-600"
                         >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-              <div>
-                <span className="block text-sm font-medium text-slate-700 mb-1.5">Company logo</span>
-                <label className="flex items-center justify-center gap-2 rounded-lg border-2 border-dashed border-slate-300 py-6 px-4 cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/40 transition-colors">
-                  <Upload className="w-4 h-4 text-slate-400" />
-                  <span className="text-sm text-slate-500">Click to upload a logo (PNG or SVG)</span>
-                  <input
-                    type="file"
-                    accept="image/png,image/svg+xml"
-                    onChange={handleLogoChange}
-                    className="hidden"
-                  />
-                </label>
-                <span className="block text-xs text-slate-400 mt-1.5">
-                  Please upload a high-quality logo image (PNG or SVG). It will be scaled to fit the site's header automatically.
-                </span>
-                {logoFile && (
-                  <div className="mt-3 flex items-center justify-between gap-3 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={logoPreviewUrl}
-                        alt="Logo preview"
-                        className="w-10 h-10 object-contain rounded bg-white border border-slate-200 shrink-0"
-                      />
-                      <span className="text-sm text-slate-600 truncate">{logoFile.name}</span>
+                          <span className="flex items-center gap-2 min-w-0">
+                            <FileText className="w-4 h-4 text-gray-400 shrink-0" />
+                            <span className="truncate">{file.name}</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeFile(index)}
+                            className="text-gray-400 hover:text-red-600 shrink-0"
+                            aria-label={`Remove ${file.name}`}
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                <div>
+                  <span className="block text-sm font-medium text-gray-700 mb-1.5">Company logo</span>
+                  <label className="flex items-center justify-center gap-2 rounded-[6px] border-2 border-dashed border-gray-300 py-6 px-4 cursor-pointer hover:border-blue-400 hover:bg-blue-50/40 transition-colors">
+                    <Upload className="w-4 h-4 text-gray-400" />
+                    <span className="text-sm text-gray-500">Click to upload a logo (PNG or SVG)</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/svg+xml"
+                      onChange={handleLogoChange}
+                      className="hidden"
+                    />
+                  </label>
+                  <span className="block text-xs text-gray-400 mt-1.5">
+                    Please upload a high-quality logo image (PNG or SVG). It will be scaled to fit the site's header automatically.
+                  </span>
+                  {logoFile && (
+                    <div className="mt-3 flex items-center justify-between gap-3 rounded-[6px] bg-gray-50 border border-gray-200 px-3 py-2">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={logoPreviewUrl}
+                          alt="Logo preview"
+                          className="w-10 h-10 object-contain rounded bg-white border border-gray-200 shrink-0"
+                        />
+                        <span className="text-sm text-gray-600 truncate">{logoFile.name}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={removeLogo}
+                        className="text-gray-400 hover:text-red-600 shrink-0"
+                        aria-label="Remove logo"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={removeLogo}
-                      className="text-slate-400 hover:text-red-600 shrink-0"
-                      aria-label="Remove logo"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                )}
-              </div>
-            </section>
+                  )}
+                </div>
+              </section>
 
-            <section className="space-y-4 pt-6 border-t border-slate-100">
-              <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Theme</h2>
-              <ThemeSelector value={theme} onChange={setTheme} />
-            </section>
+              <section className="space-y-4 pt-6 border-t border-gray-100">
+                <h2 className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Theme</h2>
+                <ThemeSelector value={theme} onChange={setTheme} />
+              </section>
 
-            {error && <p className="text-sm text-red-600">{error}</p>}
+              {error && <p className="text-sm text-red-600">{error}</p>}
 
-            <Button type="submit" size="lg" loading={loading} fullWidth>
-              {loading ? 'Generating…' : 'Generate my site'}
-            </Button>
-          </form>
-        </Card>
-      </div>
-    </div>
+              <Button type="submit" size="lg" loading={loading} fullWidth>
+                {loading ? 'Generating…' : 'Generate my site'}
+              </Button>
+            </form>
+          </Card>
+        </div>
+      </main>
+    </AppLayout>
   );
 }

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, Sparkles, LogOut, LayoutGrid, Search } from 'lucide-react';
+import { Plus, LayoutGrid, Search } from 'lucide-react';
 import { fetchProjects } from '../api.js';
 import { useAuth } from '../hooks/useAuth.js';
+import { AppLayout } from '../components/layout/AppLayout.jsx';
+import { TopNav } from '../components/layout/TopNav.jsx';
 import ProjectCard from '../components/ProjectCard.jsx';
 import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
 import EmptyState from '../components/EmptyState.jsx';
@@ -18,7 +20,7 @@ function displayName(user) {
 }
 
 export default function Dashboard() {
-  const { user, signOut } = useAuth();
+  const { user } = useAuth();
   const [projects, setProjects] = useState(null);
   const [error, setError] = useState('');
 
@@ -31,30 +33,14 @@ export default function Dashboard() {
   const hasProjects = projects && projects.length > 0;
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center">
-              <Sparkles className="w-4 h-4 text-white" />
-            </div>
-            <span className="font-semibold text-slate-900">Landing Page Builder</span>
-          </div>
-          <div className="flex items-center gap-4">
-            <span className="text-sm text-slate-500 hidden sm:inline">{user?.email}</span>
-            <Button variant="ghost" onClick={signOut}>
-              <LogOut className="w-4 h-4" /> Sign out
-            </Button>
-          </div>
-        </div>
-      </header>
-
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-10">
+    <AppLayout>
+      <TopNav title="Dashboard" />
+      <main className="flex-1 overflow-y-auto p-6">
         <div className="mb-8">
-          <h1 className="text-2xl font-semibold text-slate-900">
+          <h1 className="font-serif text-2xl text-gray-900">
             Welcome back, {displayName(user)} <span aria-hidden>👋</span>
           </h1>
-          <p className="text-sm text-slate-500 mt-1">
+          <p className="text-sm text-gray-500 mt-1">
             {hasProjects ? "Here's what you've built." : "Let's get your first site live."}
           </p>
         </div>
@@ -91,7 +77,7 @@ export default function Dashboard() {
         ) : (
           <>
             <div className="flex items-center justify-between mb-5 flex-wrap gap-3">
-              <h2 className="text-lg font-semibold text-slate-900">Your projects</h2>
+              <h2 className="text-lg font-semibold text-gray-900">Your projects</h2>
               <div className="flex items-center gap-2">
                 <Link to="/pseo-agent">
                   <Button variant="secondary">
@@ -113,6 +99,6 @@ export default function Dashboard() {
           </>
         )}
       </main>
-    </div>
+    </AppLayout>
   );
 }
