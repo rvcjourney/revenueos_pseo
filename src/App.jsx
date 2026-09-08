@@ -1,6 +1,8 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { useAuth } from './hooks/useAuth.js';
+import Home from './pages/Home.jsx';
+import Contact from './pages/Contact.jsx';
 import Login from './pages/Login.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import PseoAgentSetup from './pages/PseoAgentSetup.jsx';
@@ -16,11 +18,27 @@ function RequireAuth({ children }) {
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
-        <Loader2 className="w-6 h-6 text-slate-400 animate-spin" />
+        <Loader2 className="w-6 h-6 text-gray-400 animate-spin" />
       </div>
     );
   }
   return user ? children : <Navigate to="/login" replace />;
+}
+
+// "/" now serves the public marketing homepage to a signed-out visitor
+// instead of redirecting straight to /login — a signed-in visitor still
+// lands on the real multi-project Dashboard, unchanged. Every other route's
+// path is untouched.
+function RootRoute() {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <Loader2 className="w-6 h-6 text-gray-400 animate-spin" />
+      </div>
+    );
+  }
+  return user ? <Dashboard /> : <Home />;
 }
 
 // The entire router for this standalone, multi-project product — PSEO
@@ -43,14 +61,8 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/login" element={<Login />} />
-        <Route
-          path="/"
-          element={
-            <RequireAuth>
-              <Dashboard />
-            </RequireAuth>
-          }
-        />
+        <Route path="/contact" element={<Contact />} />
+        <Route path="/" element={<RootRoute />} />
         <Route
           path="/setup"
           element={

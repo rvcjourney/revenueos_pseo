@@ -1,5 +1,5 @@
 // Shared determinate progress bar — extracted from pages/PseoAgentRun.jsx's
-// hand-rolled "h-2 rounded-full bg-slate-100" + inner fill div, which is the
+// hand-rolled "h-2 rounded-full bg-gray-100" + inner fill div, which is the
 // only place in the app that renders real (non-fake) progress. `value`/`max`
 // derive the fill percentage; `label` is optional text rendered above the
 // bar (the caller already had "N of M pages done" text — this just gives it
@@ -14,7 +14,7 @@ export default function ProgressBar({ value, max, label, sublabel }) {
           {sublabel && <span>{sublabel}</span>}
         </div>
       )}
-      <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+      <div className="h-1.5 rounded-full bg-gray-100 overflow-hidden">
         <div className="h-full rounded-full bg-accent transition-[width] duration-500 ease-out" style={{ width: `${pct}%` }} />
       </div>
     </div>

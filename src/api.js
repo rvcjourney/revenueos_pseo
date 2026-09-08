@@ -20,6 +20,22 @@ async function authHeaders() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+// QuickSEO's own public "Contact us" form (pages/Contact.jsx) — POST
+// /api/contact-requests (server/routes/contact.js), public/unauthenticated
+// (a homepage visitor isn't signed in), stored in lpb_pseo_contact_requests
+// for the team to follow up. No auth header — this is deliberately callable
+// from a signed-out visitor.
+export async function submitContactRequest({ name, email, company, message }) {
+  const res = await fetch(`${API_BASE}/api/contact-requests`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, email, company, message }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Could not submit this request');
+  return data;
+}
+
 // { id, company_name, live_url, ... } per project — used here only to
 // resolve a project's display name (PseoAgentConnections.jsx); the
 // dashboard/project-card UI that made heavier use of this response shape

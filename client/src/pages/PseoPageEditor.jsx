@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, Plus, Trash2, Link2, Sparkles } from 'lucide-react';
+import { ExternalLink, Plus, Trash2, Link2, Sparkles } from 'lucide-react';
 import { fetchEntryContent, savePseoEntryContent, regeneratePseoSection, rerenderPseoEntry } from '../api.js';
 import { formatExactTimestamp } from '../lib/formatTimestamp.js';
+import { AppLayout } from '../components/layout/AppLayout.jsx';
+import { TopNav } from '../components/layout/TopNav.jsx';
 import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
 import Button from '../components/ui/Button.jsx';
@@ -10,7 +12,7 @@ import Badge from '../components/ui/Badge.jsx';
 import Skeleton from '../components/ui/Skeleton.jsx';
 
 const INPUT_CLASSES =
-  'w-full rounded-lg border-slate-300 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-indigo-500';
+  'w-full rounded-[6px] border-gray-300 text-sm text-gray-900 placeholder:text-gray-400 focus:border-blue-500 focus:ring-blue-500';
 
 // A [STAT: ...] marker is content-writer.js's placeholder for a real
 // number/fact it deliberately didn't invent (CLAUDE.md §14) — stripped
@@ -72,12 +74,12 @@ function HtmlFieldEditor({ label, value, onChange, onRegenerate, existingPages, 
   return (
     <div>
       <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
-        <span className="text-sm font-medium text-slate-700">{label}</span>
+        <span className="text-sm font-medium text-gray-700">{label}</span>
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={() => setShowLinkTool((s) => !s)}
-            className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-indigo-600"
+            className="inline-flex items-center gap-1 text-xs font-medium text-gray-500 hover:text-blue-600"
           >
             <Link2 className="w-3.5 h-3.5" /> Insert link
           </button>
@@ -85,14 +87,14 @@ function HtmlFieldEditor({ label, value, onChange, onRegenerate, existingPages, 
             <button
               type="button"
               onClick={() => setShowAiTool((s) => !s)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-indigo-600"
+              className="inline-flex items-center gap-1 text-xs font-medium text-gray-500 hover:text-blue-600"
             >
               <Sparkles className="w-3.5 h-3.5" /> Rewrite with AI
             </button>
           )}
         </div>
       </div>
-      {helperText && <p className="text-xs text-slate-400 mb-1.5">{helperText}</p>}
+      {helperText && <p className="text-xs text-gray-400 mb-1.5">{helperText}</p>}
 
       <textarea
         rows={rows}
@@ -108,8 +110,8 @@ function HtmlFieldEditor({ label, value, onChange, onRegenerate, existingPages, 
       )}
 
       {showLinkTool && (
-        <div className="mt-2 p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-2">
-          <p className="text-xs text-slate-500">
+        <div className="mt-2 p-3 bg-gray-50 rounded-[6px] border border-gray-200 space-y-2">
+          <p className="text-xs text-gray-500">
             Pick one of your site's pages, or enter a custom URL, then click Insert. The link is added to the end of the
             text above — you can then move it wherever you'd like within the text.
           </p>
@@ -147,8 +149,8 @@ function HtmlFieldEditor({ label, value, onChange, onRegenerate, existingPages, 
       )}
 
       {showAiTool && onRegenerate && (
-        <div className="mt-2 p-3 bg-indigo-50 rounded-lg border border-indigo-100 space-y-2">
-          <p className="text-xs text-slate-600">
+        <div className="mt-2 p-3 bg-blue-50 rounded-[6px] border border-blue-100 space-y-2">
+          <p className="text-xs text-gray-600">
             Tell the AI what to change — e.g. "make this shorter", "add a paragraph about pricing", "make the tone more
             casual". It'll rewrite just this part.
           </p>
@@ -163,7 +165,7 @@ function HtmlFieldEditor({ label, value, onChange, onRegenerate, existingPages, 
             <Button size="md" loading={regenerating} onClick={handleRegenerate}>
               Generate
             </Button>
-            <span className="text-xs text-slate-400">Uses one AI credit — everything else here is free</span>
+            <span className="text-xs text-gray-400">Uses one AI credit — everything else here is free</span>
           </div>
           {regenerateError && <p className="text-xs text-red-600">{regenerateError}</p>}
         </div>
@@ -331,29 +333,30 @@ export default function PseoPageEditor() {
 
   if (loadError) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4">
-        <div className="text-center max-w-sm">
-          <p className="text-slate-600 mb-4">{loadError}</p>
-          <Link to={`/projects/${projectId}/pseo`} className="text-indigo-600 font-medium hover:underline">
-            Back to Content plan
-          </Link>
-        </div>
-      </div>
+      <AppLayout>
+        <TopNav title="Edit page" />
+        <main className="flex-1 flex items-center justify-center px-4">
+          <div className="text-center max-w-sm">
+            <p className="text-gray-600 mb-4">{loadError}</p>
+            <Link to={`/projects/${projectId}/pseo`} className="text-blue-600 font-medium hover:underline">
+              Back to Content plan
+            </Link>
+          </div>
+        </main>
+      </AppLayout>
     );
   }
 
   if (content === null) {
     return (
-      <div className="min-h-screen bg-slate-50">
-        <div className="bg-white border-b border-slate-200 h-[65px] flex items-center px-4 sm:px-6 max-w-3xl mx-auto w-full">
-          <Skeleton className="h-5 w-40" />
-        </div>
-        <main className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-4">
-          <Skeleton className="h-24 rounded-2xl" />
-          <Skeleton className="h-40 rounded-2xl" />
-          <Skeleton className="h-40 rounded-2xl" />
+      <AppLayout>
+        <TopNav title="Edit page" />
+        <main className="flex-1 overflow-y-auto max-w-3xl mx-auto w-full px-4 sm:px-6 py-8 space-y-4">
+          <Skeleton className="h-24 rounded-[8px]" />
+          <Skeleton className="h-40 rounded-[8px]" />
+          <Skeleton className="h-40 rounded-[8px]" />
         </main>
-      </div>
+      </AppLayout>
     );
   }
 
@@ -362,52 +365,52 @@ export default function PseoPageEditor() {
   const faq = content.faq || [];
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-24">
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-10">
-        <div className="max-w-3xl mx-auto px-4 sm:px-6 py-4 flex items-center gap-3">
-          <Link to={`/projects/${projectId}/pseo`} className="text-slate-400 hover:text-slate-600 shrink-0">
-            <ArrowLeft className="w-5 h-5" />
-          </Link>
-          <div className="flex-1 min-w-0">
-            <h1 className="text-lg font-semibold text-slate-900 truncate">Edit page</h1>
-            <p className="text-xs text-slate-400 truncate">{entryMeta?.keyword}</p>
-          </div>
-          {entryMeta?.status && <Badge tone={entryMeta.status === 'published' ? 'live' : 'neutral'}>{entryMeta.status}</Badge>}
-          {entryMeta?.liveUrl && (
-            <a
-              href={entryMeta.liveUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline shrink-0"
-            >
-              View live <ExternalLink className="w-3 h-3" />
-            </a>
+    <AppLayout>
+      <TopNav
+        title="Edit page"
+        subtitle={entryMeta?.keyword}
+        actions={
+          <>
+            {entryMeta?.status && (
+              <Badge tone={entryMeta.status === 'published' ? 'live' : 'neutral'}>{entryMeta.status}</Badge>
+            )}
+            {entryMeta?.liveUrl && (
+              <a
+                href={entryMeta.liveUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline shrink-0"
+              >
+                View live <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            <Button variant="secondary" size="sm" loading={savingDraft} onClick={handleSaveDraft}>
+              Save draft
+            </Button>
+            <Button size="sm" loading={publishing} onClick={handlePublishChanges}>
+              Re-publish
+            </Button>
+          </>
+        }
+      />
+      {(entryMeta?.publishedAt || entryMeta?.lastEditedAt || saveMessage || publishMessage || saveError || publishError) && (
+        <div className="bg-white border-b border-gray-100 px-4 sm:px-6 py-2 flex items-center gap-3 flex-wrap text-[11px]">
+          {entryMeta?.publishedAt && (
+            <span className="text-gray-400">Live since: {formatExactTimestamp(entryMeta.publishedAt)}</span>
           )}
+          {entryMeta?.lastEditedAt && (
+            <span className="text-gray-400">Last edited: {formatExactTimestamp(entryMeta.lastEditedAt)}</span>
+          )}
+          {saveMessage && <span className="text-emerald-600">{saveMessage}</span>}
+          {publishMessage && <span className="text-emerald-600">{publishMessage}</span>}
+          {saveError && <span className="text-red-600">{saveError}</span>}
+          {publishError && <span className="text-red-600">{publishError}</span>}
         </div>
-        {(entryMeta?.publishedAt || entryMeta?.lastEditedAt) && (
-          <div className="max-w-3xl mx-auto px-4 sm:px-6 -mt-2 pb-2 text-[11px] text-slate-400">
-            {entryMeta.publishedAt && <span>Live since: {formatExactTimestamp(entryMeta.publishedAt)}</span>}
-            {entryMeta.publishedAt && entryMeta.lastEditedAt && <span className="mx-1.5">·</span>}
-            {entryMeta.lastEditedAt && <span>Last edited: {formatExactTimestamp(entryMeta.lastEditedAt)}</span>}
-          </div>
-        )}
-        <div className="max-w-3xl mx-auto px-4 sm:px-6 pb-3 flex items-center gap-3">
-          <Button variant="secondary" size="md" loading={savingDraft} onClick={handleSaveDraft}>
-            Save draft
-          </Button>
-          <Button size="md" loading={publishing} onClick={handlePublishChanges}>
-            Re-publish
-          </Button>
-          {saveMessage && <span className="text-xs text-emerald-600">{saveMessage}</span>}
-          {publishMessage && <span className="text-xs text-emerald-600">{publishMessage}</span>}
-          {saveError && <span className="text-xs text-red-600">{saveError}</span>}
-          {publishError && <span className="text-xs text-red-600">{publishError}</span>}
-        </div>
-      </header>
+      )}
 
-      <main className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6">
-        <Card className="bg-gradient-to-br from-indigo-50 to-violet-50 border-indigo-100">
-          <p className="text-sm text-slate-700">
+      <main className="flex-1 overflow-y-auto max-w-3xl mx-auto w-full px-4 sm:px-6 py-8 space-y-6">
+        <Card className="bg-blue-50 border-blue-100">
+          <p className="text-sm text-gray-700">
             <strong>Edit any part of your page below.</strong> Change text directly, or click{' '}
             <span className="inline-flex items-center gap-1 font-medium">
               <Sparkles className="w-3.5 h-3.5" /> Rewrite with AI
@@ -418,7 +421,7 @@ export default function PseoPageEditor() {
         </Card>
 
         <Card>
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Page meta</h2>
+          <h2 className="text-sm font-semibold text-gray-900 mb-3">Page meta</h2>
           <div className="space-y-3">
             <Field
               label="Title"
@@ -438,7 +441,7 @@ export default function PseoPageEditor() {
         </Card>
 
         <Card>
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Lead (the intro line under the headline)</h2>
+          <h2 className="text-sm font-semibold text-gray-900 mb-3">Lead (the intro line under the headline)</h2>
           <HtmlFieldEditor
             label="Lead text"
             value={content.answerFirst}
@@ -452,7 +455,7 @@ export default function PseoPageEditor() {
 
         <div>
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-slate-900">Sections</h2>
+            <h2 className="text-sm font-semibold text-gray-900">Sections</h2>
             <Button variant="secondary" size="md" onClick={addSection}>
               <Plus className="w-4 h-4" /> Add section
             </Button>
@@ -472,7 +475,7 @@ export default function PseoPageEditor() {
                     type="button"
                     onClick={() => removeSection(index)}
                     title="Remove this section"
-                    className="mt-6 text-slate-400 hover:text-red-600 shrink-0"
+                    className="mt-6 text-gray-400 hover:text-red-600 shrink-0"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -489,14 +492,14 @@ export default function PseoPageEditor() {
               </Card>
             ))}
             {sections.length === 0 && (
-              <p className="text-sm text-slate-400 text-center py-4">No sections yet — click "Add section" above.</p>
+              <p className="text-sm text-gray-400 text-center py-4">No sections yet — click "Add section" above.</p>
             )}
           </div>
         </div>
 
         <div>
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-slate-900">FAQ</h2>
+            <h2 className="text-sm font-semibold text-gray-900">FAQ</h2>
             <Button variant="secondary" size="md" onClick={addFaq}>
               <Plus className="w-4 h-4" /> Add question
             </Button>
@@ -516,7 +519,7 @@ export default function PseoPageEditor() {
                     type="button"
                     onClick={() => removeFaq(index)}
                     title="Remove this question"
-                    className="mt-6 text-slate-400 hover:text-red-600 shrink-0"
+                    className="mt-6 text-gray-400 hover:text-red-600 shrink-0"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -533,13 +536,13 @@ export default function PseoPageEditor() {
               </Card>
             ))}
             {faq.length === 0 && (
-              <p className="text-sm text-slate-400 text-center py-4">No FAQ items yet — click "Add question" above.</p>
+              <p className="text-sm text-gray-400 text-center py-4">No FAQ items yet — click "Add question" above.</p>
             )}
           </div>
         </div>
 
         <Card>
-          <h2 className="text-sm font-semibold text-slate-900 mb-3">Call to action</h2>
+          <h2 className="text-sm font-semibold text-gray-900 mb-3">Call to action</h2>
           <div className="space-y-3">
             <Field label="Headline" value={cta.headline || ''} onChange={(e) => updateCta('headline', e.target.value)} />
             <HtmlFieldEditor
@@ -575,6 +578,6 @@ export default function PseoPageEditor() {
           </div>
         </Card>
       </main>
-    </div>
+    </AppLayout>
   );
 }

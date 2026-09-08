@@ -39,22 +39,22 @@ export default function UserProfileMenu() {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="w-8 h-8 rounded-full bg-ink flex items-center justify-center text-white text-sm font-semibold hover:bg-slate-800 transition-colors shrink-0"
+        className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white text-sm font-semibold hover:bg-blue-700 transition-colors shrink-0"
         aria-label="Account menu"
       >
         {initialFor(user)}
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full mt-1.5 w-56 bg-white rounded-xl shadow-lg border border-slate-200 z-50 overflow-hidden">
-          <div className="px-3.5 py-3 border-b border-slate-100">
-            <p className="text-sm font-medium text-slate-900 truncate">{user.user_metadata?.full_name || 'Your account'}</p>
-            <p className="text-xs text-slate-400 truncate">{user.email}</p>
+        <div className="absolute right-0 top-full mt-1.5 w-56 bg-white rounded-xl shadow-lg border border-gray-200 z-50 overflow-hidden">
+          <div className="px-3.5 py-3 border-b border-gray-100">
+            <p className="text-sm font-medium text-gray-900 truncate">{user.user_metadata?.full_name || 'Your account'}</p>
+            <p className="text-xs text-gray-400 truncate">{user.email}</p>
           </div>
           <button
             type="button"
             onClick={handleSignOut}
-            className="w-full flex items-center gap-2 px-3.5 py-2.5 text-sm text-slate-600 hover:bg-slate-50 transition-colors"
+            className="w-full flex items-center gap-2 px-3.5 py-2.5 text-sm text-gray-600 hover:bg-gray-50 transition-colors"
           >
             <LogOut className="w-3.5 h-3.5" /> Sign out
           </button>

@@ -77,9 +77,9 @@ export default function PseoAgentPublishedPages() {
           {pages !== null && pages.length === 0 && (
             <Card padding="lg">
               <div className="text-center py-6">
-                <FileText className="w-8 h-8 text-slate-300 mx-auto mb-3" />
-                <p className="text-sm font-medium text-slate-700">No pages published yet.</p>
-                <p className="text-xs text-slate-400 mt-1">
+                <FileText className="w-8 h-8 text-gray-300 mx-auto mb-3" />
+                <p className="text-sm font-medium text-gray-700">No pages published yet.</p>
+                <p className="text-xs text-gray-400 mt-1">
                   Once pages finish publishing and are confirmed, they'll show up here.
                 </p>
               </div>
@@ -105,12 +105,12 @@ export default function PseoAgentPublishedPages() {
                     return (
                       <Tr key={page.id}>
                         <Td className="max-w-xs">
-                          <p className="font-medium text-slate-900 truncate">{page.title}</p>
-                          {page.pageType && <p className="text-xs text-slate-400 mt-0.5">{page.pageType}</p>}
+                          <p className="font-medium text-gray-900 truncate">{page.title}</p>
+                          {page.pageType && <p className="text-xs text-gray-400 mt-0.5">{page.pageType}</p>}
                         </Td>
-                        <Td className="text-slate-600 max-w-[14rem] truncate">{page.keyword}</Td>
-                        <Td className="text-slate-500 whitespace-nowrap">
-                          {publishedLabel || <span className="text-slate-300">Not yet confirmed</span>}
+                        <Td className="text-gray-600 max-w-[14rem] truncate">{page.keyword}</Td>
+                        <Td className="text-gray-500 whitespace-nowrap">
+                          {publishedLabel || <span className="text-gray-300">Not yet confirmed</span>}
                         </Td>
                         <Td>
                           <Badge tone={meta.tone}>{meta.label}</Badge>
@@ -126,7 +126,7 @@ export default function PseoAgentPublishedPages() {
                               View Live Page <ExternalLink className="w-3.5 h-3.5" />
                             </a>
                           ) : (
-                            <span className="text-xs text-slate-300">Not live yet</span>
+                            <span className="text-xs text-gray-300">Not live yet</span>
                           )}
                         </Td>
                       </Tr>

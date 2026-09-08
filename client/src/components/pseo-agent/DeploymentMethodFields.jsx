@@ -87,10 +87,10 @@ export default function DeploymentMethodFields({ method, onMethodChange, forms, 
               type="button"
               disabled={disabled}
               onClick={() => onMethodChange(m.value)}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors disabled:opacity-50 ${
+              className={`px-3 py-1.5 rounded-[6px] text-sm font-medium border transition-colors disabled:opacity-50 ${
                 method === m.value
-                  ? 'bg-indigo-600 border-indigo-600 text-white'
-                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                  ? 'bg-blue-600 border-blue-600 text-white'
+                  : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
               }`}
             >
               {m.label}

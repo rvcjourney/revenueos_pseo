@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -6,7 +6,7 @@
 
 body {
   font-family:
-    'Inter',
+    'DM Sans',
     ui-sans-serif,
     system-ui,
     sans-serif;
@@ -21,14 +21,14 @@ h3 {
 }
 
 ::selection {
-  background-color: #c7d2fe;
-  color: #1e1b4b;
+  background-color: #bfdbfe;
+  color: #1e3a8a;
 }
 
 /* A single, deliberate focus treatment reused everywhere instead of the
    browser default blue ring — every interactive element in the app should
    focus the same way. */
 :focus-visible {
-  outline: 2px solid #6366f1;
+  outline: 2px solid #2563eb;
   outline-offset: 2px;
 }

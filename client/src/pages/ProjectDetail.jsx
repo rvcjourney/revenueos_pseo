@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe, Rocket } from 'lucide-react';
+import { ExternalLink, GitFork, ImageIcon, Pencil, FileText, Globe } from 'lucide-react';
 import { fetchProjects, fetchMe, generate, markGenerationComplete } from '../api.js';
 import { useGenerationProgress, isPipelineFinished, formatElapsed } from '../hooks/useGenerationProgress.js';
+import { AppLayout } from '../components/layout/AppLayout.jsx';
+import { TopNav } from '../components/layout/TopNav.jsx';
 import StageTracker from '../components/StageTracker.jsx';
 import SimpleStatus from '../components/SimpleStatus.jsx';
 import EmptyState from '../components/EmptyState.jsx';
@@ -87,28 +89,29 @@ export default function ProjectDetail() {
 
   if (loadError) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4">
-        <div className="text-center">
-          <p className="text-slate-600 mb-4">{loadError}</p>
-          <Link to="/" className="text-indigo-600 font-medium hover:underline">
-            Back to dashboard
-          </Link>
-        </div>
-      </div>
+      <AppLayout>
+        <TopNav title="Project" />
+        <main className="flex-1 flex items-center justify-center px-4">
+          <div className="text-center">
+            <p className="text-gray-600 mb-4">{loadError}</p>
+            <Link to="/" className="text-blue-600 font-medium hover:underline">
+              Back to dashboard
+            </Link>
+          </div>
+        </main>
+      </AppLayout>
     );
   }
 
   if (!project) {
     return (
-      <div className="min-h-screen bg-slate-50">
-        <div className="bg-white border-b border-slate-200 h-[65px] flex items-center px-4 sm:px-6 max-w-6xl mx-auto w-full">
-          <Skeleton className="h-5 w-40" />
-        </div>
-        <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 grid grid-cols-1 lg:grid-cols-5 gap-6">
-          <Skeleton className="lg:col-span-3 h-[32rem] rounded-2xl" />
-          <Skeleton className="lg:col-span-2 h-64 rounded-2xl" />
+      <AppLayout>
+        <TopNav title="Project" />
+        <main className="flex-1 overflow-y-auto p-6 grid grid-cols-1 lg:grid-cols-5 gap-6">
+          <Skeleton className="lg:col-span-3 h-[32rem] rounded-[8px]" />
+          <Skeleton className="lg:col-span-2 h-64 rounded-[8px]" />
         </main>
-      </div>
+      </AppLayout>
     );
   }
 
@@ -117,44 +120,37 @@ export default function ProjectDetail() {
   const status = deriveStatus(progress, project);
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center gap-3">
-          <Link to="/" className="text-slate-400 hover:text-slate-600">
-            <ArrowLeft className="w-5 h-5" />
-          </Link>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg font-semibold text-slate-900 truncate">{project.company_name}</h1>
-              <Badge tone={status.tone}>{status.label}</Badge>
-            </div>
-            <p className="text-xs text-slate-400">{project.id}</p>
-          </div>
-          <Button variant="secondary" size="md" className="shrink-0" onClick={() => navigate(`/projects/${project.id}/pseo`)}>
-            <FileText className="w-4 h-4" /> Content plan
-          </Button>
-          <Button
-            variant="secondary"
-            size="md"
-            className="shrink-0"
-            onClick={() => navigate(`/projects/${project.id}/pseo/pages`)}
-          >
-            <Globe className="w-4 h-4" /> All pages
-          </Button>
-          {liveUrl && (
-            <a
-              href={liveUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center gap-1.5 text-sm font-medium text-indigo-600 hover:text-indigo-700"
-            >
-              {liveUrl.replace(/^https?:\/\//, '')} <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          )}
-        </div>
-      </header>
+    <AppLayout>
+      <TopNav
+        title={
+          <span className="flex items-center gap-2">
+            {project.company_name} <Badge tone={status.tone}>{status.label}</Badge>
+          </span>
+        }
+        subtitle={project.id}
+        actions={
+          <>
+            <Button variant="secondary" size="sm" onClick={() => navigate(`/projects/${project.id}/pseo`)}>
+              <FileText className="w-4 h-4" /> Content plan
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => navigate(`/projects/${project.id}/pseo/pages`)}>
+              <Globe className="w-4 h-4" /> All pages
+            </Button>
+            {liveUrl && (
+              <a
+                href={liveUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center gap-1.5 text-sm font-medium text-blue-600 hover:text-blue-700"
+              >
+                {liveUrl.replace(/^https?:\/\//, '')} <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
+          </>
+        }
+      />
 
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 grid grid-cols-1 lg:grid-cols-5 gap-6">
+      <main className="flex-1 overflow-y-auto p-6 grid grid-cols-1 lg:grid-cols-5 gap-6">
         <div className="lg:col-span-3 space-y-6">
           <Card padding="none" className="overflow-hidden">
             {liveUrl ? (
@@ -172,10 +168,10 @@ export default function ProjectDetail() {
 
           <Card>
             <div className="flex items-center gap-2 mb-1">
-              <Pencil className="w-4 h-4 text-indigo-600" />
-              <h2 className="font-semibold text-slate-900">Make changes</h2>
+              <Pencil className="w-4 h-4 text-blue-600" />
+              <h2 className="font-semibold text-gray-900">Make changes</h2>
             </div>
-            <p className="text-sm text-slate-500 mb-4">Describe what you'd like different and we'll rebuild it.</p>
+            <p className="text-sm text-gray-500 mb-4">Describe what you'd like different and we'll rebuild it.</p>
             <form onSubmit={handleMakeChanges} className="space-y-3">
               <Field
                 as="textarea"
@@ -206,9 +202,9 @@ export default function ProjectDetail() {
         <div className="lg:col-span-2 space-y-6">
           <Card>
             <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold text-slate-900">{isAdmin ? 'Build progress' : 'Status'}</h2>
+              <h2 className="font-semibold text-gray-900">{isAdmin ? 'Build progress' : 'Status'}</h2>
               {isAdmin && progress?.createdAt && (
-                <span className="text-xs text-slate-400">
+                <span className="text-xs text-gray-400">
                   {formatElapsed(now - new Date(progress.createdAt).getTime())} elapsed
                 </span>
               )}
@@ -227,7 +223,7 @@ export default function ProjectDetail() {
                     <button
                       type="button"
                       onClick={handleMarkComplete}
-                      className="text-sm text-indigo-600 font-medium hover:underline mt-2"
+                      className="text-sm text-blue-600 font-medium hover:underline mt-2"
                     >
                       Mark as complete
                     </button>
@@ -237,7 +233,7 @@ export default function ProjectDetail() {
                       href={`https://github.com/${progress.githubRepo}`}
                       target="_blank"
                       rel="noreferrer"
-                      className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 mt-3 pt-3 border-t border-slate-100"
+                      className="flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-700 mt-3 pt-3 border-t border-gray-100"
                     >
                       <GitFork className="w-4 h-4" /> {progress.githubRepo}
                     </a>
@@ -259,13 +255,13 @@ export default function ProjectDetail() {
                 <SimpleStatus progress={progress} />
               )
             ) : (
-              <p className="text-sm text-slate-400">No build history yet for this project.</p>
+              <p className="text-sm text-gray-400">No build history yet for this project.</p>
             )}
           </Card>
 
           <CustomDomainsSection projectId={project.id} />
         </div>
       </main>
-    </div>
+    </AppLayout>
   );
 }

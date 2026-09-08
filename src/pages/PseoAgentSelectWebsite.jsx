@@ -105,12 +105,12 @@ export default function PseoAgentSelectWebsite() {
             <>
               {projects.length > 4 && (
                 <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="Search your websites…"
-                    className="w-full pl-9 pr-3 py-2.5 text-sm rounded-lg border-slate-300 shadow-sm focus:border-accent focus:ring-accent"
+                    className="w-full pl-9 pr-3 py-2.5 text-sm rounded-lg border-gray-300 shadow-sm focus:border-accent focus:ring-accent"
                   />
                 </div>
               )}
@@ -130,23 +130,23 @@ export default function PseoAgentSelectWebsite() {
                           {initialsFor(project.company_name)}
                         </span>
                         <div className="min-w-0 flex-1">
-                          <p className="text-sm font-semibold text-slate-900 truncate">{project.company_name}</p>
+                          <p className="text-sm font-semibold text-gray-900 truncate">{project.company_name}</p>
                           {project.source_url && (
-                            <p className="text-xs font-mono text-slate-400 truncate">{project.source_url.replace(/^https?:\/\//, '')}</p>
+                            <p className="text-xs font-mono text-gray-400 truncate">{project.source_url.replace(/^https?:\/\//, '')}</p>
                           )}
                         </div>
                         <Badge tone={tone} className="shrink-0 hidden sm:inline-flex">
                           {label}
                         </Badge>
-                        <ArrowRight className="w-4 h-4 text-slate-300 shrink-0" />
+                        <ArrowRight className="w-4 h-4 text-gray-300 shrink-0" />
                       </div>
                     </Card>
                   );
                 })}
-                {filtered.length === 0 && <p className="text-sm text-slate-400 text-center py-6">No websites match your search.</p>}
+                {filtered.length === 0 && <p className="text-sm text-gray-400 text-center py-6">No websites match your search.</p>}
               </div>
 
-              <p className="text-xs text-slate-400 text-center">
+              <p className="text-xs text-gray-400 text-center">
                 Looking to connect a brand-new website instead?{' '}
                 <Link to="/setup" className="text-accent font-medium hover:underline">
                   Add New Website

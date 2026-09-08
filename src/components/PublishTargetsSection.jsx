@@ -48,21 +48,21 @@ function targetSummary(target) {
 
 function ConnectedRow({ target, disconnecting, confirming, onStartDisconnect, onCancelDisconnect, onDisconnect, rowError }) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-3">
+    <div className="rounded-xl border border-gray-200 bg-gray-50/60 px-3.5 py-3">
       <div className="flex items-center gap-3 flex-wrap">
-        <span className="text-sm font-mono text-slate-700 flex-1 min-w-0 truncate">{targetSummary(target)}</span>
+        <span className="text-sm font-mono text-gray-700 flex-1 min-w-0 truncate">{targetSummary(target)}</span>
         <ConnectionBadge status={target.status} />
         {!confirming ? (
-          <button type="button" onClick={onStartDisconnect} title="Disconnect" className="text-slate-400 hover:text-danger shrink-0 transition-colors">
+          <button type="button" onClick={onStartDisconnect} title="Disconnect" className="text-gray-400 hover:text-danger shrink-0 transition-colors">
             <Trash2 className="w-4 h-4" />
           </button>
         ) : (
           <span className="flex items-center gap-2 text-xs shrink-0">
-            <span className="text-slate-500">Disconnect?</span>
+            <span className="text-gray-500">Disconnect?</span>
             <button type="button" onClick={onDisconnect} disabled={disconnecting} className="text-danger font-medium hover:underline">
               {disconnecting ? 'Removing…' : 'Yes'}
             </button>
-            <button type="button" onClick={onCancelDisconnect} className="text-slate-500 hover:underline">
+            <button type="button" onClick={onCancelDisconnect} className="text-gray-500 hover:underline">
               Cancel
             </button>
           </span>
@@ -186,9 +186,9 @@ export default function PublishTargetsSection({ projectId }) {
         <span className="flex w-8 h-8 items-center justify-center rounded-lg bg-accent-soft">
           <Rocket className="w-4 h-4 text-accent" />
         </span>
-        <h2 className="font-semibold text-slate-900">Publishing connections</h2>
+        <h2 className="font-semibold text-gray-900">Publishing connections</h2>
       </div>
-      <p className="text-sm text-slate-500 mb-5 leading-relaxed pl-10">
+      <p className="text-sm text-gray-500 mb-5 leading-relaxed pl-10">
         Connect where generated pages get committed (source) and, optionally, a separate place they actually deploy
         to (deployment). A normal generated site already deploys automatically and doesn't need either of these.
       </p>
@@ -200,7 +200,7 @@ export default function PublishTargetsSection({ projectId }) {
         <div className="space-y-5">
           <div>
             <div className="flex items-center gap-2 mb-2.5">
-              <GitBranch className="w-3.5 h-3.5 text-slate-500" />
+              <GitBranch className="w-3.5 h-3.5 text-gray-500" />
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-subtle-foreground">Source (GitHub)</h3>
             </div>
             {sourceTarget ? (
@@ -253,11 +253,11 @@ export default function PublishTargetsSection({ projectId }) {
             )}
           </div>
 
-          <div className="border-t border-slate-100" />
+          <div className="border-t border-gray-100" />
 
           <div>
             <div className="flex items-center gap-2 mb-2.5">
-              <Rocket className="w-3.5 h-3.5 text-slate-500" />
+              <Rocket className="w-3.5 h-3.5 text-gray-500" />
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-subtle-foreground">Deployment</h3>
             </div>
             {deploymentTarget ? (

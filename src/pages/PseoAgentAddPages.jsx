@@ -88,7 +88,7 @@ export default function PseoAgentAddPages() {
     setAiModel(entry?.models?.[0]?.id || '');
   }
   const selectedProviderEntry = aiProviders.find((p) => p.id === aiProvider);
-  const aiProviderOptions = aiProviders.map((p) => ({ value: p.id, label: p.label, dot: p.keyConfigured ? 'bg-emerald-400' : 'bg-slate-300' }));
+  const aiProviderOptions = aiProviders.map((p) => ({ value: p.id, label: p.label, dot: p.keyConfigured ? 'bg-emerald-400' : 'bg-gray-300' }));
   const modelChanged = aiProvider !== originalAiProvider || aiModel !== originalAiModel;
 
   const submitting = status === 'loading';
@@ -146,7 +146,7 @@ export default function PseoAgentAddPages() {
         <div className="max-w-xl mx-auto">
           <Link
             to={`/projects/${projectId}`}
-            className="flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-900 mb-5 transition-colors"
+            className="flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-900 mb-5 transition-colors"
           >
             <ArrowLeft className="w-4 h-4" /> Back to workflow
           </Link>
@@ -156,13 +156,13 @@ export default function PseoAgentAddPages() {
               <span className="flex w-8 h-8 items-center justify-center rounded-lg bg-accent-soft">
                 <FilePlus2 className="w-4 h-4 text-accent" />
               </span>
-              <h1 className="text-xl font-bold text-slate-900 tracking-tight">Create new pages</h1>
+              <h1 className="text-xl font-bold text-gray-900 tracking-tight">Create new pages</h1>
             </div>
             {project === null ? (
               <Skeleton className="h-4 w-40 mb-8" />
             ) : (
-              <p className="text-sm text-slate-500 mb-8 leading-relaxed">
-                For <span className="font-medium text-slate-700">{project.company_name}</span>. Publishing is already
+              <p className="text-sm text-gray-500 mb-8 leading-relaxed">
+                For <span className="font-medium text-gray-700">{project.company_name}</span>. Publishing is already
                 connected for this website — these pages will go through the exact same generate → validate →
                 publish → verify pipeline and publish automatically using that existing connection.
               </p>
@@ -178,9 +178,9 @@ export default function PseoAgentAddPages() {
                 helperText="Leave blank to use automatic keyword discovery from your site, exactly like a new project's setup. Either way, you review and finalize the keywords before anything is generated."
               />
 
-              <div className="border-t border-slate-100 pt-6">
+              <div className="border-t border-gray-100 pt-6">
                 <SectionLabel icon={Sparkles}>AI model</SectionLabel>
-                <p className="text-xs text-slate-500 mb-3 -mt-2">Powers keyword planning, research, and content generation.</p>
+                <p className="text-xs text-gray-500 mb-3 -mt-2">Powers keyword planning, research, and content generation.</p>
                 {project === null ? (
                   <Skeleton className="h-9 w-full" />
                 ) : (
@@ -209,7 +209,7 @@ export default function PseoAgentAddPages() {
                 )}
               </div>
 
-              <div className="border-t border-slate-100 pt-6 max-w-[12rem]">
+              <div className="border-t border-gray-100 pt-6 max-w-[12rem]">
                 <Field
                   as="select"
                   label="Number of pages"
@@ -223,7 +223,7 @@ export default function PseoAgentAddPages() {
                     </option>
                   ))}
                 </Field>
-                <p className="text-xs text-slate-400 mt-1.5">
+                <p className="text-xs text-gray-400 mt-1.5">
                   Pages publish one at a time — each one confirmed live before the next starts.
                 </p>
               </div>

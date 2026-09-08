@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ArrowLeft, Globe, ExternalLink, PenLine } from 'lucide-react';
+import { Globe, ExternalLink, PenLine } from 'lucide-react';
 import { fetchProjects, fetchPublishedPages } from '../api.js';
+import { AppLayout } from '../components/layout/AppLayout.jsx';
+import { TopNav } from '../components/layout/TopNav.jsx';
 import Card from '../components/ui/Card.jsx';
 import Badge from '../components/ui/Badge.jsx';
 import Skeleton from '../components/ui/Skeleton.jsx';
@@ -31,10 +33,10 @@ function buildCountHeading(pages) {
 
 function PageRow({ page, projectId }) {
   return (
-    <div className="py-3 border-b border-slate-100 last:border-0 flex items-center gap-3 flex-wrap sm:flex-nowrap">
+    <div className="py-3 border-b border-gray-100 last:border-0 flex items-center gap-3 flex-wrap sm:flex-nowrap">
       <div className="flex-1 min-w-0">
-        <p className="text-sm font-medium text-slate-900 truncate">{page.title}</p>
-        {page.title !== page.keyword && <p className="text-xs text-slate-500 truncate">{page.keyword}</p>}
+        <p className="text-sm font-medium text-gray-900 truncate">{page.title}</p>
+        {page.title !== page.keyword && <p className="text-xs text-gray-500 truncate">{page.keyword}</p>}
       </div>
       {page.pageType && (
         <Badge tone="neutral" className="shrink-0 hidden sm:inline-flex">
@@ -44,10 +46,10 @@ function PageRow({ page, projectId }) {
       <Badge tone={STATUS_TONE[page.status] || 'neutral'} className="shrink-0">
         {page.status}
       </Badge>
-      <span className="text-xs text-slate-400 shrink-0 w-24 text-right">{formatDate(page.datePublished)}</span>
+      <span className="text-xs text-gray-400 shrink-0 w-24 text-right">{formatDate(page.datePublished)}</span>
       <Link
         to={`/projects/${projectId}/pseo/edit/${page.id}`}
-        className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-indigo-600 shrink-0"
+        className="inline-flex items-center gap-1 text-xs font-medium text-gray-500 hover:text-blue-600 shrink-0"
       >
         <PenLine className="w-3.5 h-3.5" /> Edit
       </Link>
@@ -56,13 +58,13 @@ function PageRow({ page, projectId }) {
           href={page.liveUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline shrink-0"
+          className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline shrink-0"
         >
           View live
           <ExternalLink className="w-3 h-3" />
         </a>
       ) : (
-        <span className="text-xs text-slate-300 shrink-0">Not live</span>
+        <span className="text-xs text-gray-300 shrink-0">Not live</span>
       )}
     </div>
   );
@@ -84,20 +86,17 @@ export default function PseoPages() {
   }, [id]);
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="bg-white border-b border-slate-200">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 py-4 flex items-center gap-3">
-          <Link to={`/projects/${id}/pseo`} className="text-slate-400 hover:text-slate-600">
-            <ArrowLeft className="w-5 h-5" />
+    <AppLayout>
+      <TopNav
+        title="All generated pages"
+        subtitle={project?.company_name || id}
+        actions={
+          <Link to={`/projects/${id}/pseo`} className="text-sm font-medium text-gray-500 hover:text-gray-700 whitespace-nowrap">
+            Back to content plan
           </Link>
-          <div className="flex-1 min-w-0">
-            <h1 className="text-lg font-semibold text-slate-900 truncate">All generated pages</h1>
-            <p className="text-xs text-slate-400 truncate">{project?.company_name || id}</p>
-          </div>
-        </div>
-      </header>
-
-      <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+        }
+      />
+      <main className="flex-1 overflow-y-auto max-w-4xl mx-auto w-full px-4 sm:px-6 py-8 space-y-6">
         {loadError && (
           <Card>
             <p className="text-sm text-red-600">{loadError}</p>
@@ -123,7 +122,7 @@ export default function PseoPages() {
               title="No pages published yet"
               description="Once you publish an entry from the Content Plan, it'll show up here with its live link and publish date."
               action={
-                <Link to={`/projects/${id}/pseo`} className="text-sm font-medium text-indigo-600 hover:underline">
+                <Link to={`/projects/${id}/pseo`} className="text-sm font-medium text-blue-600 hover:underline">
                   Go to Content plan →
                 </Link>
               }
@@ -134,7 +133,7 @@ export default function PseoPages() {
         {pages !== null && pages.length > 0 && (
           <Card>
             <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold text-slate-900">{buildCountHeading(pages)}</h2>
+              <h2 className="font-semibold text-gray-900">{buildCountHeading(pages)}</h2>
             </div>
             <div>
               {pages.map((page) => (
@@ -144,6 +143,6 @@ export default function PseoPages() {
           </Card>
         )}
       </main>
-    </div>
+    </AppLayout>
   );
 }

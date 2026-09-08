@@ -9,7 +9,7 @@ const PADDING = {
 export default function Card({ padding = 'md', className = '', children, ...props }) {
   return (
     <div
-      className={`bg-white rounded-2xl shadow-sm border border-slate-200 ${PADDING[padding]} ${className}`}
+      className={`bg-white rounded-[8px] shadow-sm border border-gray-200 ${PADDING[padding]} ${className}`}
       {...props}
     >
       {children}
