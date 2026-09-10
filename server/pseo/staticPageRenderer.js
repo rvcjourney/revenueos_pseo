@@ -386,6 +386,26 @@ function buildFallbackHeaderHtml(chrome, companyName) {
   return `<header class="pseo-fallback-header" style="padding:1rem 1.5rem;border-bottom:1px solid #e2e8f0;"><a href="${escapeHtml(homeHref)}" style="display:inline-flex;align-items:center;gap:0.5rem;text-decoration:none;color:inherit;">${logoImg}${label}</a></header>`;
 }
 
+// Converts an accent-color string into an rgba(...) tint at the given alpha
+// — accentColor (used just below, in renderStaticHtmlPage()'s chrome-wrapped
+// branch) is either a real "rgb(r, g, b)" string from
+// websiteSnapshot.js's detectAccentColor(), or the plain hex literal
+// fallback default when nothing was detected. Handles both forms so the
+// tint is always a genuine light alpha-blend of the SAME color already in
+// use, never a second, different color.
+function toRgbaTint(color, alpha) {
+  const hex = /^#([0-9a-fA-F]{6})$/.exec(color || '');
+  if (hex) {
+    const n = parseInt(hex[1], 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+  }
+  const rgb = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(color || '');
+  if (rgb) {
+    return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${alpha})`;
+  }
+  return color;
+}
+
 // Renders one entry's already-written content (contentWriter.js's output
 // shape — see CLAUDE.md §14: meta/answerFirst/sections/faq/cta) into a
 // complete HTML page. Never throws — a missing/malformed piece degrades to
@@ -499,7 +519,25 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
     // publishing/business logic, out of scope here) — only what this
     // renderer falls back to when detection legitimately finds nothing.
     const accentColor = chrome.accentColor || '#27272a';
-    const accentColorTint = accentColor.replace(/^rgb\(/, 'rgba(').replace(/\)$/, ', 0.08)');
+    // FIX (root cause of a solid dark/charcoal CTA background on sites where
+    // no accent color could be detected, e.g. quickicp.com — see
+    // accentColor's own comment above: it uses Tailwind utility classes, not
+    // literal color values, so detectAccentColor() finds nothing and this
+    // falls back to the neutral '#27272a' hex literal). The tint conversion
+    // below previously only handled detectAccentColor()'s own "rgb(r, g, b)"
+    // output format (a plain string .replace() swapping "rgb(" for "rgba("
+    // and ")" for ", 0.08)"); against a hex string like '#27272a' neither
+    // replace matches, so accentColorTint silently stayed the FULLY OPAQUE
+    // fallback color instead of an 8%-opacity tint — the CTA section's
+    // background was then rendered as a solid dark charcoal box, with no
+    // explicit text color set on its heading/paragraph (both correctly
+    // inherit the destination site's own text color), producing the reported
+    // dark-on-dark illegible contrast. toRgbaTint() below handles both
+    // formats accentColor can actually be in, so the fallback now renders as
+    // the same light neutral tint the non-chrome-wrapped fallback template
+    // already uses for its own .pseo-cta background (#f4f4f5) — no new color
+    // invented, just the existing accent value correctly converted.
+    const accentColorTint = toRgbaTint(accentColor, 0.08);
 
     const html = `<!doctype html>
 <html lang="en">
