@@ -189,6 +189,61 @@ export function findToken(props, names) {
   return names.find((n) => props[n]) || null;
 }
 
+// A real CSS color value — #hex, an rgb()/hsl()/etc. function call, or a
+// bare keyword (named colors, "transparent", "currentColor", "inherit", ...).
+// Anything matching this is safe to reference directly via var(--name).
+const CSS_COLOR_FUNCTION_RE = /^(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color)\(/i;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+const CSS_COLOR_KEYWORD_RE = /^[a-zA-Z]+$/;
+
+function isValidCssColorValue(value) {
+  const v = (value || '').trim();
+  if (!v) return false;
+  return HEX_COLOR_RE.test(v) || CSS_COLOR_FUNCTION_RE.test(v) || CSS_COLOR_KEYWORD_RE.test(v);
+}
+
+// The modern shadcn/Tailwind-v4 convention: a color role is defined TWICE —
+// once as a bare "H S% L%" component triplet (e.g. "--primary: 6 64% 49%",
+// meant only to be composed inside hsl(...) elsewhere) and again as a
+// wrapped semantic alias (e.g. "--color-primary: hsl(var(--primary))").
+// Confirmed on a real site (client-motsb2b): the bare form is NOT a valid
+// CSS color on its own — `color: var(--primary)` substitutes the literal
+// text "6 64% 49%", which the browser rejects as an invalid color value for
+// that property, silently dropping the whole declaration. This detects
+// exactly that shape (optionally comma-separated, with an optional trailing
+// alpha component) so it can be wrapped in hsl(...) instead of assumed
+// usable as-is.
+const HSL_TRIPLET_RE = /^-?\d+(?:\.\d+)?\s*,?\s+\d+(?:\.\d+)?%\s*,?\s+\d+(?:\.\d+)?%(?:\s*\/\s*[\d.]+%?)?$/;
+
+function isRawHslTriplet(value) {
+  return HSL_TRIPLET_RE.test((value || '').trim());
+}
+
+// Resolves the first USABLE color expression among `names` (checked in
+// order) against a site's real detected custom properties — the fix for the
+// bug above. Never assumes a candidate's raw value is safe to reference
+// directly: only ever emits CSS guaranteed to be valid —
+//  - a value already shaped like a real CSS color -> var(--name)
+//  - a bare "H S% L%" triplet -> hsl(var(--name)), so it becomes valid
+//    without ever baking in the site's own literal value
+//  - anything else unrecognized -> skipped, tries the next candidate name
+// A candidate list should list a role's wrapped/semantic name (e.g.
+// "color-primary") before its bare name (e.g. "primary") so the already-safe
+// alias wins when both exist — the hsl()-wrapping above is what still makes
+// this generic and correct even for a site that ONLY defines the bare form.
+// Returns `fallback` (a literal color, used as-is — never nested inside a
+// var() chain referencing a token already confirmed unusable) when nothing
+// in `names` resolves to anything usable at all.
+export function resolveColorExpr(props, names, fallback = null) {
+  for (const name of names) {
+    const raw = props?.[name];
+    if (!raw) continue;
+    if (isRawHslTriplet(raw)) return `hsl(var(--${name}))`;
+    if (isValidCssColorValue(raw)) return `var(--${name})`;
+  }
+  return fallback;
+}
+
 // Only sets color/background if the site's actual detected tokens name a
 // plausible candidate — never invents a color the site doesn't have. Font
 // is deliberately left alone (readSiteProfile doesn't capture font tokens at
@@ -208,13 +263,17 @@ export function findToken(props, names) {
 function buildContainerStyle(siteProfile) {
   const props = siteProfile?.themeTokens?.customProperties || {};
   const style = { maxWidth: '72ch', margin: '0 auto', padding: '7rem 1rem 2rem', lineHeight: 1.6 };
+  // Wrapped/semantic names listed first (color-foreground/color-background)
+  // so an already-safe alias wins when the site defines both forms;
+  // resolveColorExpr()'s hsl()-wrapping still covers a site that only ever
+  // defines the bare name.
   const candidates = {
-    color: ['foreground', 'text', 'color-text'],
-    backgroundColor: ['background', 'bg', 'color-background'],
+    color: ['color-foreground', 'foreground', 'text', 'color-text'],
+    backgroundColor: ['color-background', 'background', 'bg'],
   };
   for (const [cssProp, names] of Object.entries(candidates)) {
-    const found = findToken(props, names);
-    if (found) style[cssProp] = `var(--${found})`;
+    const expr = resolveColorExpr(props, names);
+    if (expr) style[cssProp] = expr;
   }
   return style;
 }
@@ -252,30 +311,37 @@ function styleObjectToTsx(styleObj) {
 // detected card/border token always wins over that fallback when present.
 function buildScopedStyleBlock(siteProfile) {
   const props = siteProfile?.themeTokens?.customProperties || {};
-  const primaryName = findToken(props, ['primary', 'accent', 'color-primary']);
-  const primaryFgName = findToken(props, ['primary-foreground', 'accent-foreground', 'color-primary-foreground']);
-  const foregroundName = findToken(props, ['foreground', 'text', 'color-text']);
-  const mutedName = findToken(props, ['muted-foreground', 'secondary-foreground', 'color-muted', 'muted']);
-  const cardBgName = findToken(props, ['card', 'color-card', 'muted']);
-  const borderName = findToken(props, ['border', 'color-border']);
 
   // FIX (root cause of "generated pages are always blue," internal
   // buildable-repo path): this was a hardcoded blue (#2563eb, Tailwind
   // blue-600) fallback used whenever the site's own theme has no
-  // primary/accent custom property (findToken() above found nothing) —
-  // not a detected brand color, a literal masquerading as one, same class
-  // of bug fixed in staticPageRenderer.js's own accentColor fallbacks.
-  // Changed to a true neutral (zinc-800) for the same reason: a page with
-  // no detected theme color should look deliberately neutral, not
-  // accidentally on-brand for a color the site's theme never actually set.
-  const primaryVar = primaryName ? `var(--${primaryName}, var(--color-primary, #27272a))` : 'var(--color-primary, #27272a)';
-  const primaryFgVar = primaryFgName
-    ? `var(--${primaryFgName}, var(--color-primary-foreground, #ffffff))`
-    : 'var(--color-primary-foreground, #ffffff)';
-  const foregroundVar = foregroundName ? `var(--${foregroundName}, inherit)` : 'inherit';
-  const mutedVar = mutedName ? `var(--${mutedName}, inherit)` : 'inherit';
-  const cardBgVar = cardBgName ? `var(--${cardBgName}, rgba(255,255,255,0.04))` : 'rgba(255,255,255,0.04)';
-  const borderVar = borderName ? `var(--${borderName}, rgba(255,255,255,0.12))` : 'rgba(255,255,255,0.12)';
+  // primary/accent custom property detected — not a detected brand color, a
+  // literal masquerading as one, same class of bug fixed in
+  // staticPageRenderer.js's own accentColor fallbacks. Changed to a true
+  // neutral (zinc-800) for the same reason: a page with no detected theme
+  // color should look deliberately neutral, not accidentally on-brand for a
+  // color the site's theme never actually set.
+  //
+  // FIX (root cause of colors not matching a real shadcn/Tailwind-v4 site,
+  // e.g. client-motsb2b): resolveColorExpr() (above) replaces the old plain
+  // findToken()-then-var() construction — that version blindly referenced
+  // whichever candidate name matched first, and a site defining a bare "H
+  // S% L%" triplet under the PLAIN name (e.g. "--primary: 6 64% 49%")
+  // alongside a wrapped "--color-primary: hsl(var(--primary))" alias for
+  // the exact same role would have its bare, unusable form picked every
+  // time — silently invalid CSS, no color ever applied. Every candidate
+  // list below now checks the wrapped/semantic name first, and
+  // resolveColorExpr() itself wraps a bare triplet in hsl(...) even if only
+  // that form exists — see its own comment for the full detail. The literal
+  // fallback colors are passed straight through as the fallback argument,
+  // never nested inside a var() chain referencing a token already confirmed
+  // unusable.
+  const primaryVar = resolveColorExpr(props, ['color-primary', 'primary', 'accent'], '#27272a');
+  const primaryFgVar = resolveColorExpr(props, ['color-primary-foreground', 'primary-foreground', 'accent-foreground'], '#ffffff');
+  const foregroundVar = resolveColorExpr(props, ['color-foreground', 'foreground', 'text', 'color-text'], 'inherit');
+  const mutedVar = resolveColorExpr(props, ['color-muted-foreground', 'muted-foreground', 'secondary-foreground', 'color-muted', 'muted'], 'inherit');
+  const cardBgVar = resolveColorExpr(props, ['color-card', 'card', 'muted'], 'rgba(255,255,255,0.04)');
+  const borderVar = resolveColorExpr(props, ['color-border', 'border'], 'rgba(255,255,255,0.12)');
 
   return `.pseo-content {
   font-size: 1.125rem;

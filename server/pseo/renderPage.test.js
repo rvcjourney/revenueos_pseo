@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { renderPageTsx } from './renderPage.js';
+import { renderPageTsx, resolveColorExpr } from './renderPage.js';
 
 // No test file existed for this module before this pass. These tests pin
 // down the SEO-manager-driven pipeline fixes: no separately-styled
@@ -107,4 +107,75 @@ test('page structure order: H1, straight into H2 sections (no paragraph in betwe
   assert.ok(h1Idx < sectionIdx, 'H1 must come before the H2 sections');
   assert.ok(sectionIdx < faqIdx, 'H2 sections must come before the FAQ section');
   assert.ok(faqIdx < ctaIdx, 'FAQ section must come before the CTA');
+});
+
+// resolveColorExpr() — the token-selection fix. A modern shadcn/
+// Tailwind-v4 site (e.g. client-motsb2b) commonly defines a color role
+// TWICE: a bare "H S% L%" component triplet (not a valid CSS color on its
+// own) and a wrapped semantic alias (hsl(var(--bare))) for the same role.
+// The renderer must always emit valid CSS regardless of which form(s) a
+// given site actually has.
+test('resolveColorExpr: prefers the already-wrapped color-* alias over a co-existing raw HSL triplet', () => {
+  const props = {
+    'color-primary': 'hsl(var(--primary))',
+    primary: '6 64% 49%', // raw components — NOT usable as a bare var() reference
+  };
+  assert.equal(resolveColorExpr(props, ['color-primary', 'primary', 'accent'], '#27272a'), 'var(--color-primary)');
+});
+
+test('resolveColorExpr: wraps a raw HSL component triplet in hsl(...) when no wrapped alias exists at all', () => {
+  const props = { foreground: '40 13% 93%' };
+  assert.equal(resolveColorExpr(props, ['color-foreground', 'foreground', 'text'], 'inherit'), 'hsl(var(--foreground))');
+});
+
+test('resolveColorExpr: a comma-separated HSL triplet is detected and wrapped the same way', () => {
+  const props = { border: '180, 4%, 17%' };
+  assert.equal(resolveColorExpr(props, ['color-border', 'border'], 'rgba(0,0,0,0.1)'), 'hsl(var(--border))');
+});
+
+test('resolveColorExpr: an already-valid color value (hex, rgb(), keyword) is referenced as-is, never re-wrapped', () => {
+  const props = { primary: '#CD3E2D', foreground: 'rgb(20, 20, 20)', border: 'transparent' };
+  assert.equal(resolveColorExpr(props, ['color-primary', 'primary'], '#27272a'), 'var(--primary)');
+  assert.equal(resolveColorExpr(props, ['color-foreground', 'foreground'], 'inherit'), 'var(--foreground)');
+  assert.equal(resolveColorExpr(props, ['color-border', 'border'], 'rgba(0,0,0,0.1)'), 'var(--border)');
+});
+
+test('resolveColorExpr: falls through to the next candidate name when the first is missing', () => {
+  const props = { accent: '6 64% 49%' };
+  assert.equal(resolveColorExpr(props, ['color-primary', 'primary', 'accent'], '#27272a'), 'hsl(var(--accent))');
+});
+
+test('resolveColorExpr: returns the literal fallback, never a var() reference, when nothing usable is found', () => {
+  assert.equal(resolveColorExpr({}, ['color-primary', 'primary'], '#27272a'), '#27272a');
+  assert.equal(resolveColorExpr({ primary: '' }, ['color-primary', 'primary'], '#27272a'), '#27272a');
+});
+
+test('renderPageTsx: a real shadcn/Tailwind-v4 token set (client-motsb2b shape) never emits an unwrapped raw HSL triplet as a CSS value', () => {
+  const siteProfile = {
+    themeTokens: {
+      customProperties: {
+        'color-primary': 'hsl(var(--primary))',
+        'color-foreground': 'hsl(var(--foreground))',
+        'color-card': 'hsl(var(--card))',
+        'color-border': 'hsl(var(--border))',
+        'color-muted-foreground': 'hsl(var(--muted-foreground))',
+        primary: '6 64% 49%',
+        foreground: '40 13% 93%',
+        card: '180 5% 9%',
+        border: '180 4% 17%',
+        'muted-foreground': '180 4% 55%',
+      },
+    },
+  };
+  const { tsxSource } = renderPageTsx({ content: buildContent(), blueprint: {}, siteProfile, entry: ENTRY, slug: ENTRY.keyword });
+  // The bug this fixes: `var(--primary)` etc. substituting a bare "H S% L%"
+  // triplet is invalid CSS and gets silently dropped by the browser.
+  assert.ok(!tsxSource.includes('var(--primary)'), 'must not reference the raw, unwrapped --primary token directly');
+  assert.ok(!tsxSource.includes('var(--foreground)'), 'must not reference the raw, unwrapped --foreground token directly');
+  assert.ok(!tsxSource.includes('var(--card)'), 'must not reference the raw, unwrapped --card token directly');
+  assert.ok(!tsxSource.includes('var(--border)'), 'must not reference the raw, unwrapped --border token directly');
+  assert.ok(!tsxSource.includes('var(--muted-foreground)'), 'must not reference the raw, unwrapped --muted-foreground token directly');
+  // The wrapped semantic aliases should be used instead.
+  assert.ok(tsxSource.includes('var(--color-primary)'));
+  assert.ok(tsxSource.includes('var(--color-foreground)'));
 });
