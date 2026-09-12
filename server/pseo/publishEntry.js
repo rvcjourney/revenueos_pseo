@@ -408,6 +408,25 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
       console.error(`${logTag} Supabase update after verified live publish failed:`, updateError);
     }
     console.log(`${logTag} LIVE confirmed — entryId=${entry.id} url=${expectedUrl} attempts=${verify.attempts} elapsedMs=${verify.elapsedMs}`);
+  } else if (!decision.stopped && target.method === 'github' && (await getVerifiedDeploymentTarget(project.id)) === null) {
+    // Diagnostic-only enrichment (CLAUDE.md's "prevent future publishes from
+    // getting silently stuck" fix) — a 'github' source target with no
+    // connected deployment target (vps/vercel/wordpress) can commit
+    // successfully but has nothing that ever deploys that commit to a live
+    // server; liveCheck.js's own generic "not found"/"timed out" message
+    // gives no hint of that. This ONLY prepends context to the message an
+    // unconfirmed publish would already have gotten — it never changes
+    // `generation_status`, never touches a live/successful outcome (that
+    // branch is handled entirely above and is unaffected), and costs one
+    // extra read only on this already-non-live path, never on a normal
+    // successful publish.
+    const diagnostic =
+      'No deployment target is connected for this project — the GitHub commit likely succeeded, but nothing will deploy it to a live server unless this repository has its own external CI/CD. Connect a VPS/Vercel/WordPress deployment target under Manage Connections if this site does not already auto-deploy from GitHub. ';
+    decision.fields.generation_error = diagnostic + (decision.fields.generation_error || '');
+    const outcomeLabel = decision.fields.generation_status === 'verification_failed' ? 'verification failed (definitive)' : 'committed but NOT confirmed live';
+    console.warn(`${logTag} ${outcomeLabel} (no deployment target connected) — entryId=${entry.id} expectedUrl=${expectedUrl || '(none)'} — ${verify.detail}`);
+    const { error: updateError } = await supabase.from('lpb_pseo_entries').update(decision.fields).eq('id', entry.id);
+    if (updateError) console.error(`${logTag} Supabase update of generation_status='${decision.fields.generation_status}' failed:`, updateError);
   } else {
     const outcomeLabel = decision.stopped ? 'stopped by user' : decision.fields.generation_status === 'verification_failed' ? 'verification failed (definitive)' : 'committed but NOT confirmed live';
     console.warn(`${logTag} ${outcomeLabel} — entryId=${entry.id} expectedUrl=${expectedUrl || '(none)'} — ${verify.detail}`);
