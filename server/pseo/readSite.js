@@ -439,7 +439,22 @@ const POST_TEMPLATE_MARKER_RE = /post|detail|single|article(?!s)/i;
 // bracket-matching need, and getting this subtly wrong (off-by-one on
 // nesting depth) is exactly the kind of thing worth having only one
 // implementation of, not two.
-export function extractBalancedArrayFrom(text, fromIndex, maxLength = 8000) {
+//
+// FIX (confirmed real, deterministic failure — not intermittent): the old
+// 8000-char default was hit by a real site's own `posts` array
+// (client-motsb2b's Insights.tsx, measured at 9,151 chars) once enough
+// PSEO pages had been published into it — every subsequent smart-routing
+// publish attempt against that file failed "could not bracket-match the
+// posts array" from that point on, and only gets worse as more entries are
+// added over time (an append-only array, never shrinks). Raised to a much
+// more generous bound (100,000 chars — comfortably over 100 real posts
+// entries at this codebase's own observed ~700-900 chars/entry) rather than
+// removed outright: a bound still exists (a genuinely pathological/corrupt
+// file can't make this loop run unbounded), it's just no longer sized for
+// a handful of entries. Generic — not specific to any one site's array
+// size, and every other caller of this function keeps its own default
+// unless it explicitly overrides `maxLength` itself.
+export function extractBalancedArrayFrom(text, fromIndex, maxLength = 100000) {
   if (text[fromIndex] !== '[') return null;
   let depth = 0;
   for (let i = fromIndex; i < text.length && i < fromIndex + maxLength; i++) {
