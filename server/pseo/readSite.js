@@ -965,8 +965,35 @@ export async function detectRepoChrome({ org, repoName, ref, headers = githubHea
   // should render its own Navbar/Footer at all. See readSiteProfile()'s own
   // (now relocated here) comment history for the three possibilities this
   // classifies between.
+  //
+  // FIX (confirmed real, real-world bug — client-motsb2b): a Layout-named
+  // component's mere EXISTENCE used to be enough to classify a site as
+  // 'layout-wrapper' (every page wraps itself), regardless of whether that
+  // same Layout was already being applied ONCE at the routing level. On a
+  // real site (motsb2b), the routing file's own Router() wraps its entire
+  // <Switch> in <Layout> exactly once — the routing-level pattern already
+  // handled below for bare <Navbar/>/<Footer/> tags, just expressed via a
+  // Layout component instead. Because a Layout.tsx existed, this used to
+  // short-circuit straight to 'layout-wrapper' without ever checking that,
+  // so every generated PSEO page ALSO wrapped itself in <Layout> — producing
+  // a nested <Layout><Layout>...</Layout></Layout>, i.e. a doubled Navbar
+  // and Footer in the live DOM. Fixed by running the exact same
+  // detectsChromeInRoutingFile() check already trusted for Navbar/Footer
+  // against the Layout component too, before ever assuming 'layout-wrapper'
+  // — generic (any repo whose routing file imports+renders a Layout-shaped
+  // component around its route tree is detected the same way), and falls
+  // back to the original assumption whenever that can't be confirmed, so an
+  // already-correct site (e.g. motm-demo2, where each page really does wrap
+  // itself) is unaffected.
   let chromeComposition = 'per-page';
-  if (layoutComponentPath) {
+  if (
+    layoutComponentPath &&
+    routingFileRel &&
+    routerText &&
+    detectsChromeInRoutingFile(routerText, layoutComponentPathRel, routingFileRel, relPaths)
+  ) {
+    chromeComposition = 'routing-level';
+  } else if (layoutComponentPath) {
     chromeComposition = 'layout-wrapper';
   } else if (headerComponentPathRel && footerComponentPathRel && routingFileRel && routerText) {
     const headerInRouting = detectsChromeInRoutingFile(routerText, headerComponentPathRel, routingFileRel, relPaths);

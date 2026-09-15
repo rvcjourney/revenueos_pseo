@@ -648,16 +648,36 @@ export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, co
   // don't import Navbar/Footer directly at all, every page is wrapped in
   // one <Layout> component that provides the header/footer itself.
   // 'routing-level' — confirmed on a real site (motsb2b) that the ROUTING
-  // FILE ITSELF renders <Navbar />...<Switch>...<Footer /> once, around
-  // every route, and no individual page (including a generated PSEO one)
-  // may render its own — doing so produces a duplicate Navbar/Footer,
+  // FILE ITSELF renders chrome once, around every route — either bare
+  // <Navbar />...<Switch>...<Footer /> tags, OR (also confirmed on
+  // motsb2b, after its own Layout.tsx refactor) a <Layout> wrapping the
+  // whole <Switch> — and no individual page (including a generated PSEO
+  // one) may render its own — doing so produces a duplicate Navbar/Footer,
   // exactly the bug this branch exists to prevent. 'per-page' (the default
   // when neither of the above is confirmed) falls back to composing
   // Navbar/<main>/Footer directly inside this page — the original
   // behavior, kept only because it was never actually disproven on any
   // site, just never confirmed either.
-  const usesLayout = Boolean(siteProfile?.layoutComponentPath);
-  const chromeAtRoutingLevel = !usesLayout && siteProfile?.chromeComposition === 'routing-level';
+  //
+  // FIX (confirmed real, real-world bug — client-motsb2b): this used to
+  // derive usesLayout from raw layoutComponentPath PRESENCE alone, ignoring
+  // chromeComposition entirely — so even once readSite.js correctly
+  // detected 'routing-level' composition for a Layout-wrapped routing file,
+  // this would still independently treat usesLayout as true (a
+  // layoutComponentPath exists) and wrap the page in its own <Layout> a
+  // second time, since chromeAtRoutingLevel could never fire while
+  // usesLayout was already true. chromeComposition (once readSite.js's own
+  // detection is trustworthy — see that file's matching fix) is now the
+  // single source of truth for which of the three modes applies; the
+  // fallback to raw layoutComponentPath presence only fires for a
+  // siteProfile with no chromeComposition field at all (an older caller
+  // that hasn't threaded it through), preserving exactly today's prior
+  // behavior for that case.
+  const composition = siteProfile?.chromeComposition;
+  const usesLayout = composition
+    ? composition === 'layout-wrapper' && Boolean(siteProfile?.layoutComponentPath)
+    : Boolean(siteProfile?.layoutComponentPath);
+  const chromeAtRoutingLevel = !usesLayout && composition === 'routing-level';
   const layoutImport = usesLayout
     ? buildComponentImport('Layout', siteProfile.layoutComponentPath, siteProfile.layoutExport)
     : null;
