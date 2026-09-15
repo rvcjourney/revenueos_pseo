@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderPageTsx, resolveColorExpr } from './renderPage.js';
+import { buildDesignProfile } from './themeResolution.js';
 
 // No test file existed for this module before this pass. These tests pin
 // down the SEO-manager-driven pipeline fixes: no separately-styled
@@ -151,22 +152,25 @@ test('resolveColorExpr: returns the literal fallback, never a var() reference, w
 });
 
 test('renderPageTsx: a real shadcn/Tailwind-v4 token set (client-motsb2b shape) never emits an unwrapped raw HSL triplet as a CSS value', () => {
-  const siteProfile = {
-    themeTokens: {
-      customProperties: {
-        'color-primary': 'hsl(var(--primary))',
-        'color-foreground': 'hsl(var(--foreground))',
-        'color-card': 'hsl(var(--card))',
-        'color-border': 'hsl(var(--border))',
-        'color-muted-foreground': 'hsl(var(--muted-foreground))',
-        primary: '6 64% 49%',
-        foreground: '40 13% 93%',
-        card: '180 5% 9%',
-        border: '180 4% 17%',
-        'muted-foreground': '180 4% 55%',
-      },
+  const themeTokens = {
+    customProperties: {
+      'color-primary': 'hsl(var(--primary))',
+      'color-foreground': 'hsl(var(--foreground))',
+      'color-card': 'hsl(var(--card))',
+      'color-border': 'hsl(var(--border))',
+      'color-muted-foreground': 'hsl(var(--muted-foreground))',
+      primary: '6 64% 49%',
+      foreground: '40 13% 93%',
+      card: '180 5% 9%',
+      border: '180 4% 17%',
+      'muted-foreground': '180 4% 55%',
     },
   };
+  // Matches how a real caller builds siteProfile today (readSite.js's
+  // detectRepoChrome() computes designProfile once via buildDesignProfile()
+  // and threads it through) — renderPageTsx() itself no longer re-derives
+  // anything from raw themeTokens.customProperties.
+  const siteProfile = { themeTokens, designProfile: buildDesignProfile(themeTokens) };
   const { tsxSource } = renderPageTsx({ content: buildContent(), blueprint: {}, siteProfile, entry: ENTRY, slug: ENTRY.keyword });
   // The bug this fixes: `var(--primary)` etc. substituting a bare "H S% L%"
   // triplet is invalid CSS and gets silently dropped by the browser.

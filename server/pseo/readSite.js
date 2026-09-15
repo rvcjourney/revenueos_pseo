@@ -2,6 +2,7 @@ import path from 'node:path';
 import { GITHUB_API, githubHeaders } from '../lib/githubSync.js';
 import { scoreAppDirCandidates } from '../lib/validate.js';
 import { readWebsiteSnapshot, renderExternalChromeViaPlaywright } from './websiteSnapshot.js';
+import { buildDesignProfile } from './themeResolution.js';
 
 const LOG = '[pseo:read-site]';
 
@@ -23,6 +24,20 @@ const HEADER_NAME_RE = /header|nav(bar)?|navigation|top-?bar/i;
 // "head"/"meta" in META_COMPONENT_EXACT_NAMES below, it isn't a common
 // English word fragment likely to false-positive against unrelated files).
 const LAYOUT_NAME_RE = /layout/i;
+
+// Detection only (CLAUDE.md's UI/design extraction pass) — exact-basename
+// match only, deliberately narrower than HEADER_NAME_RE/LAYOUT_NAME_RE's
+// substring matching: "button"/"card" are common enough English words that
+// a loose substring test would false-positive constantly (e.g.
+// "PricingCard.tsx", "CardReader.tsx", "SubmitButtonGroup.tsx"). Matches a
+// real shadcn/ui-style file (components/ui/button.tsx, .../card.tsx)
+// without over-matching. These paths are surfaced on the returned profile
+// for future use — NOT imported/rendered by renderPage.js today (real reuse
+// would require importing an arbitrary repo's own component with whatever
+// prop API it happens to expose, which isn't safely generic — see
+// buttonComponentPath/cardComponentPath's own comment below).
+const BUTTON_NAME_RE = /^button$/i;
+const CARD_NAME_RE = /^card$/i;
 
 // react-helmet-async checked first — it's the maintained, modern successor;
 // plain react-helmet is effectively unmaintained but still common in older
@@ -901,6 +916,11 @@ export async function detectRepoChrome({ org, repoName, ref, headers = githubHea
   if (!headerComponentPathRel) errors.push('No header component found');
   if (!footerComponentPathRel) errors.push('No footer component found');
 
+  // Detection only — see BUTTON_NAME_RE/CARD_NAME_RE's own comment above for
+  // why real component reuse isn't attempted here.
+  const buttonComponentPathRel = findComponentPath(relPaths, BUTTON_NAME_RE);
+  const cardComponentPathRel = findComponentPath(relPaths, CARD_NAME_RE);
+
   // Checked independently of header/footer above — a site can have both a
   // Layout wrapper AND standalone Header/Footer files (Layout likely
   // composes them internally), so this isn't an either/or detection.
@@ -922,6 +942,8 @@ export async function detectRepoChrome({ org, repoName, ref, headers = githubHea
   const headerComponentPath = headerComponentPathRel ? toAbsolute(appDir, headerComponentPathRel) : null;
   const footerComponentPath = footerComponentPathRel ? toAbsolute(appDir, footerComponentPathRel) : null;
   const layoutComponentPath = layoutComponentPathRel ? toAbsolute(appDir, layoutComponentPathRel) : null;
+  const buttonComponentPath = buttonComponentPathRel ? toAbsolute(appDir, buttonComponentPathRel) : null;
+  const cardComponentPath = cardComponentPathRel ? toAbsolute(appDir, cardComponentPathRel) : null;
 
   // Chrome composition — where Navbar/Footer actually get rendered from,
   // which renderPage.js needs in order to decide whether a generated page
@@ -942,12 +964,24 @@ export async function detectRepoChrome({ org, repoName, ref, headers = githubHea
   return {
     stylingApproach,
     themeTokens,
+    // Normalized, renderer-agnostic design profile (CLAUDE.md's UI/design
+    // extraction pass) — built from the SAME themeTokens above via
+    // themeResolution.js's centralized value resolution/validation, never a
+    // second, hand-copied parsing of customProperties. `themeTokens` itself
+    // is left completely untouched for backward compatibility — every
+    // existing consumer of themeTokens.customProperties keeps working
+    // unchanged; this is a new, additional field, not a replacement.
+    designProfile: buildDesignProfile(themeTokens),
     headerComponentPath,
     headerExport,
     footerComponentPath,
     footerExport,
     layoutComponentPath,
     layoutExport,
+    // Detected, not yet consumed by any renderer — see BUTTON_NAME_RE/
+    // CARD_NAME_RE's own comment above.
+    buttonComponentPath,
+    cardComponentPath,
     chromeComposition,
     errors,
   };

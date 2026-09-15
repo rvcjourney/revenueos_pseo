@@ -148,6 +148,11 @@ async function tryPublishIntoSiteRouting({ owner, repo, branch, headers, project
       layoutExport: chrome.layoutExport,
       chromeComposition: chrome.chromeComposition,
       themeTokens: chrome.themeTokens,
+      // Normalized design profile (CLAUDE.md's UI/design extraction pass) —
+      // threaded through so renderPageTsx() can use it; falls through to
+      // renderPage.js's own existing hardcoded fallbacks when absent/empty,
+      // same as every other siteProfile field here.
+      designProfile: chrome.designProfile,
     },
     entry,
     slug: entry?.keyword,

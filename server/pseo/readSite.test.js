@@ -321,6 +321,66 @@ test('detectRepoChrome — no header/footer/layout/theme found anywhere degrades
   assert.equal(chrome.layoutComponentPath, null);
   assert.equal(chrome.chromeComposition, 'per-page');
   assert.ok(chrome.errors.length > 0);
+  // designProfile (UI/design extraction pass) is ALWAYS present, same shape
+  // every time — a caller never needs to null-check the whole object, only
+  // individual leaves.
+  assert.deepEqual(chrome.designProfile.colors, {
+    primary: null,
+    primaryForeground: null,
+    foreground: null,
+    background: null,
+    mutedForeground: null,
+    card: null,
+    border: null,
+  });
+  assert.equal(chrome.designProfile.font.family, null);
+  assert.equal(chrome.buttonComponentPath, null);
+  assert.equal(chrome.cardComponentPath, null);
+});
+
+test('detectRepoChrome — real client-motsb2b-shaped repo: resolves designProfile colors/font/radius from real customProperties, and detects button/card component paths without over-matching unrelated files', async (t) => {
+  const relPaths = [
+    'package.json',
+    'src/App.tsx',
+    'src/index.css',
+    'src/components/layout/Navbar.tsx',
+    'src/components/layout/Footer.tsx',
+    'src/components/layout/Layout.tsx',
+    'src/components/ui/button.tsx',
+    'src/components/ui/card.tsx',
+    // Deliberately NOT matched by BUTTON_NAME_RE/CARD_NAME_RE's exact-basename
+    // check — confirms the narrower matching doesn't over-match common-word
+    // filenames the way a loose substring test would.
+    'src/components/PricingCard.tsx',
+    'src/components/SubmitButtonGroup.tsx',
+  ];
+  mockContentsFetch(t, {
+    'src/index.css': `:root {
+  --color-primary: hsl(var(--primary));
+  --color-foreground: hsl(var(--foreground));
+  --font-body: 'Inter', sans-serif;
+  --radius-md: calc(var(--radius) - 2px);
+  --primary: 6 64% 49%;
+  --foreground: 40 13% 93%;
+  --radius: 14px;
+}`,
+    'src/components/layout/Navbar.tsx': `export function Navbar() { return null; }`,
+    'src/components/layout/Footer.tsx': `export function Footer() { return null; }`,
+    'src/components/layout/Layout.tsx': `export function Layout() { return null; }`,
+  });
+
+  const chrome = await detectRepoChrome({ org: 'acme', repoName: 'site', ref: 'main', headers: {}, appDir: '', relPaths, deps: {} });
+
+  assert.equal(chrome.designProfile.colors.primary, 'var(--color-primary)');
+  assert.equal(chrome.designProfile.colors.foreground, 'var(--color-foreground)');
+  assert.equal(chrome.designProfile.font.family, 'var(--font-body)');
+  assert.equal(chrome.designProfile.radius.md, 'var(--radius-md)');
+  assert.equal(chrome.designProfile.radius.base, 'var(--radius)');
+  // The original, unmodified extraction is still there too — nothing removed.
+  assert.equal(chrome.themeTokens.customProperties.primary, '6 64% 49%');
+
+  assert.equal(chrome.buttonComponentPath, 'src/components/ui/button.tsx');
+  assert.equal(chrome.cardComponentPath, 'src/components/ui/card.tsx');
 });
 
 test('readSiteProfile (internal LPB branch) — regression: still surfaces header/footer/layout/themeTokens on its returned profile after the detectRepoChrome() extraction', async (t) => {

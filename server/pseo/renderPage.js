@@ -1,5 +1,15 @@
 import path from 'node:path';
 import { toTitleCase } from './staticPageRenderer.js';
+import { resolveColorExpr } from './themeResolution.js';
+
+// Re-exported for backward compatibility — this module's own tests
+// (renderPage.test.js) and any other existing importer keep working
+// unchanged. The actual implementation (plus the font-family/dimension
+// resolvers this file now also uses) lives in themeResolution.js — see that
+// module's own header comment for why: one centralized place for "is this
+// raw token value safe to emit as CSS," shared by every renderer that needs
+// it, never duplicated per-renderer again.
+export { resolveColorExpr };
 
 const LOG = '[pseo:render-page]';
 
@@ -189,66 +199,25 @@ export function findToken(props, names) {
   return names.find((n) => props[n]) || null;
 }
 
-// A real CSS color value — #hex, an rgb()/hsl()/etc. function call, or a
-// bare keyword (named colors, "transparent", "currentColor", "inherit", ...).
-// Anything matching this is safe to reference directly via var(--name).
-const CSS_COLOR_FUNCTION_RE = /^(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color)\(/i;
-const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
-const CSS_COLOR_KEYWORD_RE = /^[a-zA-Z]+$/;
-
-function isValidCssColorValue(value) {
-  const v = (value || '').trim();
-  if (!v) return false;
-  return HEX_COLOR_RE.test(v) || CSS_COLOR_FUNCTION_RE.test(v) || CSS_COLOR_KEYWORD_RE.test(v);
-}
-
-// The modern shadcn/Tailwind-v4 convention: a color role is defined TWICE —
-// once as a bare "H S% L%" component triplet (e.g. "--primary: 6 64% 49%",
-// meant only to be composed inside hsl(...) elsewhere) and again as a
-// wrapped semantic alias (e.g. "--color-primary: hsl(var(--primary))").
-// Confirmed on a real site (client-motsb2b): the bare form is NOT a valid
-// CSS color on its own — `color: var(--primary)` substitutes the literal
-// text "6 64% 49%", which the browser rejects as an invalid color value for
-// that property, silently dropping the whole declaration. This detects
-// exactly that shape (optionally comma-separated, with an optional trailing
-// alpha component) so it can be wrapped in hsl(...) instead of assumed
-// usable as-is.
-const HSL_TRIPLET_RE = /^-?\d+(?:\.\d+)?\s*,?\s+\d+(?:\.\d+)?%\s*,?\s+\d+(?:\.\d+)?%(?:\s*\/\s*[\d.]+%?)?$/;
-
-function isRawHslTriplet(value) {
-  return HSL_TRIPLET_RE.test((value || '').trim());
-}
-
-// Resolves the first USABLE color expression among `names` (checked in
-// order) against a site's real detected custom properties — the fix for the
-// bug above. Never assumes a candidate's raw value is safe to reference
-// directly: only ever emits CSS guaranteed to be valid —
-//  - a value already shaped like a real CSS color -> var(--name)
-//  - a bare "H S% L%" triplet -> hsl(var(--name)), so it becomes valid
-//    without ever baking in the site's own literal value
-//  - anything else unrecognized -> skipped, tries the next candidate name
-// A candidate list should list a role's wrapped/semantic name (e.g.
-// "color-primary") before its bare name (e.g. "primary") so the already-safe
-// alias wins when both exist — the hsl()-wrapping above is what still makes
-// this generic and correct even for a site that ONLY defines the bare form.
-// Returns `fallback` (a literal color, used as-is — never nested inside a
-// var() chain referencing a token already confirmed unusable) when nothing
-// in `names` resolves to anything usable at all.
-export function resolveColorExpr(props, names, fallback = null) {
-  for (const name of names) {
-    const raw = props?.[name];
-    if (!raw) continue;
-    if (isRawHslTriplet(raw)) return `hsl(var(--${name}))`;
-    if (isValidCssColorValue(raw)) return `var(--${name})`;
-  }
-  return fallback;
-}
-
-// Only sets color/background if the site's actual detected tokens name a
-// plausible candidate — never invents a color the site doesn't have. Font
-// is deliberately left alone (readSiteProfile doesn't capture font tokens at
-// all today, and the safest default regardless is to inherit whatever the
-// site's own global CSS already sets on body/html, not guess one).
+// Reads the normalized design profile (themeResolution.js's
+// buildDesignProfile(), computed once by readSite.js's detectRepoChrome())
+// instead of re-deriving anything from raw customProperties itself — this
+// function's only job now is deciding WHICH CSS properties to apply and
+// what to do when a given signal wasn't available, never how to validate or
+// resolve a token's value (that's centralized in themeResolution.js).
+// `siteProfile.designProfile` is absent for any caller that hasn't been
+// updated to thread it through (e.g. this app's own internal LPB pipeline,
+// CLAUDE.md — deliberately out of this pass's scope) — every field access
+// below is optional-chained, so that caller keeps getting EXACTLY today's
+// behavior (no color/font set at all) rather than a crash or a guessed
+// value.
+//
+// Font-family is now applied when the profile resolved one (Step 4 of this
+// pass) — previously always left alone, since no font extraction existed at
+// all. Still never guesses: only a real, validated token reference is ever
+// emitted (see isPlausibleFontFamilyValue()), and a caller with no profile
+// or no resolved font gets the exact previous behavior (inherits whatever
+// the site's own global CSS already sets).
 //
 // CRITICAL fix: a 2rem top padding left the H1 rendering straight under (and
 // partly behind) a fixed/sticky navbar — confirmed on the real site's own
@@ -259,22 +228,17 @@ export function resolveColorExpr(props, names, fallback = null) {
 // measure that from source alone), so this uses a fixed value in that same
 // 7-9rem range rather than a detected one — generous top clearance is a safe
 // default even on a site with a normal-flow (non-fixed) header, where it
-// just reads as a bit more breathing room, not a bug.
+// just reads as a bit more breathing room, not a bug. Container max-width
+// stays the existing hardcoded 72ch — no reliable, generic container-width
+// signal exists (designProfile.container.maxWidth is a permanent null hook,
+// see buildDesignProfile()'s own comment), so there is nothing to prefer
+// over it.
 function buildContainerStyle(siteProfile) {
-  const props = siteProfile?.themeTokens?.customProperties || {};
-  const style = { maxWidth: '72ch', margin: '0 auto', padding: '7rem 1rem 2rem', lineHeight: 1.6 };
-  // Wrapped/semantic names listed first (color-foreground/color-background)
-  // so an already-safe alias wins when the site defines both forms;
-  // resolveColorExpr()'s hsl()-wrapping still covers a site that only ever
-  // defines the bare name.
-  const candidates = {
-    color: ['color-foreground', 'foreground', 'text', 'color-text'],
-    backgroundColor: ['color-background', 'background', 'bg'],
-  };
-  for (const [cssProp, names] of Object.entries(candidates)) {
-    const expr = resolveColorExpr(props, names);
-    if (expr) style[cssProp] = expr;
-  }
+  const profile = siteProfile?.designProfile;
+  const style = { maxWidth: profile?.container?.maxWidth || '72ch', margin: '0 auto', padding: '7rem 1rem 2rem', lineHeight: 1.6 };
+  if (profile?.colors?.foreground) style.color = profile.colors.foreground;
+  if (profile?.colors?.background) style.backgroundColor = profile.colors.background;
+  if (profile?.font?.family) style.fontFamily = profile.font.family;
   return style;
 }
 
@@ -292,59 +256,59 @@ function styleObjectToTsx(styleObj) {
 // (the class on <main>, see mainTsx below) so it never leaks out and affects
 // the rest of the site.
 //
-// Font sizes/weights/spacing are a fixed, sane prose scale — readSiteProfile
-// doesn't track typography tokens today, so there's nothing to detect there
-// and a hardcoded scale is the correct call (same reasoning buildContainerStyle
-// already uses for maxWidth/padding/lineHeight). Colors are the one category
-// that IS wired to the site's own detected tokens, same "never invent a
-// color the site doesn't have" principle as buildContainerStyle: a matching
-// custom property falls back through var(--color-primary, ...)-style chains
-// exactly like the CTA button already did, and text colors that have no
-// detected token fall back to `inherit` (whatever the page's own
-// Layout/body already set), never a hardcoded guess — this is what makes the
-// result actually match a dark theme instead of assuming a light one.
-// `cardBgVar`/`borderVar` use the same rgba-on-dark fallback the (temporary)
-// Insights-hub demo scaffold already uses for the same reason — this
-// renderer targets sites the pipeline itself generates dark-themed by
-// default (CLAUDE.md §6/§8's theme instructions), so a subtle white overlay
-// reads as "a shade lighter than the page" on a dark background; a real
-// detected card/border token always wins over that fallback when present.
+// Typography SCALE (sizes/weights/line-heights) is still a fixed, sane
+// prose scale — no reliable, generic typography-scale signal exists via CSS
+// custom-property scanning (confirmed against a real repo: heading sizes
+// live as Tailwind utility classes on individual elements, never as a
+// reusable --font-size-* token), so there's nothing safe to detect there;
+// this stays a deliberate, documented hardcoded choice, same reasoning
+// buildContainerStyle already uses for maxWidth/padding/lineHeight. Font
+// FAMILY, colors, and border-radius all now come from the normalized design
+// profile (themeResolution.js's buildDesignProfile(), computed once by
+// readSite.js) instead of this function re-deriving anything from raw
+// customProperties — this function's only remaining job is choosing the
+// FALLBACK for each role when the profile has nothing (a rendering/design
+// decision, not a value-resolution one), and assembling the actual CSS
+// template. Fallback colors are used as literal values directly — never
+// nested inside a var() chain referencing a token already confirmed
+// unusable. `cardBgVar`/`borderVar` keep the same rgba-on-dark fallback
+// this renderer has always used when nothing is detected (CLAUDE.md §6/§8's
+// theme instructions — sites this pipeline itself generates default to a
+// dark theme, so a subtle white overlay reads as "a shade lighter than the
+// page"); a real detected card/border token always wins over that fallback
+// when present.
 function buildScopedStyleBlock(siteProfile) {
-  const props = siteProfile?.themeTokens?.customProperties || {};
+  const profile = siteProfile?.designProfile;
 
-  // FIX (root cause of "generated pages are always blue," internal
-  // buildable-repo path): this was a hardcoded blue (#2563eb, Tailwind
-  // blue-600) fallback used whenever the site's own theme has no
-  // primary/accent custom property detected — not a detected brand color, a
-  // literal masquerading as one, same class of bug fixed in
-  // staticPageRenderer.js's own accentColor fallbacks. Changed to a true
-  // neutral (zinc-800) for the same reason: a page with no detected theme
-  // color should look deliberately neutral, not accidentally on-brand for a
-  // color the site's theme never actually set.
-  //
-  // FIX (root cause of colors not matching a real shadcn/Tailwind-v4 site,
-  // e.g. client-motsb2b): resolveColorExpr() (above) replaces the old plain
-  // findToken()-then-var() construction — that version blindly referenced
-  // whichever candidate name matched first, and a site defining a bare "H
-  // S% L%" triplet under the PLAIN name (e.g. "--primary: 6 64% 49%")
-  // alongside a wrapped "--color-primary: hsl(var(--primary))" alias for
-  // the exact same role would have its bare, unusable form picked every
-  // time — silently invalid CSS, no color ever applied. Every candidate
-  // list below now checks the wrapped/semantic name first, and
-  // resolveColorExpr() itself wraps a bare triplet in hsl(...) even if only
-  // that form exists — see its own comment for the full detail. The literal
-  // fallback colors are passed straight through as the fallback argument,
-  // never nested inside a var() chain referencing a token already confirmed
-  // unusable.
-  const primaryVar = resolveColorExpr(props, ['color-primary', 'primary', 'accent'], '#27272a');
-  const primaryFgVar = resolveColorExpr(props, ['color-primary-foreground', 'primary-foreground', 'accent-foreground'], '#ffffff');
-  const foregroundVar = resolveColorExpr(props, ['color-foreground', 'foreground', 'text', 'color-text'], 'inherit');
-  const mutedVar = resolveColorExpr(props, ['color-muted-foreground', 'muted-foreground', 'secondary-foreground', 'color-muted', 'muted'], 'inherit');
-  const cardBgVar = resolveColorExpr(props, ['color-card', 'card', 'muted'], 'rgba(255,255,255,0.04)');
-  const borderVar = resolveColorExpr(props, ['color-border', 'border'], 'rgba(255,255,255,0.12)');
+  const primaryVar = profile?.colors?.primary || '#27272a';
+  const primaryFgVar = profile?.colors?.primaryForeground || '#ffffff';
+  const foregroundVar = profile?.colors?.foreground || 'inherit';
+  const mutedVar = profile?.colors?.mutedForeground || 'inherit';
+  const cardBgVar = profile?.colors?.card || 'rgba(255,255,255,0.04)';
+  const borderVar = profile?.colors?.border || 'rgba(255,255,255,0.12)';
+  // Font-family (Step 4) — a real resolved token wins; with none detected,
+  // this stays empty and the existing behavior (inherit from the page's own
+  // body/Layout CSS) is unchanged, byte-for-byte, via the ternary below.
+  const fontFamilyDecl = profile?.font?.family ? `font-family: ${profile.font.family};\n  ` : '';
+  // Border radius (Step 5) — a real detected scale wins per slot; each
+  // fallback below is EXACTLY this file's own previous hardcoded literal
+  // for that element, so a repo with no radius tokens renders byte-identical
+  // to before. Card-like containers (FAQ items, the table-of-contents box,
+  // the CTA section) prefer the larger end of a real scale (lg/xl); actual
+  // buttons prefer the real button-sized radius (md) instead of the
+  // previous unconditional 999px pill — this repo's own real Button
+  // component (components/ui/button.tsx) uses `rounded-md`, not a pill, so
+  // reusing --radius-md here is what makes a generated CTA button actually
+  // match the site's real buttons rather than an arbitrary shape this
+  // renderer invented. Dedicated dimension resolution (themeResolution.js's
+  // resolveDimensionExpr) — never color-validation logic — decided whether
+  // each of these was safe to emit in the first place.
+  const cardRadius = profile?.radius?.lg || '0.75rem';
+  const ctaRadius = profile?.radius?.xl || '1.5rem';
+  const buttonRadius = profile?.radius?.md || '9999px';
 
   return `.pseo-content {
-  font-size: 1.125rem;
+  ${fontFamilyDecl}font-size: 1.125rem;
 }
 .pseo-content h1 {
   font-size: clamp(2rem, 4.5vw, 3rem);
@@ -458,7 +422,7 @@ function buildScopedStyleBlock(siteProfile) {
   margin: 0 0 2.5rem;
   padding: 1.25rem 1.5rem;
   border: 1px solid ${borderVar};
-  border-radius: 0.75rem;
+  border-radius: ${cardRadius};
   background-color: ${cardBgVar};
 }
 .pseo-content .pseo-toc-title {
@@ -487,7 +451,7 @@ function buildScopedStyleBlock(siteProfile) {
 }
 .pseo-content .pseo-faq-item {
   border: 1px solid ${borderVar};
-  border-radius: 0.75rem;
+  border-radius: ${cardRadius};
   background-color: ${cardBgVar};
   margin-bottom: 1rem;
   overflow: hidden;
@@ -534,7 +498,7 @@ function buildScopedStyleBlock(siteProfile) {
   padding: 2.75rem 2rem;
   text-align: center;
   border: 1px solid ${borderVar};
-  border-radius: 1.5rem;
+  border-radius: ${ctaRadius};
   background-color: ${cardBgVar};
 }
 .pseo-content .pseo-cta h2 {
@@ -552,7 +516,7 @@ function buildScopedStyleBlock(siteProfile) {
   display: inline-block;
   margin-top: 1rem;
   padding: 0.9rem 2.25rem;
-  border-radius: 9999px;
+  border-radius: ${buttonRadius};
   font-weight: 700;
   font-size: 0.9375rem;
   text-decoration: none;
@@ -584,7 +548,7 @@ function buildScopedStyleBlock(siteProfile) {
   display: inline-block;
   padding: 0.3rem 0.85rem;
   margin: 0 0.15rem;
-  border-radius: 9999px;
+  border-radius: ${buttonRadius};
   border: 1.5px solid ${primaryVar};
   font-weight: 600;
   font-size: 0.9em;
