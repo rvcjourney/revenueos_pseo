@@ -62,6 +62,45 @@ export async function publishPseoEntry(projectId, entryId) {
   return data;
 }
 
+// Regenerate feature — regenerates the SAME entry/keyword with a genuinely
+// new attempt (server/pseo/pseoRoutes.js's POST /regenerate). The server
+// always analyzes the entry's current content automatically and combines
+// that with `feedback` when it's a non-blank string (never a replacement
+// for the automatic analysis) — a blank/omitted feedback still produces a
+// real, improved attempt, not a blind re-roll. Same entry id/keyword
+// throughout; never creates a second entry. The previous live page stays
+// untouched until the new content passes validation and publishes
+// successfully.
+export async function regeneratePseoEntry(projectId, entryId, feedback) {
+  const res = await fetch(`${API_BASE}/api/pseo/regenerate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId, entryId, feedback: feedback || undefined }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to regenerate this page');
+  return data;
+}
+
+// Permanent-delete feature — removes a PSEO page from every system PSEO
+// Agent actually controls (GitHub route/component/posts-array entry, any
+// stale fallback file, connected VPS/WordPress deployment targets) before
+// soft-deleting the database record (server/pseo/pseoRoutes.js's DELETE
+// /entries/:id/permanent). Distinct from removePseoEntry() above, which
+// only ever removes a not-yet-started candidate during keyword review.
+// Returns { ok, entry, cleanup: { github, deployment, verification } } —
+// `cleanup` is worth surfacing so the user can see what was actually
+// removed vs. still pending external deployment.
+export async function deletePseoEntryPermanent(entryId) {
+  const res = await fetch(`${API_BASE}/api/pseo/entries/${entryId}/permanent`, {
+    method: 'DELETE',
+    headers: await authHeaders(),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to delete this page');
+  return data;
+}
+
 // Safe (never-secret) connection status for EVERY publishing target
 // connected to a project — an array, since a project can hold both a
 // 'github' SOURCE connection and a separate 'vercel'/'vps'/'wordpress'
@@ -147,6 +186,7 @@ export async function analyzeAndRunPseo({
   aiProvider,
   aiModel,
   resourcePageUrl,
+  wordCountTarget,
 }) {
   const res = await fetch(`${API_BASE}/api/pseo/analyze-and-run`, {
     method: 'POST',
@@ -168,6 +208,10 @@ export async function analyzeAndRunPseo({
       // setup time server-side, see pseoRoutes.js's POST /analyze-and-run).
       // No CTA generation happens from this yet.
       resourcePageUrl: resourcePageUrl || undefined,
+      // Word-count-selector feature — { min, max } or omitted entirely, in
+      // which case the server falls back to its own existing default range
+      // (see server/pseo/wordCountTarget.js/contentWriter.js).
+      wordCountTarget: wordCountTarget || undefined,
     }),
   });
   const data = await res.json();

@@ -78,6 +78,53 @@ const PUBLISH_METHOD_OPTIONS = [{ value: 'github', label: 'GitHub' }, ...DEPLOYM
 const MAX_PAGES = 20;
 const PAGE_COUNT_VALUES = Array.from({ length: MAX_PAGES }, (_, i) => i + 1);
 
+// Word-count-selector feature. Mirrors server/pseo/wordCountTarget.js's own
+// ABSOLUTE_MAX_WORDS — duplicated here (not imported) since this frontend
+// and the backend are separate bundles with no shared module between them;
+// the backend independently re-validates regardless of what this sends, so
+// this drifting would only ever produce a confusing UI error, never an
+// enforcement gap.
+const WORD_COUNT_ABSOLUTE_MAX = 4000;
+const WORD_COUNT_OPTIONS = [
+  { value: '800-1200', label: '800–1,200' },
+  { value: '1200-1800', label: '1,200–1,800' },
+  { value: '1800-2500', label: '1,800–2,500' },
+  { value: 'custom', label: 'Custom range' },
+];
+const WORD_COUNT_PRESET_RANGES = {
+  '800-1200': { min: 800, max: 1200 },
+  '1200-1800': { min: 1200, max: 1800 },
+  '1800-2500': { min: 1800, max: 2500 },
+};
+
+// Turns the selector's own UI state into either a validated { min, max }
+// target to send, or a validation error — no selection at all is valid and
+// means "use PSEO Agent's own default behavior," never an error. Only the
+// 'custom' path can actually fail; the three presets are always well-formed
+// by construction.
+function resolveWordCountSelection(option, customMin, customMax) {
+  if (!option) return { value: null, error: null };
+  const preset = WORD_COUNT_PRESET_RANGES[option];
+  if (preset) return { value: preset, error: null };
+
+  if (customMin === '' || customMax === '') {
+    return { value: null, error: 'Enter both a minimum and a maximum word count.' };
+  }
+  const min = Number(customMin);
+  const max = Number(customMax);
+  if (!Number.isInteger(min) || !Number.isInteger(max)) {
+    return { value: null, error: 'Minimum and maximum must be whole numbers (no decimals).' };
+  }
+  if (min <= 0 || max <= 0) return { value: null, error: 'Minimum and maximum must be positive.' };
+  if (min < 100) return { value: null, error: 'Minimum word count must be at least 100.' };
+  if (min > max) return { value: null, error: 'Minimum cannot be greater than maximum.' };
+  if (min === max) return { value: null, error: 'Minimum and maximum must differ — choose a real range, not an exact word count.' };
+  if (max > WORD_COUNT_ABSOLUTE_MAX) {
+    return { value: null, error: `Maximum cannot exceed ${WORD_COUNT_ABSOLUTE_MAX.toLocaleString()} words.` };
+  }
+  return { value: { min, max }, error: null };
+}
+
 // The PSEO Agent's combined setup screen — the one and only entry point
 // into the workflow (besides the home page's CTA). Only the selected
 // publishing method's fields are ever shown or required; switching methods
@@ -104,6 +151,11 @@ export default function PseoAgentSetup() {
   }
 
   const [pagesToGenerate, setPagesToGenerate] = useState(5);
+  // Word-count-selector feature — no selection means "use the server's own
+  // existing default range," never an error or a forced choice.
+  const [wordCountOption, setWordCountOption] = useState(null);
+  const [customMinWords, setCustomMinWords] = useState('');
+  const [customMaxWords, setCustomMaxWords] = useState('');
 
   // AI provider/model — a real project-level setting, not a global default
   // (server/lib/aiProvider.js's AI_MODELS registry, fetched fresh so this
@@ -172,6 +224,13 @@ export default function PseoAgentSetup() {
     } else if (!isDeploymentFormComplete(publishMethod, deployForms)) {
       errors.method = 'Fill in every required field for the selected publishing method.';
     }
+
+    // Backend validation is mandatory regardless of this check (the server
+    // independently re-validates via wordCountTarget.js) — this is purely a
+    // fast, friendly UX check so a malformed custom range never even makes
+    // it to the network.
+    const wc = resolveWordCountSelection(wordCountOption, customMinWords, customMaxWords);
+    if (wordCountOption && wc.error) errors.wordCount = wc.error;
     return errors;
   }
 
@@ -197,6 +256,8 @@ export default function PseoAgentSetup() {
         ({ config, token } = buildDeploymentConfigAndToken(publishMethod, deployForms));
       }
 
+      const { value: wordCountTarget } = resolveWordCountSelection(wordCountOption, customMinWords, customMaxWords);
+
       const result = await analyzeAndRunPseo({
         websiteUrl: websiteUrl.trim(),
         companyName: companyName.trim(),
@@ -208,6 +269,7 @@ export default function PseoAgentSetup() {
         aiProvider,
         aiModel,
         resourcePageUrl: resourcePageUrl.trim() || undefined,
+        wordCountTarget,
       });
       if (!result?.project?.id) throw new Error('Analysis started but no project was created — check the server logs.');
       setConnectionState('connected');
@@ -468,6 +530,51 @@ export default function PseoAgentSetup() {
                 <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
                   Pages publish one at a time — each one confirmed live before the next starts. If a page fails, it's
                   marked with the reason and the run continues with the rest.
+                </p>
+              </div>
+
+              <div className="border-t border-gray-100 pt-6">
+                <SectionLabel>Word count</SectionLabel>
+                <SegmentedControl
+                  options={WORD_COUNT_OPTIONS}
+                  value={wordCountOption}
+                  onChange={(v) => setWordCountOption(wordCountOption === v ? null : v)}
+                  disabled={submitting}
+                />
+
+                {wordCountOption === 'custom' && (
+                  <div className="grid grid-cols-2 gap-3 mt-3 max-w-xs">
+                    <Field
+                      label="Minimum"
+                      type="number"
+                      inputMode="numeric"
+                      min={100}
+                      max={WORD_COUNT_ABSOLUTE_MAX}
+                      step={1}
+                      placeholder="800"
+                      value={customMinWords}
+                      onChange={(e) => setCustomMinWords(e.target.value)}
+                      disabled={submitting}
+                    />
+                    <Field
+                      label="Maximum"
+                      type="number"
+                      inputMode="numeric"
+                      min={100}
+                      max={WORD_COUNT_ABSOLUTE_MAX}
+                      step={1}
+                      placeholder="4000"
+                      value={customMaxWords}
+                      onChange={(e) => setCustomMaxWords(e.target.value)}
+                      disabled={submitting}
+                    />
+                  </div>
+                )}
+                <InlineError>{fieldErrors.wordCount}</InlineError>
+                <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
+                  {wordCountOption
+                    ? 'A target range for each generated page — not an exact word-count promise.'
+                    : `Defaults to a concise ~1,000–1,200 words per page. Maximum allowed: ${WORD_COUNT_ABSOLUTE_MAX.toLocaleString()} words.`}
                 </p>
               </div>
 
