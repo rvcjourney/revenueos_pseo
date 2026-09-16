@@ -3,6 +3,7 @@ import { GITHUB_API, githubHeaders, runExclusiveForProject } from '../lib/github
 import { deployViaVpsService, checkLive } from '../lib/deploy.js';
 import { extractBalancedArrayFrom } from './readSite.js';
 import { isStopRequested } from './runCancellation.js';
+import { computeSlugPaths } from './renderPage.js';
 
 const LOG = '[pseo:publish]';
 const BRANCH = 'main';
@@ -109,11 +110,27 @@ async function updateBranchRef(org, repoName, branch, commitSha, headers) {
 // can end up corrupted or with a lost push). Caller is responsible for
 // serializing this via runExclusiveForProject if the repo could be mutated
 // concurrently by something else — this function itself has no locking.
+//
+// Each entry in `files` is either `{ path, content }` (create/update — every
+// existing call site's exact original shape, unchanged) or `{ path, delete:
+// true }` (delete feature) — a tree entry with `sha: null` for an existing
+// path is the GitHub Git Data API's own documented way to remove that path
+// from the resulting tree when building against a `base_tree` (confirmed
+// against GitHub's API docs, not guessed); no blob is created for a delete
+// entry at all, since there's nothing to upload. Mixing create/update and
+// delete entries in the same call is exactly what the delete feature needs
+// (e.g. update the posts array AND delete the page's own .tsx file in one
+// commit) — both go into the same tree/commit, so a page's removal is one
+// atomic operation, never a partial state visible between two commits.
 export async function commitFilesToRepo(org, repoName, branch, files, message, headers = githubHeaders()) {
   const headSha = await getBranchHeadSha(org, repoName, branch, headers);
   const baseTreeSha = await getCommitTreeSha(org, repoName, headSha, headers);
   const treeEntries = [];
   for (const file of files) {
+    if (file.delete) {
+      treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha: null });
+      continue;
+    }
     const blobSha = await createBlob(org, repoName, file.content, headers);
     treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha: blobSha });
   }
@@ -404,6 +421,48 @@ export async function injectPostIntoPostsArray({ org, repoName, ref, blogStructu
   return arrayFileText.slice(0, arrayStartIdx) + rebuiltArrayText + arrayFileText.slice(arrayEndIdx);
 }
 
+// The inverse of injectPostIntoPostsArray() above — removes exactly the
+// item whose slug field matches `slugValue`, by the same exact-name lookup
+// (never a fuzzy/text-similarity match, per the delete feature's own "scoped
+// to the exact entry/slug" requirement). Reuses the exact same array-
+// locating/splitting/formatting primitives as the insert path, so removal
+// can never drift out of sync with how insertion actually shapes this
+// array. Returns `{ fileText, filePath, removed: false }` — file text
+// UNCHANGED — when no item with this slug is found, which is a normal,
+// idempotent "already removed" outcome (delete feature's own idempotency
+// requirement), not an error; the caller decides whether "nothing to
+// remove" should still count as success.
+export async function removePostFromPostsArray({ org, repoName, ref, blogStructure, slugValue, headers = githubHeaders() }) {
+  const { listingPagePath, postsArrayFilePath, postsArrayName, postFields } = blogStructure;
+  const arrayFilePath = postsArrayFilePath || listingPagePath;
+  const arrayFileText = await fetchFileText(org, repoName, ref, arrayFilePath, headers);
+
+  const declRe = new RegExp(`\\b(?:const|let|var)\\s+${escapeRegExp(postsArrayName)}\\s*(?::[^=]+)?=\\s*\\[`);
+  const declMatch = declRe.exec(arrayFileText);
+  if (!declMatch) throw new Error(`could not find a "${postsArrayName}" array declaration in ${arrayFilePath}`);
+
+  const arrayStartIdx = declMatch.index + declMatch[0].length - 1;
+  const arrayText = extractBalancedArrayFrom(arrayFileText, arrayStartIdx);
+  if (!arrayText) throw new Error(`could not bracket-match the "${postsArrayName}" array in ${arrayFilePath}`);
+  const arrayEndIdx = arrayStartIdx + arrayText.length;
+
+  const items = splitTopLevelArrayItems(arrayText.slice(1, -1));
+  const { itemIndent, closingIndent } = detectArrayFormatting(arrayText);
+  const slugField = postFields.find((f) => f.toLowerCase() === 'slug') || 'slug';
+
+  const existingIdx = items.findIndex((itemText) => unquoteString(extractFieldRaw(itemText, slugField)) === slugValue);
+  if (existingIdx === -1) {
+    console.log(`${LOG} posts-array removal — no entry for slug "${slugValue}" in ${arrayFilePath} (already removed, or never had one)`);
+    return { fileText: arrayFileText, filePath: arrayFilePath, removed: false };
+  }
+
+  const newItems = items.filter((_, i) => i !== existingIdx);
+  const rebuiltArrayText = newItems.length ? `[\n${newItems.map((t) => `${itemIndent}${t},`).join('\n')}\n${closingIndent}]` : '[]';
+  const fileText = arrayFileText.slice(0, arrayStartIdx) + rebuiltArrayText + arrayFileText.slice(arrayEndIdx);
+  console.log(`${LOG} posts-array removal — removed entry for slug "${slugValue}" (was item ${existingIdx}) from ${arrayFilePath}`);
+  return { fileText, filePath: arrayFilePath, removed: true };
+}
+
 // Anchored to the last existing page import — inserts right after it.
 // Convention-agnostic on purpose: confirmed directly that different real
 // sites use different import prefixes for the exact same "./pages/" folder —
@@ -580,6 +639,216 @@ export function insertOrReplaceRoute(appTsxText, { routePath, componentName, bef
   const lineStart = appTsxText.lastIndexOf('\n', match.index) + 1;
   const indent = appTsxText.slice(lineStart, match.index); // match the anchor's own indentation
   return `${appTsxText.slice(0, lineStart)}${indent}${newRouteLine}\n${appTsxText.slice(lineStart)}`;
+}
+
+// The inverse of insertPageImport()/insertOrReplaceRoute() above — removes
+// exactly the `<Route path="X" component={Y} />` line PSEO-generated pages
+// are always registered as (both insertOrReplaceRoute() call shapes in this
+// file only ever produce this self-closing form, regardless of what shape
+// the SITE's own pre-existing routes use — see that function's own
+// `newRouteLine`), plus the matching `import Y from '...'` line, but ONLY
+// when Y is not referenced anywhere else in the file afterward (a
+// PSEO-generated component is only ever imported/used once, so this should
+// always be true in practice — checked anyway as a defensive, costs-nothing
+// safety net against ever leaving a broken import behind).
+//
+// Matches on BOTH routePath AND componentName TOGETHER — never routePath
+// alone — this is the concrete "verify the artifact belongs to the exact
+// entry before deleting" requirement: a route can only be removed if its
+// path AND its component both match what this specific entry actually
+// published, never a fuzzy/path-only match that could accidentally target
+// an unrelated route that happens to share a path (should never occur in
+// practice — paths are unique — but costs nothing to also check).
+//
+// Idempotent: returns the text UNCHANGED (routeRemoved: false) if no
+// matching route is found at all — a normal "already removed" outcome, not
+// an error; the caller (removePageFromRepo() below) treats this the same
+// way removePostFromPostsArray()'s own "not found" case is treated.
+export function removeRouteAndImport(appTsxText, { routePath, componentName }) {
+  const routeRe = new RegExp(`[ \\t]*<Route\\s+path=["']${escapeRegExp(routePath)}["']\\s+component=\\{${escapeRegExp(componentName)}\\}\\s*/>\\n?`);
+  const routeMatch = routeRe.exec(appTsxText);
+  if (!routeMatch) {
+    return { text: appTsxText, routeRemoved: false, importRemoved: false };
+  }
+  let updated = appTsxText.slice(0, routeMatch.index) + appTsxText.slice(routeMatch.index + routeMatch[0].length);
+
+  // The "still referenced elsewhere" check MUST run against the text with
+  // the import line ITSELF already excluded — confirmed a real bug via a
+  // real test fixture: this codebase's own `@/pages/<ComponentName>` import
+  // convention means the import line's own module-path STRING contains the
+  // component name as a \b-bounded word (e.g. 'BestCncMachiningPage' inside
+  // "@/pages/BestCncMachiningPage"), which a naive "is this word anywhere
+  // in the text" check matches against ITSELF every time — meaning the
+  // import would never be considered safe to remove, for virtually every
+  // real page. Locate the import line first, then check for a reference in
+  // everything BUT that line.
+  const importRe = new RegExp(`^import\\s+${escapeRegExp(componentName)}\\s+from\\s+['"][^'"]+['"];?[ \\t]*\\n?`, 'm');
+  const importMatch = importRe.exec(updated);
+
+  let importRemoved = false;
+  if (importMatch) {
+    const textWithoutImportLine = updated.slice(0, importMatch.index) + updated.slice(importMatch.index + importMatch[0].length);
+    const stillReferenced = new RegExp(`\\b${escapeRegExp(componentName)}\\b`).test(textWithoutImportLine);
+    if (!stillReferenced) {
+      updated = textWithoutImportLine;
+      importRemoved = true;
+    } else {
+      console.warn(`${LOG} removeRouteAndImport — "${componentName}" is still referenced elsewhere in the routing file after removing its route; leaving its import statement in place`);
+    }
+  }
+
+  return { text: updated, routeRemoved: true, importRemoved };
+}
+
+// ==== Permanent delete (Feature 1) ====
+// The inverse of publishPage()'s own two branches below — removes exactly
+// the artifacts THIS entry actually has, scoped strictly to its recorded
+// entry.page_path (the DB's own record of the exact route it was published
+// at — NEVER re-derived from entry.keyword, which could have drifted since
+// publish, and never a fuzzy/text match). Both artifact classes an entry
+// might have — a smart-routed page+route+posts-array entry, AND/OR a stale
+// standalone pseo-pages/<slug>.html file + manifest entry left over from an
+// earlier publish attempt before smart-routing worked for this repo — are
+// checked and removed independently; an entry missing one of the two is a
+// normal, common outcome (most entries only ever had one shape), not an
+// error. Every removal step degrades to "nothing found here" rather than
+// throwing, so retrying an already-completed (or partially-completed)
+// delete is always safe.
+//
+// Shared by removePageFromRepo() below (internal LPB projects, this app's
+// own central token) and publishers/githubTargetPublisher.js's
+// removePageFromGithubTarget() (external connected-target projects, that
+// target's own token) — same "one implementation, parameterized by
+// org/repo/headers" reuse pattern publishPage()/tryPublishIntoSiteRouting()
+// already established for the INSERT side of this same logic, so removal
+// can never drift out of sync between the two publish paths.
+//
+// `lockKey` is passed in BY THE CALLER, never computed here — it MUST be
+// the exact same runExclusiveForProject() key that path's own PUBLISH
+// function already uses for this repo (project.id for the internal path,
+// `external-target:${owner}/${repo}` for the external one), or a delete and
+// a concurrent publish to the same repo could race each other under two
+// different lock namespaces and both proceed at once — exactly what this
+// locking exists to prevent.
+export async function removePageArtifacts({ org, repoName, branch, headers, entry, siteProfile, lockKey }) {
+  const slugValue = (entry?.page_path || '').replace(/^\//, '');
+  if (!slugValue) {
+    // Never published (or page_path was never recorded) — nothing external
+    // to remove. Not an error: a candidate that never published has nothing
+    // outside this app's own database to clean up.
+    return { attempted: false, removed: [], notFound: [], reason: 'entry has no recorded page_path — never published' };
+  }
+
+  const removed = [];
+  const notFound = [];
+  const filesToCommit = [];
+
+  // --- Smart-routed artifacts (page component + route/import + posts-array
+  // entry) — only attempted if this site's routing file is known; otherwise
+  // there is nothing of this shape to look for. ---
+  const routingFilePath = siteProfile?.routingFile;
+  if (routingFilePath) {
+    const currentAppTsx = await fetchFileText(org, repoName, branch, routingFilePath, headers);
+    const { componentName, filePath: pageFilePath } = computeSlugPaths(siteProfile, slugValue);
+
+    const { text: updatedAppTsx, routeRemoved } = removeRouteAndImport(currentAppTsx, {
+      routePath: entry.page_path,
+      componentName,
+    });
+
+    if (routeRemoved) {
+      filesToCommit.push({ path: routingFilePath, content: updatedAppTsx });
+      filesToCommit.push({ path: pageFilePath, delete: true });
+      removed.push(`route "${entry.page_path}" + import + page component (${pageFilePath})`);
+    } else {
+      notFound.push(`route "${entry.page_path}" in ${routingFilePath}`);
+    }
+
+    // Posts-array entry — only if this site actually has a detected blog
+    // section at all (a site with none never has one to remove from).
+    if (siteProfile?.blogStructure?.detected) {
+      const {
+        fileText: updatedListing,
+        filePath: arrayFilePath,
+        removed: postRemoved,
+      } = await removePostFromPostsArray({ org, repoName, ref: branch, blogStructure: siteProfile.blogStructure, slugValue, headers });
+      if (postRemoved) {
+        filesToCommit.push({ path: arrayFilePath, content: updatedListing });
+        removed.push(`posts-array entry (${arrayFilePath})`);
+      } else {
+        notFound.push(`posts-array entry for slug "${slugValue}"`);
+      }
+    }
+  } else {
+    notFound.push('routing file location unknown for this site — could not check for a smart-routed page');
+  }
+
+  // --- Fallback static artifact (pseo-pages/<slug>.html + manifest entry)
+  // — checked independently and UNCONDITIONALLY (never gated on whether the
+  // smart-routed artifacts above were found), since an entry can have BOTH
+  // a stale fallback from an earlier publish attempt AND a newer
+  // smart-routed page for the same slug — both must be removed for the
+  // delete to be complete, exactly the "account for the situation where
+  // both old fallback and newer smart-routing artifacts exist" requirement.
+  const fallbackPath = `pseo-pages/${slugValue}.html`;
+  let fallbackExists = true;
+  try {
+    await fetchFileText(org, repoName, branch, fallbackPath, headers);
+  } catch {
+    fallbackExists = false;
+  }
+  if (fallbackExists) {
+    filesToCommit.push({ path: fallbackPath, delete: true });
+    removed.push(`fallback file (${fallbackPath})`);
+
+    const manifestPath = 'pseo-pages/index.json';
+    try {
+      const manifestText = await fetchFileText(org, repoName, branch, manifestPath, headers);
+      const manifest = JSON.parse(manifestText);
+      if (Array.isArray(manifest)) {
+        const filtered = manifest.filter((m) => m?.slug !== slugValue);
+        if (filtered.length !== manifest.length) {
+          filesToCommit.push({ path: manifestPath, content: JSON.stringify(filtered, null, 2) });
+          removed.push(`manifest entry (${manifestPath})`);
+        }
+      }
+    } catch (err) {
+      // Non-fatal — the fallback FILE itself is still deleted above, which
+      // is the artifact that actually matters for "is this page still
+      // reachable." A manifest that lists one now-nonexistent page is a
+      // cosmetic bookkeeping gap, not a broken/live page.
+      console.warn(`${LOG} could not update ${manifestPath} while removing the fallback artifact for "${slugValue}" — the manifest may now list a page that no longer exists: ${err.message}`);
+    }
+  } else {
+    notFound.push(`fallback file (${fallbackPath})`);
+  }
+
+  if (!filesToCommit.length) {
+    // Nothing to remove anywhere — either already deleted (a safe,
+    // idempotent retry) or this entry was never actually committed to this
+    // repo at all.
+    return { attempted: true, removed: [], notFound, reason: 'no matching artifacts found in the repo (already removed, or never published here)' };
+  }
+
+  const commitMessage = `pseo: delete "${entry?.keyword || slugValue}" (${entry.page_path})`;
+  const commitSha = await runExclusiveForProject(lockKey, () => commitFilesToRepo(org, repoName, branch, filesToCommit, commitMessage, headers));
+
+  console.log(`${LOG} delete commit pushed — sha=${commitSha} removed=[${removed.join('; ')}]`);
+  return { attempted: true, removed, notFound, commitSha };
+}
+
+// Internal-LPB-project entry point for removePageArtifacts() above —
+// resolves org/repoName from project.github_repo and this app's own
+// central token, and uses the SAME runExclusiveForProject() lock key
+// (project.id) publishPage() itself already uses for this repo.
+export async function removePageFromRepo({ project, entry, siteProfile }) {
+  if (!project?.github_repo) {
+    throw new Error('[fetch repo files] project has no github_repo — nothing to remove from GitHub');
+  }
+  const slashIdx = project.github_repo.indexOf('/');
+  const org = project.github_repo.slice(0, slashIdx);
+  const repoName = project.github_repo.slice(slashIdx + 1);
+  return removePageArtifacts({ org, repoName, branch: BRANCH, headers: githubHeaders(), entry, siteProfile, lockKey: project.id });
 }
 
 // Takes step 6's rendered .tsx output and gets it live. Two paths, chosen by

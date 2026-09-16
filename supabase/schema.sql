@@ -368,3 +368,16 @@ create table if not exists lpb_pseo_contact_requests (
   created_at timestamptz not null default now()
 );
 create index if not exists lpb_pseo_contact_requests_created_at_idx on lpb_pseo_contact_requests (created_at desc);
+
+-- Word-count-selector feature — the user's chosen target page length for
+-- this entry, e.g. {"min": 1800, "max": 2500}. Nullable and additive:
+-- absent/null means exactly the original hardcoded default behavior
+-- (contentWriter.js's DEFAULT_RANGE, 1000-1200 words) — no migration is
+-- needed for any existing row, and no code path requires this to be set.
+-- Validated server-side at write time (server/pseo/wordCountTarget.js's
+-- validateWordCountTarget() — positive integers, min < max, max <= 4000)
+-- before ever reaching this column; the column itself carries no CHECK
+-- constraint, same prose-only-validation convention as every other
+-- structured jsonb/status column in this file (application code is the
+-- single source of truth for validity, not the schema).
+alter table lpb_pseo_entries add column if not exists word_count_target jsonb;

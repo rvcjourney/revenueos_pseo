@@ -16,12 +16,16 @@ import {
   Square,
   PenLine,
   PauseCircle,
+  Trash2,
+  Sparkles,
 } from 'lucide-react';
 import {
   fetchAutoRunStatus,
   fetchPseoPreview,
   fetchPublishTargets,
   publishPseoEntry,
+  regeneratePseoEntry,
+  deletePseoEntryPermanent,
   stopPseoRun,
   resumeAutoRunPseo,
 } from '../../api.js';
@@ -151,8 +155,28 @@ function resumeActionLabel(entry) {
 // attempt) and isn't currently mid-flight itself.
 const RESUMABLE_STATUSES = new Set(['generated', 'committed', 'verification_failed', 'stopped', 'failed']);
 
-function EntryRow({ entry, projectId, index, onRetry, retrying, retryError, onStop, stopping, expanded, onToggleExpand }) {
+function EntryRow({
+  entry,
+  projectId,
+  index,
+  onRetry,
+  retrying,
+  retryError,
+  onStop,
+  stopping,
+  expanded,
+  onToggleExpand,
+  onRegenerate,
+  regenerating,
+  regenerateError,
+  onDelete,
+  deleting,
+  deleteError,
+}) {
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [deleteConfirming, setDeleteConfirming] = useState(false);
+  const [regenerateOpen, setRegenerateOpen] = useState(false);
+  const [feedback, setFeedback] = useState('');
   const meta = STATUS_META[entry.generation_status] || STATUS_META.idle;
   const Icon = meta.Icon;
   const canPreview = PREVIEWABLE_STATUSES.has(entry.generation_status);
@@ -262,6 +286,36 @@ function EntryRow({ entry, projectId, index, onRetry, retrying, retryError, onSt
             <RotateCcw className={`w-3.5 h-3.5 ${retrying ? 'animate-spin' : ''}`} /> {retrying ? 'Working…' : resumeActionLabel(entry)}
           </button>
         )}
+        {entry.generated_content && !isActive && !regenerateOpen && (
+          <button
+            type="button"
+            disabled={regenerating}
+            onClick={() => setRegenerateOpen(true)}
+            className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700 disabled:opacity-50"
+          >
+            <Sparkles className="w-3.5 h-3.5" /> Regenerate
+          </button>
+        )}
+        {!isActive && !deleteConfirming && (
+          <button
+            type="button"
+            onClick={() => setDeleteConfirming(true)}
+            className="inline-flex items-center gap-1 text-xs font-medium text-gray-400 hover:text-red-600"
+          >
+            <Trash2 className="w-3.5 h-3.5" /> Delete
+          </button>
+        )}
+        {deleteConfirming && (
+          <span className="inline-flex items-center gap-2 text-xs">
+            <span className="text-gray-500">Delete permanently?</span>
+            <button type="button" disabled={deleting} onClick={onDelete} className="font-medium text-red-600 hover:underline disabled:opacity-50">
+              {deleting ? 'Deleting…' : 'Yes, delete'}
+            </button>
+            <button type="button" onClick={() => setDeleteConfirming(false)} className="text-gray-500 hover:underline">
+              Cancel
+            </button>
+          </span>
+        )}
         {hasNotes && (
           <button
             type="button"
@@ -296,6 +350,40 @@ function EntryRow({ entry, projectId, index, onRetry, retrying, retryError, onSt
         </div>
       )}
 
+      {regenerateOpen && (
+        <div className="mt-3 p-3 rounded-lg border border-gray-200 bg-gray-50 space-y-2">
+          <label className="block text-xs font-medium text-gray-700">What should be different this time?</label>
+          <textarea
+            rows={2}
+            disabled={regenerating}
+            placeholder="Optional — leave blank and PSEO Agent will identify weaknesses from the previous page automatically."
+            value={feedback}
+            onChange={(e) => setFeedback(e.target.value)}
+            className="w-full rounded-[6px] border-gray-200 text-sm text-gray-900 placeholder:text-gray-400 focus:border-blue-500 focus:ring-blue-500 disabled:bg-gray-50 disabled:text-gray-400"
+          />
+          <div className="flex items-center gap-3">
+            <Button
+              size="sm"
+              loading={regenerating}
+              onClick={() => {
+                onRegenerate(feedback);
+                setFeedback('');
+              }}
+            >
+              Regenerate page
+            </Button>
+            <Button variant="secondary" size="sm" disabled={regenerating} onClick={() => { setRegenerateOpen(false); setFeedback(''); }}>
+              Cancel
+            </Button>
+            {regenerating && (
+              <span className="text-xs text-gray-500">Regenerating… this can take a few minutes. The current live page stays up until it succeeds.</span>
+            )}
+          </div>
+        </div>
+      )}
+      {regenerateError && <p className="text-xs text-red-600 mt-2 break-words">{regenerateError}</p>}
+      {deleteError && <p className="text-xs text-red-600 mt-2 break-words">{deleteError}</p>}
+
       {previewOpen && <PreviewModal entryId={entry.id} keyword={entry.keyword} onClose={() => setPreviewOpen(false)} />}
     </div>
   );
@@ -312,6 +400,10 @@ export default function PseoAgentRun() {
   const [expandedIds, setExpandedIds] = useState(new Set());
   const [retryingId, setRetryingId] = useState(null);
   const [retryErrors, setRetryErrors] = useState({});
+  const [regeneratingId, setRegeneratingId] = useState(null);
+  const [regenerateErrors, setRegenerateErrors] = useState({});
+  const [deletingId, setDeletingId] = useState(null);
+  const [deleteErrors, setDeleteErrors] = useState({});
   const [stoppingId, setStoppingId] = useState(null); // a specific entry's own Stop button
   const [stoppingRun, setStoppingRun] = useState(false); // the page-level Stop button
   const [resuming, setResuming] = useState(false);
@@ -378,6 +470,52 @@ export default function PseoAgentRun() {
     } finally {
       setRetryingId(null);
       load();
+    }
+  }
+
+  // Regenerate feature — same entry id/keyword throughout, never a second
+  // entry. The server always analyzes the previous page automatically and
+  // combines that with `feedback` when it's a non-blank string (never a
+  // replacement for the automatic analysis). A thrown error here means the
+  // previous, already-live page was left completely untouched — this page's
+  // own polling (`load()`) will keep reflecting whatever's actually true
+  // server-side either way.
+  async function handleRegenerate(entry, feedback) {
+    setRegeneratingId(entry.id);
+    setRegenerateErrors((prev) => {
+      const next = { ...prev };
+      delete next[entry.id];
+      return next;
+    });
+    try {
+      await regeneratePseoEntry(projectId, entry.id, feedback);
+    } catch (err) {
+      setRegenerateErrors((prev) => ({ ...prev, [entry.id]: err.message }));
+    } finally {
+      setRegeneratingId(null);
+      load();
+    }
+  }
+
+  // Delete feature — permanently removes the entry from every system PSEO
+  // Agent controls. No local list-splicing needed here: GET
+  // /auto-run-status/:projectId already excludes a soft-deleted entry
+  // (generation_status='deleted') server-side, so the next load() simply
+  // stops including it.
+  async function handleDelete(entry) {
+    setDeletingId(entry.id);
+    setDeleteErrors((prev) => {
+      const next = { ...prev };
+      delete next[entry.id];
+      return next;
+    });
+    try {
+      await deletePseoEntryPermanent(entry.id);
+      await load();
+    } catch (err) {
+      setDeleteErrors((prev) => ({ ...prev, [entry.id]: err.message }));
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -626,6 +764,12 @@ export default function PseoAgentRun() {
                     stopping={stoppingId === entry.id}
                     expanded={expandedIds.has(entry.id)}
                     onToggleExpand={() => toggleExpanded(entry.id)}
+                    onRegenerate={(feedback) => handleRegenerate(entry, feedback)}
+                    regenerating={regeneratingId === entry.id}
+                    regenerateError={regenerateErrors[entry.id]}
+                    onDelete={() => handleDelete(entry)}
+                    deleting={deletingId === entry.id}
+                    deleteError={deleteErrors[entry.id]}
                   />
                 ))}
               </div>

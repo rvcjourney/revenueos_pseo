@@ -13,6 +13,8 @@ import {
   Rocket,
   CheckCircle2,
   Square,
+  Trash2,
+  Sparkles,
 } from 'lucide-react';
 import {
   fetchProjects,
@@ -21,6 +23,8 @@ import {
   updatePseoEntry,
   bulkUpdatePseoEntries,
   publishPseoEntry,
+  regeneratePseoEntry,
+  deletePseoEntryPermanent,
   stopPseoRun,
   uploadPseoKeywords,
   fetchPseoSchedule,
@@ -128,8 +132,22 @@ function PseoEntryRow({
   publishDisabled,
   onStop,
   stopping,
+  onRegenerate,
+  regenerating,
+  regenerateError,
+  onDelete,
+  deleting,
+  deleteError,
 }) {
   const [draft, setDraft] = useState(EMPTY_DRAFT);
+  // Both pure UI toggles, local to this row — unlike editingId/publishingId
+  // above (lifted to the parent so only ONE row can be in that state across
+  // the whole plan at a time), showing a delete confirm or a regenerate
+  // feedback box on more than one row simultaneously is harmless, so there's
+  // no reason to coordinate it globally.
+  const [deleteConfirming, setDeleteConfirming] = useState(false);
+  const [regenerateOpen, setRegenerateOpen] = useState(false);
+  const [feedback, setFeedback] = useState('');
 
   useEffect(() => {
     if (editing) setDraft({ ...EMPTY_DRAFT, ...entry });
@@ -214,6 +232,26 @@ function PseoEntryRow({
         <button type="button" onClick={onStartEdit} className="text-gray-400 hover:text-gray-600 shrink-0">
           <Pencil className="w-4 h-4" />
         </button>
+        {!deleteConfirming ? (
+          <button
+            type="button"
+            onClick={() => setDeleteConfirming(true)}
+            title="Delete page"
+            className="text-gray-400 hover:text-red-600 shrink-0"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        ) : (
+          <span className="flex items-center gap-2 text-xs shrink-0">
+            <span className="text-gray-500 hidden sm:inline">Delete permanently?</span>
+            <button type="button" onClick={onDelete} disabled={deleting} className="text-red-600 font-medium hover:underline">
+              {deleting ? 'Deleting…' : 'Yes, delete'}
+            </button>
+            <button type="button" onClick={() => setDeleteConfirming(false)} className="text-gray-500 hover:underline">
+              Cancel
+            </button>
+          </span>
+        )}
       </div>
       {expanded && (
         <div className="mt-3 ml-10 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -266,6 +304,18 @@ function PseoEntryRow({
         >
           {entry.status === 'published' ? 'Re-publish' : 'Publish'}
         </Button>
+        {/* Regenerate — only meaningful once there's already-generated
+            content to improve on; a not-yet-generated entry just uses
+            Publish for its first attempt. Opens an inline, optional feedback
+            box rather than regenerating immediately on click — the user
+            gets a chance to say what should be different, but a blank
+            submission is fully supported (the server analyzes the previous
+            page automatically either way). */}
+        {entry.generated_content && !regenerateOpen && (
+          <Button variant="secondary" size="md" disabled={regenerating} onClick={() => setRegenerateOpen(true)}>
+            <Sparkles className="w-3.5 h-3.5" /> Regenerate
+          </Button>
+        )}
         {publishing && (
           <>
             <Button variant="danger" size="md" loading={stopping} onClick={onStop}>
@@ -277,7 +327,52 @@ function PseoEntryRow({
           </>
         )}
       </div>
+      {regenerateOpen && (
+        <div className="mt-2 ml-10 p-3 rounded-lg border border-gray-200 bg-gray-50 space-y-2">
+          <Field
+            as="textarea"
+            rows={2}
+            label="What should be different this time?"
+            helperText="Optional — leave blank and PSEO Agent will identify weaknesses from the previous page automatically."
+            placeholder="e.g. Make the CTA more direct, add more pricing detail…"
+            value={feedback}
+            onChange={(e) => setFeedback(e.target.value)}
+            disabled={regenerating}
+          />
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              loading={regenerating}
+              onClick={() => {
+                onRegenerate(feedback);
+                setFeedback('');
+              }}
+            >
+              Regenerate page
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={regenerating}
+              onClick={() => {
+                setRegenerateOpen(false);
+                setFeedback('');
+              }}
+            >
+              Cancel
+            </Button>
+          </div>
+          {regenerating && (
+            <p className="text-xs text-gray-500">
+              Regenerating… this can take a few minutes since it writes genuinely new content. The current live page stays
+              up until the new version passes validation and publishes successfully.
+            </p>
+          )}
+        </div>
+      )}
       {publishError && <p className="ml-10 mt-1 text-xs text-red-600">{publishError}</p>}
+      {regenerateError && <p className="ml-10 mt-1 text-xs text-red-600">{regenerateError}</p>}
+      {deleteError && <p className="ml-10 mt-1 text-xs text-red-600">{deleteError}</p>}
     </div>
   );
 }
@@ -296,6 +391,10 @@ export default function PseoPlan() {
   const [bulkSaving, setBulkSaving] = useState(false);
   const [publishingId, setPublishingId] = useState(null);
   const [publishErrors, setPublishErrors] = useState({}); // { [entryId]: message }
+  const [regeneratingId, setRegeneratingId] = useState(null);
+  const [regenerateErrors, setRegenerateErrors] = useState({}); // { [entryId]: message }
+  const [deletingId, setDeletingId] = useState(null);
+  const [deleteErrors, setDeleteErrors] = useState({}); // { [entryId]: message }
   const [batchPublishing, setBatchPublishing] = useState(false);
   const [batchPlanId, setBatchPlanId] = useState(null); // which plan's "Publish selected" is running, for that button's own progress label
   const [batchProgress, setBatchProgress] = useState({ done: 0, total: 0 });
@@ -344,6 +443,14 @@ export default function PseoPlan() {
           : plan
       )
     );
+  }
+
+  // Delete feature — removes the entry from local state entirely (unlike
+  // replaceEntry(), which updates one in place) once the server confirms it
+  // was permanently removed, so a deleted page never leaves a stale card
+  // visible in the UI.
+  function removeEntry(entryId) {
+    setPlans((prev) => prev.map((plan) => ({ ...plan, entries: plan.entries.filter((e) => e.id !== entryId) })));
   }
 
   function replaceEntries(updatedList) {
@@ -533,6 +640,69 @@ export default function PseoPlan() {
       setPublishErrors((prev) => ({ ...prev, [entryId || 'batch']: err.message }));
     } finally {
       setStoppingId(null);
+    }
+  }
+
+  // Regenerate feature — same entry id throughout (never creates a second
+  // entry for the same keyword); the server's own POST /regenerate always
+  // analyzes the previous page automatically and, if `feedback` is a
+  // non-blank string, combines it with that analysis (never a replacement
+  // for it). The old live page/artifacts stay untouched until the new
+  // content passes validation and publishes successfully — if this throws,
+  // the entry in local state is simply never updated, so the UI keeps
+  // showing exactly what was live before the attempt.
+  async function handleRegenerate(entry, feedback) {
+    setRegeneratingId(entry.id);
+    setRegenerateErrors((prev) => {
+      const next = { ...prev };
+      delete next[entry.id];
+      return next;
+    });
+    try {
+      const result = await regeneratePseoEntry(id, entry.id, feedback);
+      const isLive = result.live !== false;
+      // The regenerated content itself isn't returned by this endpoint (only
+      // the publish result) — `generated_content` is left as whatever's
+      // already on `entry` here; the next full data refresh (or opening the
+      // page editor) picks up the real new content from the database.
+      replaceEntry({
+        ...entry,
+        status: isLive ? 'published' : entry.status,
+        live_url: isLive ? result.liveUrl : entry.live_url,
+        page_path: result.routePath || result.filePath || entry.page_path,
+      });
+      if (!isLive && result.committed) {
+        setRegenerateErrors((prev) => ({
+          ...prev,
+          [entry.id]: `Committed a regenerated version, but it couldn't be confirmed live yet${result.verify?.detail ? ` — ${result.verify.detail}` : ''}. It may still be deploying.`,
+        }));
+      }
+    } catch (err) {
+      // The previous page/entry was never touched by a thrown regeneration
+      // failure (the server's own safety order) — only the error is shown.
+      setRegenerateErrors((prev) => ({ ...prev, [entry.id]: err.message }));
+    } finally {
+      setRegeneratingId(null);
+    }
+  }
+
+  // Delete feature — permanently removes the entry from every system PSEO
+  // Agent controls. On success, the row disappears from the UI entirely
+  // (removeEntry) rather than being left showing a stale "deleted" state.
+  async function handleDelete(entry) {
+    setDeletingId(entry.id);
+    setDeleteErrors((prev) => {
+      const next = { ...prev };
+      delete next[entry.id];
+      return next;
+    });
+    try {
+      await deletePseoEntryPermanent(entry.id);
+      removeEntry(entry.id);
+    } catch (err) {
+      setDeleteErrors((prev) => ({ ...prev, [entry.id]: err.message }));
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -931,6 +1101,12 @@ export default function PseoPlan() {
                       publishDisabled={batchPublishing && publishingId !== entry.id}
                       onStop={() => handleStop(entry.id)}
                       stopping={stoppingId === entry.id}
+                      onRegenerate={(feedback) => handleRegenerate(entry, feedback)}
+                      regenerating={regeneratingId === entry.id}
+                      regenerateError={regenerateErrors[entry.id]}
+                      onDelete={() => handleDelete(entry)}
+                      deleting={deletingId === entry.id}
+                      deleteError={deleteErrors[entry.id]}
                     />
                   ))}
                 </div>

@@ -300,3 +300,69 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
     message: existingId ? 'Updated the existing WordPress post.' : 'Created a new WordPress post.',
   };
 }
+
+// Permanently deletes a page previously published via this WordPress
+// target. This adapter never stores the created post's numeric id anywhere
+// (deployToWordpressTarget()'s own `deploymentId` is returned but not
+// persisted on lpb_pseo_entries) — so this re-derives it the exact same way
+// deployToWordpressTarget() itself looks up an existing post before
+// deciding create-vs-update: a slug lookup, using the EXACT SAME slug
+// derivation (entry.keyword, falling back to the saved content's own
+// meta.title) that adapter already used when it first created the post.
+export async function deleteFromWordpressTarget({ target, entry, fetchImpl = fetch }) {
+  const config = target.config || {};
+  const password = decryptCredential(target.encrypted_credentials);
+  const LOG = '[pseo:publish:wordpress-target]';
+  const { siteUrl, username } = config;
+  if (!siteUrl || !username) {
+    return { success: false, provider: 'wordpress', message: 'Missing siteUrl/username configuration' };
+  }
+
+  const slug = slugifyForFile(entry?.keyword || entry?.generated_content?.meta?.title || 'page');
+  const headers = { ...authHeader(username, password), 'Content-Type': 'application/json' };
+
+  let existingId = null;
+  try {
+    const { res: lookupRes } = await fetchWithAuth(`${apiBase(siteUrl)}/posts?slug=${encodeURIComponent(slug)}&status=any&context=edit`, {
+      headers,
+      fetchImpl,
+    });
+    if (lookupRes.ok) {
+      const existing = await lookupRes.json();
+      if (Array.isArray(existing) && existing.length) existingId = existing[0].id;
+    }
+  } catch (err) {
+    return { success: false, provider: 'wordpress', message: `Could not look up the post to delete: ${err.message}` };
+  }
+
+  if (existingId == null) {
+    // Idempotent — no post with this slug exists (already deleted, or was
+    // never actually published to WordPress in the first place), not an
+    // error.
+    console.log(`${LOG} delete — no post found for slug "${slug}" (already removed, or never published)`);
+    return { success: true, provider: 'wordpress', removed: false, message: `No WordPress post found for slug "${slug}" — nothing to remove.` };
+  }
+
+  let res;
+  try {
+    // force=true bypasses WordPress's own Trash and deletes permanently —
+    // this is specifically the "permanent delete" the user already
+    // confirmed, not a soft trash a stray cron/plugin could later restore.
+    ({ res } = await fetchWithAuth(`${apiBase(siteUrl)}/posts/${existingId}?force=true`, { method: 'DELETE', headers, fetchImpl }));
+  } catch (err) {
+    return { success: false, provider: 'wordpress', message: `Could not reach ${siteUrl}: ${err.message}` };
+  }
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const errBody = await res.json();
+      if (errBody?.message) detail = errBody.message;
+    } catch {
+      // non-JSON error body — the bare status is all we have
+    }
+    return { success: false, provider: 'wordpress', message: `WordPress rejected the delete request: ${detail}` };
+  }
+
+  console.log(`${LOG} delete — removed post id=${existingId} slug="${slug}"`);
+  return { success: true, provider: 'wordpress', removed: true, message: `Permanently deleted WordPress post id ${existingId} (slug "${slug}").` };
+}

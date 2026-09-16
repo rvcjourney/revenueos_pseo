@@ -2,6 +2,20 @@ import { generateText } from '../lib/aiProvider.js';
 
 const LOG = '[pseo:page-planner]';
 
+// Mirrors contentWriter.js's own DEFAULT_RANGE exactly (1000-1200) — kept as
+// a small, independent local default here rather than importing it, since
+// contentWriter.js doesn't export it and this file only needs it for the
+// prompt's OWN descriptive text (informational, not enforced — the real
+// per-section budget enforcement lives entirely in contentWriter.js). Same
+// small-duplicated-constant convention already used elsewhere in this
+// codebase (e.g. escapeRegExp()/humanizeWords() duplicated between
+// publishPage.js and renderPage.js) rather than a cross-import for two
+// numbers. Used only when no explicit wordCountTarget was resolved for this
+// entry (word-count-selector feature, wordCountTarget.js) — every existing
+// entry with no stored target keeps seeing exactly this same 1,000-1,200
+// text it always has.
+const DEFAULT_WORD_RANGE = { min: 1000, max: 1200 };
+
 function formatExistingPages(existingPages) {
   if (!Array.isArray(existingPages) || !existingPages.length) {
     return 'None found — treat "/" (homepage) as the only guaranteed internal link target.';
@@ -64,7 +78,8 @@ function formatRevisionNotesBlock(revisionNotes) {
   return `\n\nIMPORTANT — this page is being RE-PLANNED after a previous attempt failed quality review. Specifically fix these problems this time:\n${revisionNotes.map((n) => `- ${n}`).join('\n')}\n`;
 }
 
-function buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes, resourceMap }) {
+function buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes, resourceMap, wordCountTarget }) {
+  const { min: wcMin, max: wcMax } = wordCountTarget || DEFAULT_WORD_RANGE;
   return `You are a senior SEO/content strategist producing a detailed page BLUEPRINT — not the final written content — for one page in a company's programmatic SEO (PSEO) campaign. A later step will write the actual page content directly from this blueprint, so be specific and directive, not vague.
 ${formatRevisionNotesBlock(revisionNotes)}
 
@@ -90,7 +105,7 @@ ${formatAvailableResources(resourceMap)}
 Your task: produce a page blueprint that satisfies ALL of the following requirements:
 1. H1 = the primary question: "metaTitle" is not just an SEO title, it is ALSO rendered directly as the page's one and only visible H1 (the renderer displays it verbatim, it does not build a separate H1 from anything else). For an informational/how-to/question-driven page (page type blog/article/guide, or wherever the primary keyword's real search intent is a question), phrase metaTitle as a natural, grammatically correct QUESTION that represents the primary search intent (for example, in the style of "How Should Manufacturers Identify Growth Gaps in Sales?" — illustrative only, never reuse this exact wording, generate it fresh from THIS page's own keyword/topic/audience). Do not force a question mark onto a page whose real intent genuinely isn't a question (e.g. many comparison/landing pages) — a clear, natural non-question title is correct there instead. Never a generic topic label when the intent is genuinely a question. This is a real, enforced requirement for an informational page type, not a stylistic suggestion — a non-question metaTitle on an informational page will fail quality review and be sent back for a mandatory revision.
 2. No standalone opening paragraph: the page goes directly from the H1 (metaTitle) into the first H2 section — never a free-standing intro/lead paragraph sitting between them. "answerFirst" is not used as separate rendered content; ignore it for output purposes (kept only for backward compatibility with older readers of this schema).
-3. Target total length 1,000-1,200 words for the finished page — size the outline's sections (fewer sections, or shorter ones, than a longer page would need) so a writer following it lands in that range. This is a real constraint the next step will hold to, not a suggestion — do not plan an outline that only makes sense at 2,000+ words.
+3. Target total length ${wcMin}-${wcMax} words for the finished page — size the outline's sections (fewer/shorter sections for a smaller target, more/longer ones for a larger target) so a writer following it lands in that range. This is a real constraint the next step will hold to, not a suggestion — do not plan an outline that only makes sense at a substantially different length.
 4. Consistent heading structure: the "outline" array contains ONLY the page's H2 sections, with H3s nested under an H2 where a section needs sub-points. Do NOT include an entry for the H1 in "outline" — the H1 is metaTitle itself (requirement 1 above), handled entirely separately; every outline entry's "level" must be "h2" or "h3", never "h1". Do NOT include an FAQ-shaped entry in "outline" either (e.g. a heading like "Frequently Asked Questions" or "FAQs") — the dedicated "faq" array below (requirement 7) is the ONLY FAQ section this page gets; a second one written into the outline would render as a duplicate FAQ section.
 5. Explicitly mark where the page needs a statistic/data point or a real example/case study, via "dataOrExample" on the relevant outline entries — don't leave this implicit or skip it.
 6. Identify one primaryKeyword and a short list of secondaryKeywords, and make sure outline entries' keyPoints show where they're used naturally (never keyword-stuffed).
@@ -185,10 +200,20 @@ function parseBlueprintJson(text) {
 // never crawls or re-derives it. Omitted/empty behaves exactly as before
 // this feature existed — formatAvailableResources() degrades to "none
 // available" and the prompt instructs resourceCta to stay null.
-export async function planPage({ entry, companyData, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap }) {
-  console.log(`${LOG} starting — keyword="${entry?.keyword}"${revisionNotes?.length ? ` (revision, ${revisionNotes.length} note(s))` : ''}`);
+// `wordCountTarget` (optional, word-count-selector feature) — an
+// already-resolved { min, max, ceiling } object (wordCountTarget.js's
+// resolveWordCountTarget(), called once by getContentForEntry()), or
+// omitted/null to fall back to this file's own DEFAULT_WORD_RANGE text
+// above (only the outline-sizing PROMPT reads `ceiling` at all indirectly
+// via min/max; the hard per-section budget enforcement itself lives in
+// contentWriter.js, not here).
+export async function planPage({ entry, companyData, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap, wordCountTarget }) {
+  console.log(
+    `${LOG} starting — keyword="${entry?.keyword}"${revisionNotes?.length ? ` (revision, ${revisionNotes.length} note(s))` : ''}` +
+      (wordCountTarget ? ` wordCountTarget=${wordCountTarget.min}-${wordCountTarget.max}` : '')
+  );
 
-  const prompt = buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes, resourceMap });
+  const prompt = buildPagePlannerPrompt({ entry, companyData, siteProfile, competitorInsights, revisionNotes, resourceMap, wordCountTarget });
 
   // Streaming, not a non-streaming call — same confirmed-necessary reason as
   // plannerAgent.js: a non-streaming call hangs once the response is long

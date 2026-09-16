@@ -388,3 +388,79 @@ export async function deployToVpsTarget({ target, project, entry, content, siteP
   const token = decryptCredential(target.encrypted_credentials);
   return deployViaWebhook({ config, token, entry, fetchImpl });
 }
+
+// Removes a page previously uploaded via SFTP mode — the same standard SFTP
+// `unlink` primitive as `writeFile`/`stat` above (never remote command
+// execution, same documented boundary this whole file already holds to).
+// Computes the exact same remote file path deployViaSftp() itself wrote to
+// (slugifyForFile(entry.keyword) -> resolveContainedRemoteFile()) — this
+// adapter has no separately stored remote path per entry, so re-deriving it
+// deterministically the same way it was created IS the "exact artifact"
+// this entry actually has, not a guess.
+async function deleteViaSftp({ target, entry, clientFactory }) {
+  const config = target.config || {};
+  const token = decryptCredential(target.encrypted_credentials);
+  const LOG = '[pseo:publish:vps-target]';
+
+  const slug = slugifyForFile(entry?.keyword || 'page');
+  const remoteFile = resolveContainedRemoteFile(config.remotePath, slug);
+  if (!remoteFile) {
+    return { success: false, provider: 'vps', message: 'Computed remote file path escaped the configured remotePath — refusing to delete' };
+  }
+
+  const remove = async () => {
+    let conn;
+    try {
+      conn = await connectSsh({ config, privateKey: token, clientFactory });
+    } catch (err) {
+      throw new Error(`Could not establish SSH connection: ${err.message}`);
+    }
+    try {
+      const sftp = await getSftp(conn);
+      await new Promise((resolve, reject) =>
+        sftp.unlink(remoteFile, (err) => {
+          // A file that's already gone (SSH_FX_NO_SUCH_FILE, code 2) is a
+          // successful, idempotent delete outcome — not an error the caller
+          // needs to see. Different ssh2/OpenSSH builds report this
+          // inconsistently (a numeric .code, or only a "no such file"-style
+          // message), so both are checked.
+          if (err && err.code !== 2 && !/no such file/i.test(err.message || '')) return reject(err);
+          resolve();
+        })
+      );
+    } finally {
+      conn.end();
+    }
+  };
+
+  try {
+    // Same per-target serialization as deployViaSftp() above — a delete and
+    // a concurrent publish to the same VPS target can never race.
+    await runExclusiveForProject(`vps-sftp:${target.id}`, remove);
+  } catch (err) {
+    return { success: false, provider: 'vps', message: `SFTP delete failed: ${err.message}` };
+  }
+
+  console.log(`${LOG} SFTP delete complete — host=${config.sshHost} file=${remoteFile}`);
+  return { success: true, provider: 'vps', filePath: remoteFile, message: `Removed ${remoteFile} from ${config.sshHost} via SFTP.` };
+}
+
+// Deletes a page previously published via this VPS target. SFTP mode only —
+// webhook mode has no artifact this app can directly control at all (the
+// user's own deploy endpoint owns that entirely); this returns a clear,
+// honest "not supported here" result (`notControlled: true`) rather than
+// pretending to remove something it has no way to actually reach, matching
+// this feature's own "do not pretend PSEO Agent deleted something it cannot
+// actually control" requirement.
+export async function deleteFromVpsTarget({ target, entry, sshClientFactory = () => new Client() }) {
+  const config = target.config || {};
+  if (!config.sshHost) {
+    return {
+      success: false,
+      provider: 'vps',
+      notControlled: true,
+      message: 'This VPS target uses webhook mode — PSEO Agent has no direct way to remove a previously-published file through a user-run deploy endpoint. Remove it manually on the target server if needed.',
+    };
+  }
+  return deleteViaSftp({ target, entry, clientFactory: sshClientFactory });
+}

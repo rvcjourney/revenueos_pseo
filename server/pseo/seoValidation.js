@@ -126,7 +126,14 @@ const FAQ_HEADING_RE = /frequently asked questions|^faqs?$/i;
 // phrasing that a false positive on genuine marketing copy is very unlikely.
 const EDITORIAL_INSTRUCTION_RE = /\bbefore publication\b|\brequire review by\b|\bprovide this (?:framework|checklist|guide) as\b|\bfrom the content team\b|\b(?:writer|editor) should\b/i;
 
-function validateQuality({ content }) {
+// `wordCountTarget` (optional, word-count-selector feature) — an
+// already-resolved { min, max, ceiling } object (wordCountTarget.js's
+// resolveWordCountTarget(), resolved once by publishEntry.js from the
+// entry's own stored word_count_target and threaded straight through
+// validatePage() below), or omitted/null to fall back to the original
+// hardcoded 1,000-1,200/1,400 assumption — byte-for-byte the same behavior
+// every entry had before this feature existed.
+function validateQuality({ content, wordCountTarget }) {
   if (!content || typeof content !== 'object') {
     return { score: 0, issues: ['content is missing entirely'], recommendations: [] };
   }
@@ -241,31 +248,49 @@ function validateQuality({ content }) {
   if (totalWords > 0 && totalWords < 300) {
     penalties.push({ message: `content is unusually short (~${totalWords} words) — may be incomplete`, penalty: 10 });
   }
-  // Target is 1,000-1,200 words per page (contentWriter.js's PAGE_TYPE_RANGES/
-  // MAX_TOTAL_WORDS=1400) — pages were confirmed drifting to ~3,000 words
-  // without an enforced upper bound here, so this is a real, scored check,
-  // not just a generation-time hint. A generous buffer above the 1,200
-  // target (1,400, matching the writer's own hard ceiling) avoids penalizing
-  // ordinary variance while still catching genuine overshoot.
+  // Target is the entry's own selected word-count range (word-count-selector
+  // feature — wordCountTarget.js) when one was set, else the original
+  // 1,000-1,200 default. `effectiveMax`/`effectiveCeiling` below are exactly
+  // wordCountTarget.min/max/ceiling when present; the literal fallback
+  // numbers here (1200/1400) reproduce this check's own pre-feature values
+  // for every entry with no explicit target — pages were confirmed drifting
+  // to ~3,000 words without an enforced upper bound here, so this is a real,
+  // scored check, not just a generation-time hint. The ceiling (a generous
+  // buffer above the target max — see wordCountTarget.js's computeCeiling(),
+  // "target max + 200, capped at the absolute 4,000-word limit") avoids
+  // penalizing ordinary variance while still catching genuine overshoot,
+  // whatever range was actually selected.
   //
-  // FIX (real bug, confirmed via live testing): the original penalty here
-  // was capped at Math.min(20, ...) — since `quality` is only 30/100 of the
-  // overall weighted score and the pass threshold is 70, a 20-point quality
-  // hit (score 100->80) can NEVER fail validation on its own, no matter how
-  // far over target a page runs. A live-tested page at wordCountEstimate=2452
-  // (roughly double the 1,200-word ceiling) still reached `committed`/
-  // published with this cap in place — the hard validation gate in
-  // publishEntry.js was never actually triggered for a word-count violation
-  // alone. Rescaled so genuine, meaningful overshoot (not ordinary variance
-  // just past 1,400) can push quality's own score below 70 by itself,
-  // capping at 40 rather than 20 — e.g. 2,452 words now scores a 40-point
-  // penalty (quality score 60), which correctly fails validation and
-  // triggers the existing bounded forced-revision loop, unchanged.
-  if (totalWords > 1400) {
+  // FIX (real bug, confirmed via live testing, predates the word-count
+  // selector): the original penalty here was capped at Math.min(20, ...) —
+  // since `quality` is only 30/100 of the overall weighted score and the
+  // pass threshold is 70, a 20-point quality hit (score 100->80) can NEVER
+  // fail validation on its own, no matter how far over target a page runs. A
+  // live-tested page at wordCountEstimate=2452 (roughly double the
+  // 1,200-word ceiling) still reached `committed`/published with this cap in
+  // place — the hard validation gate in publishEntry.js was never actually
+  // triggered for a word-count violation alone. Rescaled so genuine,
+  // meaningful overshoot (not ordinary variance just past the ceiling) can
+  // push quality's own score below 70 by itself, capping at 40 rather than
+  // 20 — e.g. 2,452 words against the 1,400 default ceiling still scores a
+  // 40-point penalty (quality score 60), which correctly fails validation
+  // and triggers the existing bounded forced-revision loop, unchanged. The
+  // scaling itself (150 words of overshoot per +5 penalty) is unchanged by
+  // this feature — only WHERE the ceiling sits now varies by the selected
+  // range.
+  const effectiveMin = wordCountTarget?.min ?? 1000;
+  const effectiveMax = wordCountTarget?.max ?? 1200;
+  const effectiveCeiling = wordCountTarget?.ceiling ?? 1400;
+  // Comma-formatted (toLocaleString) — matches this check's own original,
+  // pre-feature message text exactly for the default case ("1,000-1,200"),
+  // and keeps a custom/predefined range's own numbers readable too (e.g.
+  // "1,800-2,500").
+  const rangeText = `${effectiveMin.toLocaleString('en-US')}-${effectiveMax.toLocaleString('en-US')}`;
+  if (totalWords > effectiveCeiling) {
     penalties.push({
-      message: `content is too long (~${totalWords} words) — target is 1,000-1,200 words per page`,
-      penalty: Math.min(40, Math.round((totalWords - 1400) / 150) * 5 + 10),
-      recommendation: 'Trim sections to fit the 1,000-1,200 word target — cut restated points and filler rather than substance.',
+      message: `content is too long (~${totalWords} words) — target is ${rangeText} words per page`,
+      penalty: Math.min(40, Math.round((totalWords - effectiveCeiling) / 150) * 5 + 10),
+      recommendation: `Trim sections to fit the ${rangeText} word target — cut restated points and filler rather than substance.`,
     });
   }
 
@@ -802,6 +827,12 @@ function validateDuplicate({ content, entry, siteProfile, existingPublishedPages
 // also wraps this call in its own try/catch as a second safety net, same
 // belt-and-suspenders convention this codebase already uses for
 // extractKnowledgeBase()).
+// `wordCountTarget` (optional, word-count-selector feature) — an
+// already-resolved { min, max, ceiling } object (wordCountTarget.js's
+// resolveWordCountTarget(), resolved once by publishEntry.js from
+// entry.word_count_target), threaded straight into validateQuality()'s own
+// content-length check below. Omitted/null preserves the exact original
+// 1,000-1,200/1,400 behavior.
 export function validatePage({
   content,
   blueprint,
@@ -812,6 +843,7 @@ export function validatePage({
   existingPublishedPages = [],
   threshold = DEFAULT_VALIDATION_THRESHOLD,
   resourceMap,
+  wordCountTarget,
 }) {
   const validatedAt = new Date().toISOString();
   console.log(`${LOG} starting — entryId=${entry?.id || 'unknown'} threshold=${threshold}`);
@@ -823,7 +855,7 @@ export function validatePage({
       errors.push('content is missing entirely — nothing to validate');
     }
 
-    const qualityResult = validateQuality({ content });
+    const qualityResult = validateQuality({ content, wordCountTarget });
     const seoResult = validateSeo({ content, blueprint, entry, siteProfile, resourceMap });
     const factualResult = validateFactual({ content, companyDataText, knowledgeBase });
     if (factualResult.warning) warnings.push(factualResult.warning);

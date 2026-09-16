@@ -1,4 +1,5 @@
 import { generateText } from '../lib/aiProvider.js';
+import { computeCeiling } from './wordCountTarget.js';
 
 const LOG = '[pseo:content-writer]';
 const MAX_TOKENS = 4000; // one section/FAQ-answer/answer-first block per call — plenty of headroom
@@ -28,15 +29,6 @@ const FAQ_MIN_WORD_BUDGET = 20; // floor for one FAQ answer — a real 2-3 sente
 // not to restate the article.
 const CONCLUSION_WORD_BUDGET = 70;
 
-// Absolute backstop, independent of pageType — every page must never be
-// budgeted past this regardless of type. Applied as a second, tighter
-// ceiling on the remaining-budget math in the loop below, alongside the
-// page-type target. Real pages were confirmed overshooting to ~3,000 words
-// against the old, higher per-type targets below — 1,400 gives the
-// 1,000-1,200-word target (PAGE_TYPE_RANGES/DEFAULT_RANGE) real headroom for
-// natural variance without permitting anything close to the old overshoot.
-const MAX_TOTAL_WORDS = 1400;
-
 // Every page type targets the same 1,000-1,200 word range — a deliberate,
 // uniform target (not page-type-driven variance like the old 1,200-3,000
 // spread) per this codebase's explicit content-length requirement: pages
@@ -59,6 +51,22 @@ function pickTargetRange(pageType) {
     if (match) return { min: match.min, max: match.max };
   }
   return DEFAULT_RANGE;
+}
+
+// The effective { min, max, ceiling } this run actually writes to — an
+// explicit, already-resolved wordCountTarget (word-count-selector feature:
+// wordCountTarget.js's resolveWordCountTarget(), called once by
+// getContentForEntry()/publishEntry.js from the entry's own stored
+// word_count_target) always wins when present; falling back to the
+// existing pageType-based pickTargetRange() + computeCeiling() exactly
+// reproduces this function's original, pre-feature behavior (default
+// 1000-1200/1400) for every entry with no explicit target — which is every
+// entry that existed before this feature shipped, and every new one that
+// simply doesn't set one.
+function resolveEffectiveRange(pageType, wordCountTarget) {
+  if (wordCountTarget) return wordCountTarget;
+  const { min, max } = pickTargetRange(pageType);
+  return { min, max, ceiling: computeCeiling(max) };
 }
 // H2s are the page's main sections (the bulk of the substantive content);
 // H1 is just the hero heading area (most of the "opening" content already
@@ -488,15 +496,23 @@ function throwIfStopped(shouldStop) {
 // never to re-derive or re-crawl anything. Omitted/empty means every
 // resourceCta gets dropped to null, exactly as if the project had no
 // resource page.
-export async function writePageContent({ blueprint, companyData, siteProfile, revisionNotes, aiConfig, shouldStop = () => false, resourceMap }) {
+// `wordCountTarget` (optional, word-count-selector feature) — an
+// already-resolved { min, max, ceiling } object (wordCountTarget.js's
+// resolveWordCountTarget(), called once by getContentForEntry()), or
+// omitted/null for the original pageType-based default. See
+// resolveEffectiveRange() above for exactly how the two combine.
+export async function writePageContent({ blueprint, companyData, siteProfile, revisionNotes, aiConfig, shouldStop = () => false, resourceMap, wordCountTarget }) {
   console.log(
     `${LOG} starting — pageType="${blueprint?.pageType}" primaryKeyword="${blueprint?.primaryKeyword}"${revisionNotes?.length ? ` (revision, ${revisionNotes.length} note(s))` : ''}`
   );
 
-  const { min: targetMin, max: targetMax } = pickTargetRange(blueprint?.pageType);
+  const targetRange = resolveEffectiveRange(blueprint?.pageType, wordCountTarget);
+  const { min: targetMin, max: targetMax, ceiling: effectiveCeiling } = targetRange;
   const targetWords = Math.round((targetMin + targetMax) / 2);
-  const targetRange = { min: targetMin, max: targetMax, ceiling: MAX_TOTAL_WORDS };
-  console.log(`${LOG} pageType=${blueprint?.pageType || 'unknown'} targetRange=${targetMin}-${targetMax} ceiling=${MAX_TOTAL_WORDS}`);
+  console.log(
+    `${LOG} pageType=${blueprint?.pageType || 'unknown'} targetRange=${targetMin}-${targetMax} ceiling=${effectiveCeiling}` +
+      (wordCountTarget ? ' (explicit word_count_target)' : ' (default)')
+  );
 
   const validPaths = buildValidPathSet(siteProfile);
   const internalLinks = validInternalLinks(blueprint?.internalLinks, validPaths);
@@ -527,13 +543,13 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
     const section = outline[i];
     const remainingSections = outline.slice(i);
     const remainingWeight = remainingSections.reduce((sum, s) => sum + levelWeight(s.level), 0);
-    // Bounded by whichever is tighter: the chosen page-type target, or the
-    // absolute MAX_TOTAL_WORDS ceiling. Normally the target binds; once
+    // Bounded by whichever is tighter: the chosen target, or its effective
+    // ceiling (targetRange.ceiling, computeCeiling()). Normally the target binds; once
     // actual overshoot pushes wordsUsedSoFar close to the ceiling, the
     // ceiling takes over and squeezes remaining sections harder than the
     // target alone would have.
     const remainingToTarget = Math.max(targetWords - wordsUsedSoFar, 0);
-    const remainingToCeiling = Math.max(MAX_TOTAL_WORDS - wordsUsedSoFar, 0);
+    const remainingToCeiling = Math.max(effectiveCeiling - wordsUsedSoFar, 0);
     const remainingBudget = Math.min(remainingToTarget, remainingToCeiling);
     const ceilingBound = remainingToCeiling < remainingToTarget;
     const wordBudget = Math.max(
@@ -582,7 +598,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
     // all — confirmed root cause of pages landing well over the 1,000-1,200
     // target (a real one, e.g. wordCountEstimate=2452) even after
     // answerFirst+sections alone were correctly budgeted: several short FAQ
-    // answers add up, and nothing here ever counted against MAX_TOTAL_WORDS.
+    // answers add up, and nothing here ever counted against the ceiling.
     // Continues the SAME running wordsUsedSoFar/remaining-to-ceiling budget
     // the section loop above used, so the FAQ section is squeezed exactly
     // as hard as an overshooting section loop already leaves room for.
@@ -591,7 +607,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
       throwIfStopped(shouldStop);
       const faqItem = faqItems[i];
       const remainingFaqItems = faqItems.length - i;
-      const remainingToCeiling = Math.max(MAX_TOTAL_WORDS - wordsUsedSoFar, 0);
+      const remainingToCeiling = Math.max(effectiveCeiling - wordsUsedSoFar, 0);
       const faqWordBudget = Math.max(Math.round(remainingToCeiling / remainingFaqItems), FAQ_MIN_WORD_BUDGET);
 
       console.log(`${LOG} writing FAQ answer ${i + 1}/${faqItems.length}: "${faqItem?.question}" (budget ~${faqWordBudget} words)`);

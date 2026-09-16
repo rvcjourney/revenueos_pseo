@@ -610,14 +610,29 @@ function buildArticleSchema({ content, companyName }) {
 // to use and would otherwise have to be fabricated or omitted outright.
 // Passed through from the caller (the project's real company_name), and
 // simply omitted from the schema if not provided — never invented.
-export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, companyName }) {
-  console.log(`${LOG} starting — slug="${slug}" keyword="${entry?.keyword}"`);
-
+// Pure — the componentName/routePath/filePath a page for this exact slug
+// would use, derived from nothing but the slug + siteProfile. Extracted out
+// of renderPageTsx() (which still calls this internally, unchanged) so the
+// delete feature (publishPage.js's removePageFromRepo()) can compute
+// EXACTLY the same three values a real render/publish would — without
+// rendering a full (and, for a delete, immediately-discarded) page just to
+// get them. This is what guarantees delete can never target a
+// component/file/route that doesn't precisely match what publish itself
+// would have produced for the same slug — no separate, potentially-drifting
+// reimplementation of this path math.
+export function computeSlugPaths(siteProfile, slug) {
   const componentName = componentNameFromSlug(slug);
   const routePath = `/${slugify(slug)}`;
   const appDir = siteProfile?.appDir ?? '';
   const pagesDir = inferPagesDir(siteProfile);
   const filePath = toAbsolute(appDir, `${pagesDir}/${componentName}.tsx`);
+  return { componentName, routePath, filePath };
+}
+
+export function renderPageTsx({ content, blueprint, siteProfile, entry, slug, companyName }) {
+  console.log(`${LOG} starting — slug="${slug}" keyword="${entry?.keyword}"`);
+
+  const { componentName, routePath, filePath } = computeSlugPaths(siteProfile, slug);
 
   // Builds one component's import line, matching whatever export shape
   // readSiteProfile actually detected for it (readSite.js's

@@ -16,7 +16,8 @@ import { renderPageTsx, relativeImportPath, findToken } from './renderPage.js';
 import { publishPage, fetchFileText, insertPageImport, insertOrReplaceRoute, commitFilesToRepo } from './publishPage.js';
 import { deployViaVpsService, checkLive } from '../lib/deploy.js';
 import { runExclusiveForProject } from '../lib/githubSync.js';
-import { getContentForEntry, publishEntry, publishViaConnectedTargets, loadCompanyData, buildAiConfig } from './publishEntry.js';
+import { getContentForEntry, publishEntry, publishViaConnectedTargets, loadCompanyData, buildAiConfig, deletePseoEntry } from './publishEntry.js';
+import { validateWordCountTarget, ABSOLUTE_MAX_WORDS } from './wordCountTarget.js';
 import { AI_MODELS, AI_PROVIDERS, validateProviderModel } from '../lib/aiProvider.js';
 import { runScheduledPublishes } from './scheduler.js';
 import { isAdminUser } from '../lib/admin.js';
@@ -59,7 +60,12 @@ const ENTRY_STATUSES = ['pending', 'approved', 'scheduled', 'published'];
 // Only these are user-editable via PATCH — plan_id/project_id/user_id/id/
 // created_at/scheduled_date/live_url/page_path are either identity columns
 // or owned by a later phase (scheduler/publish) that doesn't exist yet.
-const ENTRY_EDITABLE_FIELDS = ['keyword', 'topic', 'page_type', 'seo_notes', 'geo_notes', 'aeo_notes', 'status'];
+// `word_count_target` (word-count-selector feature) is validated SEPARATELY
+// below (validateWordCountTarget()) before being applied — unlike every
+// other field here, it isn't just copied through verbatim from the request
+// body, since a malformed value would otherwise silently corrupt prompt
+// text/budget math several stages downstream.
+const ENTRY_EDITABLE_FIELDS = ['keyword', 'topic', 'page_type', 'seo_notes', 'geo_notes', 'aeo_notes', 'status', 'word_count_target'];
 
 // POST /api/pseo/intake-website-url — body { websiteUrl }
 // Lightweight first-stage entry point for the future URL-first PSEO flow.
@@ -482,6 +488,12 @@ router.get('/plans/:projectId', async (req, res) => {
       plans.map((p) => p.id)
     )
     .eq('user_id', req.user.id)
+    // Excludes permanently-deleted entries (Feature 1's soft-delete —
+    // generation_status='deleted', DELETE /entries/:id/permanent below) —
+    // this is the Content Plan view every plan/entry normally shows in, so
+    // a deleted page must never keep appearing here as if it were still a
+    // real, active entry.
+    .neq('generation_status', 'deleted')
     .order('created_at', { ascending: true });
   if (entriesError) {
     console.error('Supabase select from lpb_pseo_entries failed:', entriesError);
@@ -1254,6 +1266,81 @@ router.post('/rerender', async (req, res) => {
     res.json({ ...publishResult, usedSavedContent: true });
   } catch (err) {
     console.error('[pseo:rerender] unhandled error:', err);
+    res.status(502).json({ error: err.message });
+  }
+});
+
+// POST /api/pseo/regenerate — body { projectId, entryId, feedback? }. The
+// "Regenerate" feature (Feature 2) — regenerates the SAME entry/keyword
+// with a genuinely NEW attempt at the content, distinct from both
+// POST /rerender above (never regenerates — reuses saved content verbatim)
+// and a plain POST /publish?regenerate=true (blindly re-rolls with no
+// feedback of any kind). Always intelligent: publishEntry()'s
+// `intelligentRegenerate: true` flag makes it analyze the entry's CURRENT
+// content (regenerateAnalysis.js, reusing seoValidation.js's own
+// validatePage() as the "what's wrong" engine) and seed the regeneration
+// with that analysis — `feedback` (optional free text) is ADDITIONAL to
+// that automatic analysis, never a replacement for it, so a blank feedback
+// field still produces a genuinely improved attempt rather than a blind
+// re-roll (this feature's own explicit, critical requirement).
+//
+// Same entry id throughout — never creates a second lpb_pseo_entries row
+// for the same keyword; the existing entry IS the page's identity, both
+// before and after this call. Reuses publishEntry()'s own existing
+// publish/replace mechanics (idempotent-by-slug route/posts-array
+// replacement, the same GitHub Data API single-commit sequence) — a
+// successful regenerate can never leave a duplicate route/posts-array
+// entry/component behind, since it replaces via the exact same "same slug
+// -> replace in place" logic every ordinary re-publish already uses.
+//
+// Safe replacement order (this feature's own explicit requirement): the
+// entry's LIVE, already-published artifacts are never touched until the
+// new content has passed SEO validation (publishEntry()'s own hard gate,
+// unchanged) AND the publish/commit step itself succeeds — a
+// generation/validation failure here throws, leaving the live page and its
+// database row completely untouched; the caller (this route) never marks
+// anything failed/deleted on a thrown error, it just surfaces a clear 502.
+router.post('/regenerate', async (req, res) => {
+  const { projectId, entryId, feedback } = req.body || {};
+  if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
+  if (feedback !== undefined && feedback !== null && typeof feedback !== 'string') {
+    return res.status(400).json({ error: 'feedback must be a string' });
+  }
+
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('*')
+    .eq('id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) return res.status(404).json({ error: 'project not found' });
+
+  const { data: entry, error: entryError } = await supabase
+    .from('lpb_pseo_entries')
+    .select('*')
+    .eq('id', entryId)
+    .eq('project_id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (entryError || !entry) return res.status(404).json({ error: 'entry not found' });
+
+  try {
+    console.log(`[pseo:regenerate] entryId=${entry.id} keyword="${entry.keyword}" hasFeedback=${Boolean(feedback && feedback.trim())}`);
+    const result = await publishEntry({
+      project,
+      entry,
+      regenerate: true,
+      intelligentRegenerate: true,
+      feedback,
+      logTag: '[pseo:regenerate]',
+    });
+    res.json(result);
+  } catch (err) {
+    // Same convention as every other publish failure in this file
+    // (POST /publish's own catch) — the entry's existing live artifacts and
+    // database row are untouched by a thrown error; the caller only ever
+    // sees a clear failure message, never a silently broken/deleted page.
+    console.error('[pseo:regenerate] unhandled error — the previous page remains untouched:', err);
     res.status(502).json({ error: err.message });
   }
 });
@@ -2121,6 +2208,17 @@ router.patch('/entries/:id', async (req, res) => {
   if (Object.prototype.hasOwnProperty.call(req.body, 'status') && !ENTRY_STATUSES.includes(req.body.status)) {
     return res.status(400).json({ error: `status must be one of: ${ENTRY_STATUSES.join(', ')}` });
   }
+  // word_count_target (word-count-selector feature) — `null` is explicitly
+  // allowed (clears back to the default behavior); anything else must pass
+  // the same validation the initial setup flow applies (positive integers,
+  // min < max, max <= ABSOLUTE_MAX_WORDS). Backend validation is mandatory
+  // here regardless of what the UI already checked — a stored, unvalidated
+  // value would otherwise silently corrupt the prompt text/budget math
+  // several pipeline stages downstream.
+  if (Object.prototype.hasOwnProperty.call(req.body, 'word_count_target') && req.body.word_count_target !== null) {
+    const wctResult = validateWordCountTarget(req.body.word_count_target);
+    if (!wctResult.valid) return res.status(400).json({ error: `word_count_target: ${wctResult.error}` });
+  }
 
   const updates = {};
   for (const field of ENTRY_EDITABLE_FIELDS) {
@@ -2298,6 +2396,10 @@ router.get('/auto-run-status/:projectId', async (req, res) => {
       .from('lpb_pseo_entries')
       .select('*')
       .eq('plan_id', latestPlan.id)
+      // Same soft-delete exclusion as GET /plans/:projectId above — a
+      // permanently-deleted entry must never keep showing as an active row
+      // on the PSEO Agent Run page.
+      .neq('generation_status', 'deleted')
       .order('created_at', { ascending: true });
     if (entriesError) {
       console.error('[pseo:auto-run-status] Supabase select from lpb_pseo_entries failed:', entriesError);
@@ -2422,10 +2524,24 @@ router.post('/analyze-and-run', async (req, res) => {
     aiProvider,
     aiModel,
     resourcePageUrl,
+    wordCountTarget,
   } = req.body || {};
   if (!websiteUrl) return res.status(400).json({ error: 'websiteUrl is required' });
   const methodError = validatePublishMethod(method);
   if (methodError) return res.status(400).json({ error: methodError });
+
+  // Word-count-selector feature — validated up front, before any writes,
+  // same "a bad value should never leave partial state behind" convention
+  // as the aiConfig validation right below. Omitted entirely (undefined) is
+  // valid and means every entry this run creates keeps the original default
+  // behavior; an explicitly-provided but malformed value is rejected
+  // outright rather than silently clamped/ignored.
+  let validatedWordCountTarget = null;
+  if (wordCountTarget != null) {
+    const wctResult = validateWordCountTarget(wordCountTarget);
+    if (!wctResult.valid) return res.status(400).json({ error: `wordCountTarget: ${wctResult.error}`, stage: 'word-count-target' });
+    validatedWordCountTarget = wctResult.value;
+  }
 
   // Validated up front, before any writes — a bad aiProvider/aiModel should
   // never leave a partially-created project behind. New project generation
@@ -2705,6 +2821,7 @@ router.post('/analyze-and-run', async (req, res) => {
         aeo_notes: entry.aeo_notes,
         status: 'pending',
         generation_status: 'idle',
+        word_count_target: validatedWordCountTarget,
       }))
     )
     .select();
@@ -2719,6 +2836,7 @@ router.post('/analyze-and-run', async (req, res) => {
     publishTarget: serializePublishTarget(saveResult.target),
     deploymentTarget: serializePublishTarget(deploymentTargetResult),
     pagesToGenerate: pageCount,
+    wordCountTarget: validatedWordCountTarget,
     plan,
     entries: insertedEntries,
     inputAnalysis,
@@ -2806,6 +2924,112 @@ router.delete('/entries/:id', async (req, res) => {
 
   console.log(`[pseo:entries] removed candidate — entryId=${id}`);
   res.json({ ok: true });
+});
+
+// DELETE /api/pseo/entries/:id/permanent — Feature 1: permanently removes a
+// PSEO page from every system PSEO Agent actually controls. Distinct from
+// the idle-only DELETE /entries/:id above (which only ever removes a
+// candidate that never started generating/publishing) — this route is for
+// a page that HAS been generated/published/gone live, a deliberately
+// separate endpoint rather than widening the idle-only one, so that
+// route's own existing safety guarantee (never touches anything already in
+// progress or finished) is never weakened by this one.
+//
+// SAFETY ORDER (this feature's own explicit requirement): external
+// artifacts are removed FIRST (deletePseoEntry(), publishEntry.js — the
+// connected GitHub source and/or deployment target, whichever apply), each
+// removal independently attempted and, where a real public URL was ever
+// recorded, its removal independently verified. ONLY THEN is the database
+// record marked deleted. If external cleanup throws unexpectedly, this
+// returns a 502 and the database row is left completely untouched — the
+// entry stays exactly as it was, safely retryable, never silently
+// soft-deleted over a failed cleanup.
+//
+// Idempotent: calling this again on an already-deleted entry is a safe
+// no-op (checked explicitly below) — and even without that check,
+// deletePseoEntry()'s own removal primitives already treat "nothing left
+// to remove" as a normal, successful outcome throughout, never an error.
+//
+// Soft delete, not a hard row delete — this feature's own stated
+// preference where the architecture supports it: the row is KEPT
+// (generated_content/page_blueprint/history preserved for audit/
+// debugging, matching this codebase's own existing convention of never
+// silently losing a generation's history) but marked
+// generation_status='deleted' — the exact same prose-only status-string
+// convention this table already uses for every other state (idle/queued/
+// generating/.../stopped/failed), so no schema migration is needed for
+// this value itself. Every user-facing listing that would otherwise keep
+// showing it now excludes it explicitly: GET /plans/:projectId and GET
+// /auto-run-status/:projectId both filter `generation_status != 'deleted'`
+// (see their own comments); GET /published-pages/:projectId already
+// excludes it for free via its existing generation_status allow-list
+// (`in ['live','committed']`, which 'deleted' was never part of).
+//
+// Locking: each actual external mutation this reaches (a GitHub commit via
+// commitFilesToRepo()'s own runExclusiveForProject() call, an SFTP
+// upload/delete via the VPS adapter's own per-target lock) is individually
+// serialized against a concurrent publish/regenerate/delete touching the
+// SAME repo/target — the same granularity publishEntry()/publishPage()
+// themselves already use (neither wraps its own multi-step flow in one
+// single outer lock either); this route does not add a second, coarser
+// lock around the whole request, which would risk a same-key re-entrant
+// deadlock against those same internal locks for no real safety gain.
+router.delete('/entries/:id/permanent', async (req, res) => {
+  const { id } = req.params;
+
+  const { data: entry, error: entryError } = await supabase
+    .from('lpb_pseo_entries')
+    .select('*')
+    .eq('id', id)
+    .eq('user_id', req.user.id)
+    .single();
+  if (entryError || !entry) return res.status(404).json({ error: 'entry not found' });
+
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('*')
+    .eq('id', entry.project_id)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) return res.status(404).json({ error: 'project not found' });
+
+  if (entry.generation_status === 'deleted') {
+    return res.json({ ok: true, alreadyDeleted: true, entry });
+  }
+
+  let cleanup;
+  try {
+    cleanup = await deletePseoEntry({ project, entry, logTag: '[pseo:delete]' });
+  } catch (err) {
+    console.error(`[pseo:delete] external cleanup failed unexpectedly — entryId=${id} — database record left untouched:`, err);
+    return res.status(502).json({ error: err.message, stage: 'external-cleanup' });
+  }
+
+  // Only NOW, after external cleanup has actually run (successfully
+  // removed something, or confirmed there was nothing left to remove), is
+  // the database record marked deleted — never before, per this feature's
+  // own explicit safety-order requirement.
+  const { data: updated, error: updateError } = await supabase
+    .from('lpb_pseo_entries')
+    .update({ generation_status: 'deleted', generation_error: null })
+    .eq('id', id)
+    .eq('user_id', req.user.id)
+    .select()
+    .single();
+  if (updateError) {
+    // The external cleanup genuinely succeeded (or found nothing to clean
+    // up) at this point — a DB write failure here is a bookkeeping
+    // problem, not a cleanup failure, so this is a 500 with the cleanup
+    // result attached (worth surfacing — a retry is safe and idempotent),
+    // not a 502 implying the cleanup itself failed.
+    console.error(`[pseo:delete] external cleanup succeeded but marking the database record deleted failed — entryId=${id}:`, updateError);
+    return res.status(500).json({ error: updateError.message, stage: 'mark-deleted', cleanup });
+  }
+
+  console.log(
+    `[pseo:delete] permanently deleted — entryId=${id} github=${JSON.stringify(cleanup.github)} deployment=${JSON.stringify(cleanup.deployment)} verification=${JSON.stringify(cleanup.verification)}`
+  );
+  res.json({ ok: true, entry: updated, cleanup });
 });
 
 // POST /api/pseo/finalize-keywords — body { projectId, planId, entryIds }.

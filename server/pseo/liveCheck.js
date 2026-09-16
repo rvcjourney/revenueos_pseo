@@ -367,3 +367,73 @@ export async function verifyPageLive({
     delay = Math.min(delay * BACKOFF_FACTOR, MAX_DELAY_MS);
   }
 }
+
+// The delete feature's own live-verification requirement — the mirror image
+// of verifyPageLive() above, confirming a URL that previously served a PSEO
+// page no longer does. Deliberately NOT an up-to-8-minute poll like that
+// function: a delete's UI response should stay reasonably fast, and "the
+// removal hasn't propagated to the live site yet" (e.g. an external host's
+// own CI/CD hasn't redeployed from the removal commit yet) is reported as
+// an honest, distinct outcome (`removed: false, pending: true`) rather than
+// blocking the request for minutes. A small, bounded number of quick
+// attempts absorbs ordinary transient flakiness without pretending to
+// guarantee eventual removal the way the publish-side check guarantees
+// eventual liveness. Reuses the exact same fetch/marker/headless-render
+// primitives verifyPageLive() itself uses — never a second, parallel
+// "is this page really there" implementation.
+const REMOVAL_CHECK_ATTEMPTS = 2;
+const REMOVAL_CHECK_DELAY_MS = 3000;
+
+export async function verifyPageRemoved({ url, entryId, expectedMarkers = [], logTag = '[pseo:live-check]' }) {
+  if (!url) {
+    return { removed: null, detail: 'No URL to check (nothing was ever recorded as live for this entry)' };
+  }
+
+  for (let attempt = 1; attempt <= REMOVAL_CHECK_ATTEMPTS; attempt++) {
+    try {
+      const { res, text } = await fetchWithTimeout(url, FETCH_TIMEOUT_MS);
+      const status = res.status;
+
+      if (status === 404 || status === 410) {
+        console.log(`${logTag} entryId=${entryId || '(none)'} removal-check url=${url} attempt=${attempt} status=${status} result=REMOVED`);
+        return { removed: true, detail: `HTTP ${status}` };
+      }
+
+      if (res.ok) {
+        const markerHit = bodyContainsAnyMarker(text, expectedMarkers);
+        if (markerHit === false) {
+          // The static body no longer shows the old page's own markers —
+          // for a client-rendered SPA this alone is inconclusive (the same
+          // ambiguity verifyPageLive() documents: every route can serve an
+          // identical static shell), so escalate to an actual headless
+          // render before concluding the page is really gone.
+          const rendered = await renderAndCheckContent({ url, expectedMarkers });
+          if (!rendered.ok) {
+            console.log(`${logTag} entryId=${entryId || '(none)'} removal-check url=${url} attempt=${attempt} result=REMOVED (rendered check found no content markers)`);
+            return { removed: true, detail: rendered.reason };
+          }
+        } else if (markerHit === true) {
+          console.log(`${logTag} entryId=${entryId || '(none)'} removal-check url=${url} attempt=${attempt} status=${status} result=STILL_LIVE`);
+          if (attempt < REMOVAL_CHECK_ATTEMPTS) {
+            await sleep(REMOVAL_CHECK_DELAY_MS);
+            continue;
+          }
+          return { removed: false, detail: 'The page still appears to be live at this URL' };
+        }
+        // markerHit === null (no markers available to check at all) is
+        // inconclusive on its own — falls through to another attempt/the
+        // final "pending" outcome below, same as a caught network error.
+      }
+    } catch (err) {
+      console.log(`${logTag} entryId=${entryId || '(none)'} removal-check url=${url} attempt=${attempt} network error: ${err.message}`);
+    }
+    if (attempt < REMOVAL_CHECK_ATTEMPTS) await sleep(REMOVAL_CHECK_DELAY_MS);
+  }
+
+  return {
+    removed: false,
+    pending: true,
+    detail:
+      "Could not confirm the page is no longer live within this check — it may still be propagating through the hosting platform's own deployment (e.g. connected CI/CD has not redeployed from the removal commit yet)",
+  };
+}

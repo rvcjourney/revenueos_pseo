@@ -234,6 +234,39 @@ export async function rerenderPseoEntry(projectId, entryId) {
   return data;
 }
 
+// Regenerate feature — regenerates the SAME entry/keyword with a genuinely
+// new attempt (server/pseo/pseoRoutes.js's POST /regenerate), analyzing the
+// previous page automatically and combining that with `feedback` if given.
+// `feedback` is always optional — omit it (or pass an empty/blank string)
+// to let the server's own automatic analysis drive the regeneration alone.
+export async function regeneratePseoEntry(projectId, entryId, feedback) {
+  const res = await fetch('/api/pseo/regenerate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId, entryId, feedback: feedback || undefined }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to regenerate this page');
+  return data;
+}
+
+// Permanent-delete feature — removes a PSEO page from every system PSEO
+// Agent actually controls (server/pseo/pseoRoutes.js's DELETE
+// /entries/:id/permanent). Distinct from the plain DELETE /entries/:id
+// (idle-only candidate removal) used elsewhere in this file's own review-
+// stage flow. Returns { ok, entry, cleanup: { github, deployment,
+// verification } } — `cleanup` is worth surfacing to the user so they can
+// see exactly what was removed vs. still pending external deployment.
+export async function deletePseoEntryPermanent(entryId) {
+  const res = await fetch(`/api/pseo/entries/${entryId}/permanent`, {
+    method: 'DELETE',
+    headers: await authHeaders(),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to delete this page');
+  return data;
+}
+
 // Bulk-adds keywords to a project's plan from an uploaded CSV file — no
 // Claude calls, just parsing + row inserts (server/pseo/pseoRoutes.js's
 // POST /entries/upload, CLAUDE.md §14). Returns
@@ -329,6 +362,7 @@ export async function analyzeAndRunPseo({
   deploymentMethod,
   deploymentConfig,
   deploymentToken,
+  wordCountTarget,
 }) {
   const res = await fetch('/api/pseo/analyze-and-run', {
     method: 'POST',
@@ -343,6 +377,11 @@ export async function analyzeAndRunPseo({
       deploymentMethod: deploymentMethod || undefined,
       deploymentConfig: deploymentMethod ? deploymentConfig : undefined,
       deploymentToken: deploymentMethod ? deploymentToken : undefined,
+      // Word-count-selector feature — omitted entirely (not just null) when
+      // no target was chosen, so the server's own "undefined means use the
+      // default behavior" convention applies exactly as it does for every
+      // other optional field here.
+      wordCountTarget: wordCountTarget || undefined,
     }),
   });
   const data = await res.json();

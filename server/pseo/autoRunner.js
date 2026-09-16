@@ -367,7 +367,15 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
 // silent no-op — guards against a duplicate trigger (e.g. a double-submit)
 // ever running two overlapping sequential publishes against the same
 // project/repo at once.
-export function startAutoRun({ project, userId, pagesToGenerate }) {
+// `wordCountTarget` (optional, word-count-selector feature) — an
+// already-validated { min, max } object (pseoRoutes.js's POST
+// /analyze-and-run validates it via wordCountTarget.js's
+// validateWordCountTarget() before ever calling this), stored on every
+// entry this run creates below. Omitted/null means every created entry
+// keeps the original default behavior (contentWriter.js's pageType-based
+// range) — same backward-compatible fallback as everywhere else this
+// feature touches.
+export function startAutoRun({ project, userId, pagesToGenerate, wordCountTarget }) {
   if (activeRuns.has(project.id)) {
     console.log(`[pseo:auto-run] projectId=${project.id} — a run is already active, ignoring duplicate start`);
     return;
@@ -377,7 +385,7 @@ export function startAutoRun({ project, userId, pagesToGenerate }) {
   // killed at its very first checkpoint before doing any work at all.
   clearStopRequest(project.id);
   activeRuns.add(project.id);
-  runFreshAutoRun({ project, userId, pagesToGenerate })
+  runFreshAutoRun({ project, userId, pagesToGenerate, wordCountTarget })
     .catch((err) => {
       console.error(`[pseo:auto-run] projectId=${project.id} — unhandled error in run:`, err);
     })
@@ -386,7 +394,7 @@ export function startAutoRun({ project, userId, pagesToGenerate }) {
     });
 }
 
-async function runFreshAutoRun({ project, userId, pagesToGenerate }) {
+async function runFreshAutoRun({ project, userId, pagesToGenerate, wordCountTarget }) {
   const LOG = `[pseo:auto-run:${project.id}]`;
   console.log(`${LOG} starting — pagesToGenerate=${pagesToGenerate}`);
 
@@ -472,6 +480,7 @@ async function runFreshAutoRun({ project, userId, pagesToGenerate }) {
         aeo_notes: entry.aeo_notes,
         status: 'approved',
         generation_status: 'queued',
+        word_count_target: wordCountTarget || null,
       }))
     )
     .select();

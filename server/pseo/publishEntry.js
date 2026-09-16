@@ -9,8 +9,14 @@ import { extractKnowledgeBase } from './knowledgeExtraction.js';
 import { mergeAndDedupeResearch } from './contentMergeDedupe.js';
 import { validatePage } from './seoValidation.js';
 import { getVerifiedSourceTarget, getVerifiedDeploymentTarget, publishViaTarget } from './publishTargets.js';
-import { deriveExpectedLiveUrl, verifyPageLive } from './liveCheck.js';
+import { deriveExpectedLiveUrl, verifyPageLive, verifyPageRemoved } from './liveCheck.js';
 import { isStopRequested } from './runCancellation.js';
+import { resolveWordCountTarget } from './wordCountTarget.js';
+import { analyzePreviousPage, buildRegenerationRevisionNotes } from './regenerateAnalysis.js';
+import { removePageFromRepo } from './publishPage.js';
+import { removePageFromGithubTarget } from './publishers/githubTargetPublisher.js';
+import { deleteFromVpsTarget } from './publishers/vpsAdapter.js';
+import { deleteFromWordpressTarget } from './publishers/wordpressAdapter.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
 // server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
@@ -78,9 +84,16 @@ export function buildAiConfig(project) {
 // below so a Stop clicked mid-generation can actually interrupt the
 // section/FAQ writing loops between AI calls, not just at this function's
 // own entry/exit.
+// `entry.word_count_target` (optional, word-count-selector feature) is
+// resolved exactly ONCE here (wordCountTarget.js's resolveWordCountTarget())
+// and returned alongside every other result field — publishEntry()'s own
+// validation-gate loop reuses this SAME resolved value rather than
+// re-resolving it a second time, so a corrupted/edge-case stored value can
+// never be interpreted two different ways within one publish attempt.
 export async function getContentForEntry({ project, entry, regenerate, logTag, revisionNotes, shouldStop = () => isStopRequested(project.id) }) {
   const aiConfig = buildAiConfig(project);
   const siteProfile = await readSiteProfile(project);
+  const wordCountTarget = resolveWordCountTarget(entry.word_count_target);
 
   if (!regenerate && entry.generated_content) {
     console.log(`${logTag} using saved content (no Claude calls) — entryId=${entry.id}`);
@@ -100,6 +113,7 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
       usedSavedContent: true,
       companyDataText: companyData,
       knowledgeBase: null,
+      wordCountTarget,
     };
   }
 
@@ -154,8 +168,8 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
   // which both planPage()/writePageContent() already treat as "no resources
   // available" (formatAvailableResources()/buildValidResourceUrlSet()
   // degrade gracefully), so this is a no-op for every pre-existing project.
-  const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap: project.resource_map });
-  const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig, shouldStop, resourceMap: project.resource_map });
+  const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap: project.resource_map, wordCountTarget });
+  const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig, shouldStop, resourceMap: project.resource_map, wordCountTarget });
 
   const { error: saveError } = await supabase
     .from('lpb_pseo_entries')
@@ -170,7 +184,7 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     console.log(`${logTag} saved generated_content/page_blueprint — entryId=${entry.id}`);
   }
 
-  return { siteProfile, blueprint, content, usedSavedContent: false, companyDataText, knowledgeBase };
+  return { siteProfile, blueprint, content, usedSavedContent: false, companyDataText, knowledgeBase, wordCountTarget };
 }
 
 // Fetches every OTHER published/scheduled entry for this project, shaped for
@@ -534,7 +548,22 @@ export async function publishViaConnectedTargets({ project, entry, content, blue
 // polling, etc.) rather than an unbounded/expensive retry loop.
 const MAX_VALIDATION_ATTEMPTS = 2;
 
-export async function publishEntry({ project, entry, regenerate, logTag }) {
+// `feedback` (optional string) and `intelligentRegenerate` (optional
+// boolean, default false) — the "Regenerate" feature (distinct from a plain
+// `regenerate: true` re-roll, which every existing caller of this function
+// keeps using completely unchanged). When `intelligentRegenerate` is true,
+// BEFORE the validation/generation loop below even starts, this analyzes
+// the entry's CURRENT content (regenerateAnalysis.js's analyzePreviousPage()
+// — reusing seoValidation.js's own validatePage() as the actual "what's
+// wrong" engine, never a second heuristic) and seeds the first attempt's
+// revisionNotes with the result, merged with `feedback` if the user
+// provided any (buildRegenerationRevisionNotes() — feedback is always
+// ADDITIONAL to the automatic analysis, never a replacement for it, and a
+// blank feedback string still carries real, specific automatic notes rather
+// than triggering a blind re-roll). Every other caller (POST /publish,
+// POST /publish-batch, the scheduler, autoRunner.js) never sets this flag,
+// so their behavior is completely unchanged.
+export async function publishEntry({ project, entry, regenerate, logTag, feedback, intelligentRegenerate = false }) {
   // --- SEO/content validation stage — a HARD GATE, not advisory. ---
   // Was previously advisory-only (logged, never blocked). Now: content that
   // fails validation (missing/bad meta title, broken heading hierarchy,
@@ -555,29 +584,56 @@ export async function publishEntry({ project, entry, regenerate, logTag }) {
   // gate must never be able to take down every real publish, same
   // "advisory-on-crash" convention already used for extractKnowledgeBase()'s
   // call site above.
-  let siteProfile, blueprint, content, usedSavedContent, companyDataText, knowledgeBase;
+  let siteProfile, blueprint, content, usedSavedContent, companyDataText, knowledgeBase, wordCountTarget;
   let validation = null;
   let validationCrashed = false;
   let revisionNotes = null;
   let attemptNum = 0;
 
+  // --- Intelligent Regenerate — analyze the OLD content before it's
+  // replaced, and seed the first attempt's revisionNotes with the result
+  // (see this function's own comment above). Runs BEFORE the loop so
+  // attempt 1 already carries real, specific improvement notes — not just
+  // the internal validation-gate's own (attemptNum > 1)-only forced
+  // revision, which only ever reacts to a failure of the NEW content, never
+  // analyzes the old one. `entry.generated_content` is still the OLD value
+  // here — getContentForEntry() below hasn't overwritten it in the DB yet.
+  if (intelligentRegenerate) {
+    const analysisSiteProfile = await readSiteProfile(project);
+    const analysisCompanyData = await loadCompanyData(project.id);
+    const analysisExistingPages = await fetchExistingPublishedPages(project.id, entry.id);
+    const analysisWordCountTarget = resolveWordCountTarget(entry.word_count_target);
+    const { automaticNotes } = analyzePreviousPage({
+      entry,
+      project,
+      siteProfile: analysisSiteProfile,
+      companyDataText: analysisCompanyData,
+      existingPublishedPages: analysisExistingPages,
+      wordCountTarget: analysisWordCountTarget,
+    });
+    revisionNotes = buildRegenerationRevisionNotes({ automaticNotes, feedback });
+    console.log(
+      `${logTag} intelligent regenerate — entryId=${entry.id} automaticNotes=${automaticNotes.length} hasUserFeedback=${Boolean(feedback && feedback.trim())}`
+    );
+  }
+
   while (true) {
     attemptNum++;
-    ({ siteProfile, blueprint, content, usedSavedContent, companyDataText, knowledgeBase } = await getContentForEntry({
+    ({ siteProfile, blueprint, content, usedSavedContent, companyDataText, knowledgeBase, wordCountTarget } = await getContentForEntry({
       project,
       entry,
-      // First attempt honors the caller's own `regenerate` flag (and its
-      // usual cache-reuse behavior); a forced revision (attemptNum > 1)
-      // always regenerates — there's nothing valid to cache-reuse from an
-      // attempt that just failed validation.
-      regenerate: Boolean(regenerate) || attemptNum > 1,
+      // First attempt honors the caller's own `regenerate`/`intelligentRegenerate`
+      // flags (and their usual cache-reuse behavior); a forced revision
+      // (attemptNum > 1) always regenerates — there's nothing valid to
+      // cache-reuse from an attempt that just failed validation.
+      regenerate: Boolean(regenerate) || Boolean(intelligentRegenerate) || attemptNum > 1,
       logTag,
       revisionNotes,
     }));
 
     try {
       const existingPublishedPages = await fetchExistingPublishedPages(project.id, entry.id);
-      validation = validatePage({ content, blueprint, siteProfile, entry, companyDataText, knowledgeBase, existingPublishedPages, resourceMap: project.resource_map });
+      validation = validatePage({ content, blueprint, siteProfile, entry, companyDataText, knowledgeBase, existingPublishedPages, resourceMap: project.resource_map, wordCountTarget });
       console.log(
         `${logTag} SEO validation (attempt ${attemptNum}/${MAX_VALIDATION_ATTEMPTS}) — score=${validation.score} valid=${validation.valid} issues=${validation.issues.length}`
       );
@@ -659,4 +715,105 @@ export async function publishEntry({ project, entry, regenerate, logTag }) {
 
   const publishResult = await publishPage({ project, rendered, entry, siteProfile, content });
   return { ...publishResult, usedSavedContent, validation };
+}
+
+// ==== Permanent delete (Feature 1) ====
+// Removes a PSEO page's artifacts from every system PSEO Agent actually
+// controls, and independently verifies removal where possible. Deliberately
+// does NOT touch the database row at all — that decision (and the actual
+// delete/soft-delete) belongs entirely to the caller (pseoRoutes.js's
+// DELETE endpoint), consistent with this feature's own required safety
+// order: external cleanup must succeed (or be confirmed absent/idempotent)
+// BEFORE the database record is ever considered gone.
+//
+// Scoped strictly to entry.page_path/entry.live_url/entry.keyword — the
+// DB's own record of exactly what THIS entry published — never a
+// fuzzy/text-similarity match against any other entry, and never touches
+// anything belonging to a different entry.
+//
+// At most one of the two GitHub paths below applies to any given project —
+// an internal LPB project has project.github_repo (this app's own central
+// token); an external project has a connected 'github' publish target
+// instead (a user's own token/repo) — never both, the same mutual
+// exclusivity publishEntry()'s own publish path already relies on
+// (publishViaConnectedTargets() vs. publishPage()).
+export async function deletePseoEntry({ project, entry, logTag = '[pseo:delete]' }) {
+  const result = { github: null, deployment: null, verification: null };
+
+  try {
+    if (project.source_url) {
+      const sourceTarget = await getVerifiedSourceTarget(project.id);
+      if (sourceTarget && sourceTarget.method === 'github') {
+        console.log(`${logTag} removing GitHub artifacts via connected source target — entryId=${entry.id}`);
+        result.github = await removePageFromGithubTarget({ target: sourceTarget, entry });
+      } else {
+        result.github = { attempted: false, removed: [], notFound: [], reason: 'no verified GitHub source target connected for this project' };
+      }
+    } else if (project.github_repo) {
+      console.log(`${logTag} removing GitHub artifacts from this project's own repo — entryId=${entry.id}`);
+      const siteProfile = await readSiteProfile(project);
+      result.github = await removePageFromRepo({ project, entry, siteProfile });
+    } else {
+      result.github = { attempted: false, removed: [], notFound: [], reason: 'project has no github_repo and no source_url — nothing on GitHub to remove' };
+    }
+  } catch (err) {
+    console.error(`${logTag} GitHub artifact removal failed — entryId=${entry.id}:`, err);
+    result.github = { attempted: true, error: err.message, removed: [], notFound: [] };
+  }
+
+  // Deployment-target removal (vercel/vps/wordpress) — only consulted for
+  // external projects, same scoping publishViaConnectedTargets() itself
+  // already uses for the publish side. Vercel has no separately-deletable
+  // artifact: it always serves whatever the connected GitHub source
+  // currently contains, so the GitHub removal above (when a source target
+  // is connected) is what actually takes the page down on Vercel's next
+  // deploy — there is nothing further for this app to delete via Vercel's
+  // own API without touching an immutable past deployment snapshot, which
+  // would be cosmetic, not functional (a git-linked Vercel project always
+  // serves its LATEST deployment, never a specific pinned one).
+  try {
+    if (project.source_url) {
+      const deploymentTarget = await getVerifiedDeploymentTarget(project.id);
+      if (deploymentTarget?.method === 'vps') {
+        console.log(`${logTag} removing artifact via connected VPS target — entryId=${entry.id}`);
+        result.deployment = await deleteFromVpsTarget({ target: deploymentTarget, entry });
+      } else if (deploymentTarget?.method === 'wordpress') {
+        console.log(`${logTag} removing artifact via connected WordPress target — entryId=${entry.id}`);
+        result.deployment = await deleteFromWordpressTarget({ target: deploymentTarget, entry });
+      } else if (deploymentTarget?.method === 'vercel') {
+        result.deployment = {
+          success: true,
+          provider: 'vercel',
+          notControlled: true,
+          message:
+            'Vercel serves whatever the connected GitHub source currently contains — there is no separate Vercel artifact to delete. Removing the page from the GitHub source is what takes it down on Vercel\'s next deploy.',
+        };
+      }
+    }
+  } catch (err) {
+    console.error(`${logTag} deployment-target artifact removal failed — entryId=${entry.id}:`, err);
+    result.deployment = { success: false, error: err.message };
+  }
+
+  // Live verification — did removal actually take effect at the entry's
+  // real, previously-confirmed public URL? Only meaningful for an entry
+  // that ever actually reached 'live' (entry.live_url set) — one that only
+  // ever reached 'committed'/'verification_failed'/'failed' never had a
+  // confirmed public URL to re-check, so there is nothing to verify removal
+  // of. Bounded, quick check (liveCheck.js's verifyPageRemoved(), NOT the
+  // up-to-8-minute publish-side poll) — a hosting platform that hasn't yet
+  // redeployed from the removal commit is reported as `pending`, never
+  // silently treated as "removed" just because this app can't directly
+  // control that external platform's own deploy timing.
+  if (entry.live_url) {
+    console.log(`${logTag} verifying removal — entryId=${entry.id} url=${entry.live_url}`);
+    result.verification = await verifyPageRemoved({
+      url: entry.live_url,
+      entryId: entry.id,
+      expectedMarkers: [entry.keyword, entry.generated_content?.meta?.title].filter(Boolean),
+      logTag: '[pseo:live-check]',
+    });
+  }
+
+  return result;
 }

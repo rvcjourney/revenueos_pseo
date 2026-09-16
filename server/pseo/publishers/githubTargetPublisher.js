@@ -1,6 +1,6 @@
 import { decryptCredential } from '../../lib/credentialsCrypto.js';
 import { runExclusiveForProject } from '../../lib/githubSync.js';
-import { commitFilesToRepo, fetchFileText, injectPostIntoPostsArray, insertPageImport, insertOrReplaceRoute } from '../publishPage.js';
+import { commitFilesToRepo, fetchFileText, injectPostIntoPostsArray, insertPageImport, insertOrReplaceRoute, removePageArtifacts } from '../publishPage.js';
 import { renderStaticHtmlPage } from '../staticPageRenderer.js';
 import { readRepoBlogStructure, detectWebsiteTechnology, detectRepoChrome } from '../readSite.js';
 import { detectHostingProvider } from '../hostingDetection.js';
@@ -399,4 +399,60 @@ export async function publishToGithubTarget({ target, project, entry, content, b
     message:
       'Committed to GitHub. If this repository is connected to a CI/CD host (Vercel, Netlify, GitHub Pages, etc.), it may deploy automatically — deployment itself was not verified by this app.',
   };
+}
+
+// Permanent-delete counterpart to publishToGithubTarget() above — removes a
+// PSEO page's artifacts from the connected EXTERNAL repo (the delete
+// feature's own path for a project like the one this pipeline actually
+// publishes to via a user-connected GitHub target, e.g. client-motsb2b).
+// Re-detects the site's routing/blog structure FRESH, exactly as
+// tryPublishIntoSiteRouting() does at publish time — never trusts a stale
+// siteProfile for a destructive operation. Delegates every actual
+// removal/commit primitive to publishPage.js's removePageArtifacts(), the
+// SAME shared function removePageFromRepo() (the internal-LPB-project path)
+// uses, so the two publish surfaces can never drift out of sync on how a
+// page is actually removed.
+//
+// `lockKey` is `external-target:${owner}/${repo}` — the EXACT SAME
+// runExclusiveForProject() namespace publishToGithubTarget()'s own commit
+// calls already use for this repo, so a delete and a concurrent publish to
+// the same external repo can never race each other under two different
+// lock keys.
+export async function removePageFromGithubTarget({ target, entry }) {
+  const LOG = '[pseo:publish:github-target]';
+  const { owner, repo, branch: configBranch } = target.config || {};
+  const branch = configBranch || 'main';
+  if (!owner || !repo) throw new Error('[github-target] publish target is missing owner/repo configuration');
+
+  const token = decryptCredential(target.encrypted_credentials);
+  const headers = targetHeaders(token);
+
+  const slugValue = (entry?.page_path || '').replace(/^\//, '');
+  if (!slugValue) {
+    console.log(`${LOG} delete — entry has no recorded page_path, nothing to remove from ${owner}/${repo}`);
+    return { attempted: false, removed: [], notFound: [], reason: 'entry has no recorded page_path — never published' };
+  }
+
+  const structure = await readRepoBlogStructure({ owner, repoName: repo, ref: branch, headers, logId: `${owner}/${repo}` });
+  // Only the three fields removePageArtifacts()/computeSlugPaths() actually
+  // read — mirrors exactly what tryPublishIntoSiteRouting() already knows
+  // about this repo at publish time (structure.appDir/routingFile/
+  // blogStructure), just repackaged into the shape removePageArtifacts()
+  // expects instead of being read as separate local variables the way the
+  // publish path does.
+  const siteProfile = {
+    appDir: structure.appDir,
+    routingFile: structure.routingFile,
+    blogStructure: structure.blogStructure,
+  };
+
+  return removePageArtifacts({
+    org: owner,
+    repoName: repo,
+    branch,
+    headers,
+    entry,
+    siteProfile,
+    lockKey: `external-target:${owner}/${repo}`,
+  });
 }
