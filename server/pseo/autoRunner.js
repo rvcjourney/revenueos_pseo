@@ -282,9 +282,29 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
       let finalStatus;
       let finalError = null;
       let stoppedDuringPublish = false;
+      // FIX (root-cause investigation, i-29 "not found" report): live/
+      // committed are NOT written here anymore — decidePublishVerificationOutcome()
+      // (publishEntry.js) and publishPage.js's own internal stop/committed/
+      // live branches already wrote generation_status/generation_error
+      // directly to Supabase, with the FULL contextual message (publish
+      // provider, expected URL, "timed out"/"failed", diagnostic prefix when
+      // no deployment target is connected — see publishEntry.js's
+      // decidePublishVerificationOutcome()). This block used to redundantly
+      // call setEntryStatus() again right after, using only the bare
+      // `result.verify?.detail` — silently discarding that richer, already-
+      // persisted message and replacing it with a strictly worse one. This
+      // is exactly what caused a real entry's generation_error to show only
+      // "rendered page shows a not-found page (client-side routing did not
+      // match this route)" instead of the full "Committed via <target> but
+      // live verification timed out at <url>: ..." context that was
+      // actually written moments earlier. Only the two outcomes NOT already
+      // written by publishEntry()/publishPage() — no integration connected,
+      // and an unrecognized result shape — still need their own write here.
       if (result.published === false) {
         // publishEntry()'s own "no connected integration at all" branch —
         // content was generated but there was truly nowhere to publish it.
+        // This branch returns before ever touching Supabase, so this really
+        // is the only writer for this outcome.
         finalStatus = 'failed';
         finalError = result.message || 'No publishing integration connected';
       } else if (result.stopped) {
@@ -294,7 +314,6 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
         liveCount++;
       } else if (result.committed) {
         finalStatus = 'committed';
-        finalError = result.verify?.detail || result.message || 'Committed, but live verification did not succeed within the timeout.';
         committedCount++;
       } else {
         // Every real publish path (publishToVerifiedTarget() and
@@ -303,7 +322,8 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
         // shape. Treated as a failure rather than silently assumed live
         // (the previous behavior here was exactly the bug this fix closes,
         // per CLAUDE.md's own "never trust a success report alone"
-        // principle) — never guess success from an absence of signal.
+        // principle) — never guess success from an absence of signal. No
+        // earlier writer covers this shape, so it's written here.
         finalStatus = 'failed';
         finalError = 'Publish returned an unrecognized result shape (no live/committed/stopped field) — treating as a failure.';
       }
@@ -317,8 +337,15 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
         return { stopped: true, stoppedAt: i, reason: 'user-stop' };
       }
 
-      await deps.setEntryStatus(entryForPublish.id, finalStatus, finalError);
-      console.log(`${logTag} [${progress}] result — status=${finalStatus} liveUrl=${result.liveUrl || '(none)'}`);
+      if (finalStatus === 'live' || finalStatus === 'committed') {
+        // Already durably written (with full context) by publishEntry()/
+        // publishPage() above — this is a read-back for logging only, never
+        // a second write. See the FIX comment above.
+        console.log(`${logTag} [${progress}] result — status=${finalStatus} liveUrl=${result.liveUrl || '(none)'} (already recorded by the publish step)`);
+      } else {
+        await deps.setEntryStatus(entryForPublish.id, finalStatus, finalError);
+        console.log(`${logTag} [${progress}] result — status=${finalStatus} liveUrl=${result.liveUrl || '(none)'}`);
+      }
 
       if (finalStatus === 'failed') {
         console.log(`${logTag} [${progress}] page failed — stopping run, later pages will not be generated or published`);

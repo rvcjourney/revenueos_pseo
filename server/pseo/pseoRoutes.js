@@ -56,6 +56,32 @@ const DOMAIN_SUFFIX = 'b2botix.ai';
 // per-page live-check.
 const DIAGNOSTIC_NEW_PAGE_PATH = '/b2b-lead-generation-for-manufacturing-companies';
 
+// Per-entry in-flight guard (root-cause investigation into a "published
+// twice"/duplicate-commit report for the manual publish routes below,
+// CLAUDE.md §16/§17) — mirrors autoRunner.js's own `activeRuns` Set, but at
+// the single-entry level. autoRunner.js already guards its own project-level
+// batch run against a duplicate concurrent trigger; the manual single-entry
+// routes below (POST /publish, /publish-batch, /rerender, /regenerate) had
+// NO equivalent protection at all — confirmed by inspection, not assumed —
+// so a double-click, a slow network retry that the UI resubmits, or two
+// browser tabs open on the same entry could all independently call
+// publishEntry()/publishViaConnectedTargets() concurrently for the SAME
+// entry, each one committing to GitHub and deploying on its own. Deliberately
+// generic (keyed only by entryId, not scoped to any one project/keyword) so
+// it protects every caller of these routes, not a one-off fix for any
+// specific entry. In-memory only, same scope/lifetime as `activeRuns`.
+const activeEntryPublishes = new Set();
+
+function beginEntryPublish(entryId) {
+  if (activeEntryPublishes.has(entryId)) return false;
+  activeEntryPublishes.add(entryId);
+  return true;
+}
+
+function endEntryPublish(entryId) {
+  activeEntryPublishes.delete(entryId);
+}
+
 const ENTRY_STATUSES = ['pending', 'approved', 'scheduled', 'published'];
 // Only these are user-editable via PATCH — plan_id/project_id/user_id/id/
 // created_at/scheduled_date/live_url/page_path are either identity columns
@@ -1045,35 +1071,42 @@ router.post('/publish', async (req, res) => {
   const { projectId, entryId, regenerate } = req.body;
   if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
 
-  const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
-    .select('*')
-    .eq('id', projectId)
-    .eq('user_id', req.user.id)
-    .single();
-  if (projectError || !project) {
-    return res.status(404).json({ error: 'project not found' });
+  if (!beginEntryPublish(entryId)) {
+    return res.status(409).json({ error: 'This page already has a publish in progress — please wait for it to finish before trying again.' });
   }
-
-  const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
-    .select('*')
-    .eq('id', entryId)
-    .eq('project_id', projectId)
-    .eq('user_id', req.user.id)
-    .single();
-  if (entryError || !entry) {
-    return res.status(404).json({ error: 'entry not found' });
-  }
-
   try {
-    const result = await publishEntry({ project, entry, regenerate, logTag: '[pseo:publish]' });
-    res.json(result);
-  } catch (err) {
-    // publishPage() throws a step-tagged error message (e.g. "[deploy] ...")
-    // for any genuine failure — never leaves a partial-publish state silently.
-    console.error('[pseo:publish] unhandled error:', err);
-    res.status(502).json({ error: err.message });
+    const { data: project, error: projectError } = await supabase
+      .from('lpb_projects')
+      .select('*')
+      .eq('id', projectId)
+      .eq('user_id', req.user.id)
+      .single();
+    if (projectError || !project) {
+      return res.status(404).json({ error: 'project not found' });
+    }
+
+    const { data: entry, error: entryError } = await supabase
+      .from('lpb_pseo_entries')
+      .select('*')
+      .eq('id', entryId)
+      .eq('project_id', projectId)
+      .eq('user_id', req.user.id)
+      .single();
+    if (entryError || !entry) {
+      return res.status(404).json({ error: 'entry not found' });
+    }
+
+    try {
+      const result = await publishEntry({ project, entry, regenerate, logTag: '[pseo:publish]' });
+      res.json(result);
+    } catch (err) {
+      // publishPage() throws a step-tagged error message (e.g. "[deploy] ...")
+      // for any genuine failure — never leaves a partial-publish state silently.
+      console.error('[pseo:publish] unhandled error:', err);
+      res.status(502).json({ error: err.message });
+    }
+  } finally {
+    endEntryPublish(entryId);
   }
 });
 
@@ -1142,6 +1175,16 @@ router.post('/publish-batch', async (req, res) => {
       continue;
     }
 
+    // Same per-entry in-flight guard as POST /publish above — a batch
+    // running here alongside a single-entry Publish click (or another
+    // batch) on the same entry id must not run both concurrently.
+    if (!beginEntryPublish(entryId)) {
+      console.warn(`[pseo:publish-batch] ${progress} skipped — entryId=${entryId} already has a publish in progress`);
+      results.push({ entryId, ok: false, error: 'This page already has a publish in progress — skipped' });
+      failCount++;
+      continue;
+    }
+
     try {
       const result = await publishEntry({ project, entry, regenerate, logTag: '[pseo:publish-batch]' });
       console.log(`[pseo:publish-batch] ${progress} done — entryId=${entryId} liveUrl=${result.liveUrl}`);
@@ -1151,6 +1194,8 @@ router.post('/publish-batch', async (req, res) => {
       console.error(`[pseo:publish-batch] ${progress} failed — entryId=${entryId}:`, err);
       results.push({ entryId, ok: false, error: err.message });
       failCount++;
+    } finally {
+      endEntryPublish(entryId);
     }
   }
 
@@ -1184,6 +1229,10 @@ router.post('/rerender', async (req, res) => {
   const { projectId, entryId } = req.body;
   if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
 
+  if (!beginEntryPublish(entryId)) {
+    return res.status(409).json({ error: 'This page already has a publish in progress — please wait for it to finish before trying again.' });
+  }
+  try {
   const { data: project, error: projectError } = await supabase
     .from('lpb_projects')
     .select('*')
@@ -1210,7 +1259,6 @@ router.post('/rerender', async (req, res) => {
       error: 'No saved content for this entry yet — run POST /publish (or /write-content, /render-page) at least once before using /rerender.',
     });
   }
-
   try {
     console.log(`[pseo:rerender] using saved content (no Claude calls) — entryId=${entry.id}`);
 
@@ -1268,6 +1316,9 @@ router.post('/rerender', async (req, res) => {
     console.error('[pseo:rerender] unhandled error:', err);
     res.status(502).json({ error: err.message });
   }
+  } finally {
+    endEntryPublish(entryId);
+  }
 });
 
 // POST /api/pseo/regenerate — body { projectId, entryId, feedback? }. The
@@ -1307,41 +1358,48 @@ router.post('/regenerate', async (req, res) => {
     return res.status(400).json({ error: 'feedback must be a string' });
   }
 
-  const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
-    .select('*')
-    .eq('id', projectId)
-    .eq('user_id', req.user.id)
-    .single();
-  if (projectError || !project) return res.status(404).json({ error: 'project not found' });
-
-  const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
-    .select('*')
-    .eq('id', entryId)
-    .eq('project_id', projectId)
-    .eq('user_id', req.user.id)
-    .single();
-  if (entryError || !entry) return res.status(404).json({ error: 'entry not found' });
-
+  if (!beginEntryPublish(entryId)) {
+    return res.status(409).json({ error: 'This page already has a publish in progress — please wait for it to finish before trying again.' });
+  }
   try {
-    console.log(`[pseo:regenerate] entryId=${entry.id} keyword="${entry.keyword}" hasFeedback=${Boolean(feedback && feedback.trim())}`);
-    const result = await publishEntry({
-      project,
-      entry,
-      regenerate: true,
-      intelligentRegenerate: true,
-      feedback,
-      logTag: '[pseo:regenerate]',
-    });
-    res.json(result);
-  } catch (err) {
-    // Same convention as every other publish failure in this file
-    // (POST /publish's own catch) — the entry's existing live artifacts and
-    // database row are untouched by a thrown error; the caller only ever
-    // sees a clear failure message, never a silently broken/deleted page.
-    console.error('[pseo:regenerate] unhandled error — the previous page remains untouched:', err);
-    res.status(502).json({ error: err.message });
+    const { data: project, error: projectError } = await supabase
+      .from('lpb_projects')
+      .select('*')
+      .eq('id', projectId)
+      .eq('user_id', req.user.id)
+      .single();
+    if (projectError || !project) return res.status(404).json({ error: 'project not found' });
+
+    const { data: entry, error: entryError } = await supabase
+      .from('lpb_pseo_entries')
+      .select('*')
+      .eq('id', entryId)
+      .eq('project_id', projectId)
+      .eq('user_id', req.user.id)
+      .single();
+    if (entryError || !entry) return res.status(404).json({ error: 'entry not found' });
+
+    try {
+      console.log(`[pseo:regenerate] entryId=${entry.id} keyword="${entry.keyword}" hasFeedback=${Boolean(feedback && feedback.trim())}`);
+      const result = await publishEntry({
+        project,
+        entry,
+        regenerate: true,
+        intelligentRegenerate: true,
+        feedback,
+        logTag: '[pseo:regenerate]',
+      });
+      res.json(result);
+    } catch (err) {
+      // Same convention as every other publish failure in this file
+      // (POST /publish's own catch) — the entry's existing live artifacts and
+      // database row are untouched by a thrown error; the caller only ever
+      // sees a clear failure message, never a silently broken/deleted page.
+      console.error('[pseo:regenerate] unhandled error — the previous page remains untouched:', err);
+      res.status(502).json({ error: err.message });
+    }
+  } finally {
+    endEntryPublish(entryId);
   }
 });
 

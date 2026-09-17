@@ -38,6 +38,13 @@ function makeStore(initialEntries) {
     },
     publishEntry: async ({ entry }) => {
       calls.push(`publish:${entry.id}`);
+      // Simulates publishEntry.js's own publish path (decidePublishVerificationOutcome())
+      // already having written generation_status='live' directly to Supabase
+      // — processEntriesSequentially must trust this and not write it again
+      // itself (same "publishEntry() is the sole writer" contract E4 below
+      // establishes for the 'stopped' outcome).
+      const e = store.get(entry.id);
+      if (e) e.generation_status = 'live';
       return { ok: true, live: true, liveUrl: `https://example.com/${entry.id}` };
     },
     fetchLatestPlan: async () => ({ id: 'plan-1' }),
@@ -74,9 +81,12 @@ test('A2: every page reaches the persisted generating -> generated -> publishing
 
   await processEntriesSequentially({ project: { id: 'p1' }, entries, logTag: '[test]', deps });
 
+  // 'live' is NOT in this list — it's written directly by publishEntry()
+  // itself (simulated above), not via a second setEntryStatus() call from
+  // processEntriesSequentially (the redundant-write bug this fix closes).
   assert.deepEqual(
     calls.filter((c) => c.startsWith('status:')),
-    ['status:e1:generating', 'status:e1:generated', 'status:e1:publishing', 'status:e1:live']
+    ['status:e1:generating', 'status:e1:generated', 'status:e1:publishing']
   );
   assert.equal(store.get('e1').generation_status, 'live');
 });
@@ -97,6 +107,8 @@ test('B: a failed publish stops the run immediately — later entries are never 
   deps.publishEntry = async ({ entry }) => {
     calls.push(`publish:${entry.id}`);
     if (entry.id === 'e2') return { ok: true, published: false, message: 'No publishing integration connected' };
+    const e = store.get(entry.id);
+    if (e) e.generation_status = 'live';
     return { ok: true, live: true, liveUrl: `https://example.com/${entry.id}` };
   };
 
@@ -142,13 +154,28 @@ test('B3: a "committed" (not yet independently confirmed live) result is NOT a f
     { id: 'e2', keyword: 'k2', generation_status: 'queued' },
   ];
   const { store, deps } = makeStore(entries);
-  deps.publishEntry = async ({ entry }) => ({ ok: true, committed: true, live: false, verify: { detail: 'timed out' } });
+  deps.publishEntry = async ({ entry }) => {
+    // Simulates publishEntry.js's decidePublishVerificationOutcome() having
+    // already written generation_status='committed' (with the full,
+    // contextual generation_error) directly — processEntriesSequentially
+    // must not overwrite it with the bare verify.detail.
+    const e = store.get(entry.id);
+    if (e) {
+      e.generation_status = 'committed';
+      e.generation_error = 'Committed via github but live verification timed out at https://example.com: timed out';
+    }
+    return { ok: true, committed: true, live: false, verify: { detail: 'timed out' } };
+  };
 
   const result = await processEntriesSequentially({ project: { id: 'p1' }, entries, logTag: '[test]', deps });
 
   assert.equal(result.stopped, false);
   assert.equal(store.get('e1').generation_status, 'committed');
   assert.equal(store.get('e2').generation_status, 'committed');
+  // The full, contextual message survives — not replaced with the bare
+  // verify.detail ("timed out"), which is exactly the root-cause bug this
+  // fix closes (CLAUDE.md §16/§17).
+  assert.match(store.get('e1').generation_error, /Committed via github but live verification timed out/);
 });
 
 // ============================================================================
@@ -337,6 +364,8 @@ test('E2: a stop requested after page 1 finishes halts before page 2 starts — 
   deps.publishEntry = async ({ entry }) => {
     calls.push(`publish:${entry.id}`);
     if (entry.id === 'e1') requestStop(project.id); // simulate the user clicking Stop while e1 was in flight
+    const e = store.get(entry.id);
+    if (e) e.generation_status = 'live';
     return { ok: true, live: true, liveUrl: `https://example.com/${entry.id}` };
   };
 
