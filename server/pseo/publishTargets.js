@@ -225,21 +225,28 @@ export async function deletePublishTarget(id, userId) {
 // getVerifiedDeploymentTarget() above — decryption happens inside the
 // method-specific publisher, never here, so this dispatcher itself never
 // touches the plaintext secret.
-// `siteProfile` (optional, site-aware PSEO rendering pass) is only actually
-// consumed by the 'vps' adapter today (deployToVpsTarget() -> deployViaSftp()
-// -> renderStaticHtmlPage()) — threaded through generically to every method
-// here regardless, so a future adapter that needs it never requires a second
-// change to this dispatcher. 'github' never needs it: publishToGithubTarget()
+// `siteProfile` (optional, site-aware PSEO rendering pass) is threaded
+// generically to every method here, so a future adapter that needs it never
+// requires a second change to this dispatcher. 'vps' consumes it today
+// (deployToVpsTarget() -> deployViaSftp() -> renderStaticHtmlPage()).
+// 'github' needs it too, but only for ONE of its two branches:
+// publishToGithubTarget()'s smart-routing attempt (tryPublishIntoSiteRouting())
 // computes its own repo chrome directly via detectRepoChrome() against the
-// CONNECTED target repo, which is a more accurate source than the project's
-// own siteProfile (which may describe a different site than the repo this
-// specific target points at). 'vercel' has no rendering role of its own
+// CONNECTED target repo — a more accurate source than siteProfile for that
+// branch, and unaffected by what's forwarded here. But that function's OWN
+// static-fallback branch (used whenever smart routing isn't possible, e.g. a
+// genuinely static HTML site with no Vite/router structure to detect) had no
+// design signal of its own to fall back on — siteProfile.externalChrome (the
+// project's own live-website snapshot) is exactly that signal, and was
+// simply never forwarded this far, so it was silently unreachable for every
+// GitHub-target static-HTML publish (root cause fix — see CLAUDE.md's static-
+// site design-matching audit). 'vercel' has no rendering role of its own
 // (deploys whatever the connected GitHub source already committed).
 // 'wordpress' deliberately never receives externalChrome for injection — see
 // wordpressAdapter.js and renderContentBodyHtml()'s own comments.
 export async function publishViaTarget({ target, project, entry, content, blueprint, siteProfile }) {
   if (target.method === 'github') {
-    return publishToGithubTarget({ target, project, entry, content, blueprint });
+    return publishToGithubTarget({ target, project, entry, content, blueprint, siteProfile });
   }
   const adapter = METHOD_ADAPTERS[target.method];
   if (!adapter) throw new Error(`Unsupported publish target method: "${target.method}"`);

@@ -154,7 +154,17 @@ test('captures header/footer/stylesheet/font/logo chrome from a real (SSR) page,
   assert.deepEqual(chrome.fontUrls, ['https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans']);
   assert.equal(chrome.logoUrl, 'https://www.quickicp.com/assets/logo.png');
   assert.equal(chrome.assetBaseUrl, 'https://www.quickicp.com');
-  assert.equal(chrome.designTokens, null); // deliberately not attempted in this pass
+  // This fixture is Tailwind-class-only, same as quickicp.com's real markup
+  // (no inline style="..." attributes anywhere) — extractDesignTokens()
+  // correctly finds nothing real to report, same "never invent" convention
+  // as accentColor's own null just below.
+  assert.deepEqual(chrome.designTokens, {
+    bodyTextColor: null,
+    backgroundColor: null,
+    headingFontFamily: null,
+    bodyFontFamily: null,
+    borderRadiusHint: null,
+  });
   // Tailwind-utility-class-only markup (bg-background/border-b, no inline
   // color literal anywhere) — correctly finds nothing, same as the real
   // quickicp.com site this fixture is modeled on.

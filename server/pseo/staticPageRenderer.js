@@ -300,13 +300,13 @@ function applyBodyFontSize(html) {
 // site's header/nav/footer/branding for every post regardless of what
 // content this function produces, so injecting siteProfile.externalChrome's
 // captured header/footer HTML here would duplicate WordPress's own chrome,
-// not preserve it. externalChrome.designTokens is also always null today
-// (websiteSnapshot.js deliberately doesn't fetch/parse third-party CSS
-// content in this pass, see its own comment), so there's nothing real yet
-// for even an optional content-area color-coordination mode to consume —
-// adding an unused parameter for that now would be speculative. If
-// designTokens is ever populated in a future pass, this signature is the
-// place to extend, not before.
+// not preserve it. This holds regardless of whether externalChrome.designTokens
+// is populated (websiteSnapshot.js's extractDesignTokens(), a later,
+// conservative inline-style-only extraction — see that file's own comment) —
+// a content-area color-coordination mode built on it would still fight
+// WordPress's own theme the same way header/footer injection would, so this
+// function stays siteProfile-free by design, not by that field's own
+// availability.
 export function renderContentBodyHtml(content = {}) {
   // Never rendered — removed per explicit client direction: no free-standing
   // paragraph between the H1 (the WordPress post title) and the first H2
@@ -538,6 +538,26 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
     // already uses for its own .pseo-cta background (#f4f4f5) — no new color
     // invented, just the existing accent value correctly converted.
     const accentColorTint = toRgbaTint(accentColor, 0.08);
+    // designTokens (websiteSnapshot.js's extractDesignTokens(), a later,
+    // conservative addition) — only ever a real, inline-style-sourced value
+    // or null, same "never invent" discipline as accentColor above. Applied
+    // narrowly, scoped to .pseo-generated-content only (never :root/body —
+    // see the comment on that rule below, "must never override [the site's
+    // own stylesheet]"): a font-family override where one was actually
+    // captured, and a border-radius bucket on the two CTA-style buttons
+    // where one was actually captured. backgroundColor/bodyTextColor are
+    // extracted and available on designTokens (verified by test) but
+    // deliberately NOT applied to this template yet — a single inline
+    // style="color:...end" this codebase happened to capture (e.g. from an
+    // unrelated promo banner) is a much weaker signal for the WHOLE page's
+    // color scheme than it is for a font choice, and getting it wrong here
+    // risks an actively worse-looking page than the existing neutral
+    // default; left as a real, available field for a later, more
+    // conservative pass rather than wired in speculatively now.
+    const tokens = chrome.designTokens || {};
+    const bodyFontFamily = tokens.bodyFontFamily || null;
+    const headingFontFamily = tokens.headingFontFamily || bodyFontFamily;
+    const ctaBorderRadius = tokens.borderRadiusHint === 'sharp' ? '4px' : tokens.borderRadiusHint === 'rounded' ? '0.75rem' : null; // 'pill'/null both keep this template's own existing 999px default
 
     const html = `<!doctype html>
 <html lang="en">
@@ -569,7 +589,7 @@ ${stylesheetLinks}
      fix — this uses a fixed, generous value in the same 7rem range rather
      than a detected one; on a site whose header is normal-flow (not fixed),
      this just reads as extra breathing room, not a bug. */
-  .pseo-generated-content { max-width: 760px; margin: 0 auto; padding: 7rem 1.5rem 4rem; font-size: 1.125rem; line-height: 1.75; }
+  .pseo-generated-content { max-width: 760px; margin: 0 auto; padding: 7rem 1.5rem 4rem; font-size: 1.125rem; line-height: 1.75;${bodyFontFamily ? ` font-family: ${bodyFontFamily};` : ''} }
   .pseo-generated-content .pseo-hero { border-left: 3px solid ${accentColor}; padding-left: 1rem; margin-bottom: 2.5rem; }
   /* font-weight is explicit on every heading rule below, not left to the
      browser default — confirmed on a real live page that the destination
@@ -579,7 +599,7 @@ ${stylesheetLinks}
      selector here already wins on specificity over that bare-tag Preflight
      rule, so declaring the weight explicitly is enough — no !important
      needed. */
-  .pseo-generated-content .pseo-hero h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); font-weight: 700; margin: 0 0 1rem; }
+  .pseo-generated-content .pseo-hero h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); font-weight: 700; margin: 0 0 1rem;${headingFontFamily ? ` font-family: ${headingFontFamily};` : ''} }
   /* Paragraph spacing — confirmed missing on a real live page (quickicp.com):
      the destination site's own stylesheet zeroes paragraph margin entirely
      (p{margin:0;padding:0}, part of the same Tailwind reset that strips
@@ -613,11 +633,11 @@ ${stylesheetLinks}
   .pseo-generated-content .faq-answer { margin-top: 0.6rem; }
   .pseo-generated-content .pseo-cta { margin-top: 3rem; padding: 2rem; border-radius: 1rem; background: ${accentColorTint}; text-align: center; }
   .pseo-generated-content .pseo-cta h2 { font-size: 1.5rem; font-weight: 700; }
-  .pseo-generated-content .pseo-cta-button { display: inline-block; margin-top: 1rem; padding: 0.7rem 1.6rem; border-radius: 999px; background: ${accentColor}; color: #fff; text-decoration: none; font-weight: 600; cursor: pointer; transition: opacity 0.2s ease; }
+  .pseo-generated-content .pseo-cta-button { display: inline-block; margin-top: 1rem; padding: 0.7rem 1.6rem; border-radius: ${ctaBorderRadius || '999px'}; background: ${accentColor}; color: #fff; text-decoration: none; font-weight: 600; cursor: pointer; transition: opacity 0.2s ease; }
   .pseo-generated-content .pseo-cta-button:hover { opacity: 0.9; }
   .pseo-generated-content .pseo-resource-cta { margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid #e2e8f0; }
   .pseo-generated-content .pseo-resource-cta p { margin: 0; }
-  .pseo-generated-content .pseo-resource-cta-button { display: inline-block; padding: 0.3rem 0.85rem; margin: 0 0.15rem; border-radius: 999px; border: 1.5px solid ${accentColor}; color: ${accentColor}; font-weight: 600; font-size: 0.9em; text-decoration: none; cursor: pointer; transition: background-color 0.2s ease, color 0.2s ease; }
+  .pseo-generated-content .pseo-resource-cta-button { display: inline-block; padding: 0.3rem 0.85rem; margin: 0 0.15rem; border-radius: ${ctaBorderRadius || '999px'}; border: 1.5px solid ${accentColor}; color: ${accentColor}; font-weight: 600; font-size: 0.9em; text-decoration: none; cursor: pointer; transition: background-color 0.2s ease, color 0.2s ease; }
   .pseo-generated-content .pseo-resource-cta-button:hover { background-color: ${accentColor}; color: #fff; }
   /* Table CSS — confirmed missing entirely before this change. The
      destination site's own stylesheet (Tailwind Preflight) sets a bare
@@ -690,6 +710,23 @@ ${renderFaqJsonLd(content.faq)}
   .pseo-page ul { list-style: disc; }
   .pseo-page ol { list-style: decimal; }
   .pseo-page li { margin-bottom: 0.5rem; }
+  /* Table CSS — this fallback template never had this rule at all (unlike
+     the chrome-wrapped template above, which already needed it to correct
+     for a destination site's OWN stylesheet stripping default table
+     borders/padding — see that template's own comment on this exact rule).
+     This template has no destination stylesheet to fight, but an AI-written
+     <table> (contentWriter.js already emits correct, semantic <thead>/
+     <tbody>/<th>/<td> markup) still needs SOME styling — a bare browser-
+     default <table> has no visible borders or cell padding at all, which is
+     exactly the gap this closes. Same rule set as the chrome-wrapped
+     template's own table CSS, just unprefixed to match this template's own
+     existing convention (every other selector here is bare, not scoped
+     under .pseo-page, since this template has no external stylesheet to
+     avoid colliding with). */
+  .pseo-page table { width: 100%; border-collapse: collapse; margin: 1.75rem 0; font-size: 0.95rem; }
+  .pseo-page th,
+  .pseo-page td { border: 1px solid #e2e8f0; padding: 0.65rem 0.9rem; text-align: left; vertical-align: top; }
+  .pseo-page thead th { background: #f8fafc; font-weight: 700; }
   /* FIX (root cause of "generated pages are always blue"): this was a
      hardcoded indigo literal used unconditionally on EVERY page that falls
      back to this fully self-contained template (no site branding to match

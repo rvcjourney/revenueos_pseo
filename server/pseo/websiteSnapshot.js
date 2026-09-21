@@ -81,13 +81,16 @@ function absolutize(url, base) {
 // Captures the site's real header/nav/footer markup, stylesheet/font links,
 // and a best-effort logo — the "no buildable repo" counterpart to
 // readSite.js's detectRepoChrome() (which reuses actual component files for
-// a real repo). Deliberately does NOT fetch/parse the linked stylesheets'
-// own CSS content, and deliberately does NOT attempt a full color/typography
-// token extraction (`designTokens` stays null in this pass) — the captured
-// <link rel="stylesheet"> reference alone already carries the site's real
-// colors/fonts through into a generated page without this codebase needing
-// to re-derive them; parsing third-party CSS content is real added scope
-// this feature doesn't need to work.
+// a real repo). Still deliberately does NOT fetch/parse the linked
+// stylesheets' own CSS content — the captured <link rel="stylesheet">
+// reference alone already carries the site's real colors/fonts through into
+// a generated page without this codebase needing to re-derive them; parsing
+// third-party CSS content remains real added scope this feature doesn't
+// need. `designTokens` (extractDesignTokens(), below) is populated on a
+// narrower, conservative basis: real INLINE style="..." values already
+// present on elements this function already loaded, never a parsed <style>/
+// external-stylesheet rule — every field stays null when nothing real was
+// found inline, same "never invent" discipline as detectAccentColor().
 
 // Third-party HTML must never be trusted blindly (an explicit safety
 // requirement for this feature) — strips every <script>/<iframe>, every
@@ -181,6 +184,105 @@ export function detectAccentColor(html) {
   return `rgb(${winningKey})`;
 }
 
+// Best-effort design-token extraction — the externalChrome.designTokens
+// extension point this field has always reserved (see its own comment,
+// below), populated for the first time here. Same "never invent, real
+// captured literal values only" discipline as detectAccentColor() above:
+// every field is read from an actual INLINE style="..." attribute on a real
+// element already in the loaded DOM — never a parsed <style>/external
+// stylesheet rule (that would mean a real CSS parser and a "which rule wins"
+// cascade/specificity resolver, meaningfully more scope than a conservative,
+// best-effort signal warrants) and never a guessed/default value. Any field
+// this can't find stays null — callers (staticPageRenderer.js) already have
+// a safe, neutral fallback for a null value, same convention as accentColor.
+// Every value this returns is later interpolated directly into a
+// staticPageRenderer.js <style> block with NO further HTML-escaping (a real
+// CSS value inside a <style> tag is never HTML-escaped the way a text node
+// or attribute value would be) — so unlike sanitizeCapturedHtml() (which
+// strips <script>/event handlers from HTML MARKUP this codebase renders as
+// markup), a captured value here must be validated as a PLAUSIBLE CSS value
+// with no way to break out of the <style> tag at all, not merely "not a
+// script tag." A third-party site's own raw style="..." attribute is
+// untrusted input; something containing "<", ">", "{", or "}" could
+// otherwise close the <style> tag early (e.g. a crafted "</style><script>...")
+// or inject a second, attacker-controlled CSS rule. Rejecting anything
+// outside a conservative allow-list of characters real CSS property values
+// use (letters, digits, spaces, commas, quotes, #, ., %, -, /) is stricter
+// than any real font-family/color value needs to be, which is exactly the
+// point — reject first, never try to selectively strip just the dangerous
+// part of an untrusted string.
+const SAFE_CSS_VALUE_RE = /^[a-zA-Z0-9\s,'".#%\-/]+$/;
+
+function readInlineStyleProp(styleAttr, prop) {
+  if (!styleAttr) return null;
+  const re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+?)\\s*(?:;|$)`, 'i');
+  const match = re.exec(styleAttr);
+  if (!match) return null;
+  const value = match[1].trim();
+  return SAFE_CSS_VALUE_RE.test(value) ? value : null;
+}
+
+// Buckets an inline border-radius value into a coarse, renderer-usable hint
+// rather than passing through an arbitrary raw CSS value (e.g. "6px" vs.
+// "0.375rem" vs. "6.5px" are all "rounded" for styling purposes — the
+// renderer needs a decision, not a precise measurement it would have to
+// re-interpret itself). A bare "0"/"0px" is deliberately NOT reported as
+// "sharp" — real markup often has a stray border-radius:0 on an unrelated
+// element (e.g. clearing a browser default), which is a much weaker signal
+// than an ACTUAL rounded/pill value genuinely chosen by the site's design;
+// staying null (matching the "never invent" rule) is safer than asserting a
+// brand choice from a single zero value.
+function bucketBorderRadius(rawValue) {
+  if (!rawValue) return null;
+  const trimmed = rawValue.trim();
+  if (/^(9999px|50%)$/i.test(trimmed)) return 'pill';
+  const pxMatch = /^([\d.]+)px$/.exec(trimmed);
+  if (pxMatch) {
+    const px = parseFloat(pxMatch[1]);
+    if (px <= 0) return null;
+    if (px >= 20) return 'pill';
+    if (px >= 4) return 'rounded';
+    return 'sharp';
+  }
+  const remMatch = /^([\d.]+)rem$/.exec(trimmed);
+  if (remMatch) {
+    const px = parseFloat(remMatch[1]) * 16; // same 16px-base assumption this codebase's own CSS already uses elsewhere (e.g. staticPageRenderer.js's own rem-based sizing)
+    if (px <= 0) return null;
+    if (px >= 20) return 'pill';
+    if (px >= 4) return 'rounded';
+    return 'sharp';
+  }
+  return null; // an unrecognized unit/expression — never guess
+}
+
+// `$` is the full loaded page DOM (cheerio.load() on the whole fetched
+// page), not just the captured header/footer/nav fragment — so `<body>`'s
+// own inline style and the page's first real heading are both in scope here,
+// same access level detectAccentColor()'s own caller already has. A
+// button/link-shaped element's border-radius is read from the ALREADY-
+// CAPTURED header/footer/nav markup only (never the whole page — a random
+// unrelated element's border-radius is not a real design signal), scanning
+// real interactive elements in priority order (a real <button>, then an
+// anchor styled to look like one via a common class-name convention).
+function extractDesignTokens($, chromeHtmlForRadius) {
+  const bodyStyle = $('body').attr('style') || null;
+  const bodyTextColor = readInlineStyleProp(bodyStyle, 'color');
+  const backgroundColor = readInlineStyleProp(bodyStyle, 'background-color') || readInlineStyleProp(bodyStyle, 'background');
+  const bodyFontFamily = readInlineStyleProp(bodyStyle, 'font-family');
+
+  const firstHeading = $('h1').first();
+  const headingFontFamily = readInlineStyleProp(firstHeading.attr('style'), 'font-family');
+
+  let borderRadiusHint = null;
+  if (chromeHtmlForRadius) {
+    const $$ = cheerio.load(chromeHtmlForRadius, null, false);
+    const buttonish = $$('button, a[class*="btn"], a[class*="button"]').first();
+    borderRadiusHint = bucketBorderRadius(readInlineStyleProp(buttonish.attr('style'), 'border-radius'));
+  }
+
+  return { bodyTextColor, backgroundColor, headingFontFamily, bodyFontFamily, borderRadiusHint };
+}
+
 // Shared by both the plain-fetch DOM and the Playwright-rendered DOM below
 // — one place that knows how to turn a loaded DOM into externalChrome,
 // regardless of which mechanism produced it. Returns null when no chrome at
@@ -243,8 +345,10 @@ function extractChromeFromDom($, normalizedUrl) {
     // used elsewhere in this codebase (renderPage.js's own theme-token
     // handling).
     accentColor,
-    // Deliberately not fetched/parsed in this pass — see module comment.
-    designTokens: null,
+    // Best-effort, inline-style-only extraction (extractDesignTokens() above)
+    // — real fields when actually found in the captured markup, null
+    // otherwise; never a parsed external stylesheet, never invented.
+    designTokens: extractDesignTokens($, [headerHtml, footerHtml, navHtml].filter(Boolean).join(' ')),
   };
 }
 

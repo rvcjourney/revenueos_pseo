@@ -244,7 +244,7 @@ async function tryPublishIntoSiteRouting({ owner, repo, branch, headers, project
   };
 }
 
-export async function publishToGithubTarget({ target, project, entry, content, blueprint }) {
+export async function publishToGithubTarget({ target, project, entry, content, blueprint, siteProfile }) {
   const LOG = '[pseo:publish:github-target]';
   const { owner, repo, branch: configBranch } = target.config || {};
   const branch = configBranch || 'main';
@@ -315,7 +315,17 @@ export async function publishToGithubTarget({ target, project, entry, content, b
     console.warn(`${LOG} smart routing-aware publish failed for ${owner}/${repo}, falling back to standalone pseo-pages/ file — ${err.message}`);
   }
 
-  const { html, fileSlug, title } = renderStaticHtmlPage({ content, entry, companyName: project?.company_name });
+  // FIX (siteProfile propagation): this call used to omit siteProfile
+  // entirely, so usableExternalChrome() (staticPageRenderer.js) always saw
+  // undefined and the chrome-wrapped rendering mode — header/nav/footer/
+  // stylesheet/accent-color matching the connected site's own real design —
+  // was structurally unreachable for every static-fallback publish, even
+  // when a real externalChrome had already been captured for this project.
+  // siteProfile is now forwarded from publishToGithubTarget()'s own
+  // parameter (threaded all the way from getContentForEntry(), unchanged by
+  // this fix); renderStaticHtmlPage() itself is untouched — it already
+  // handled an optional siteProfile correctly, it just never received one.
+  const { html, fileSlug, title } = renderStaticHtmlPage({ content, entry, companyName: project?.company_name, siteProfile });
   const filePath = `${PSEO_DIR}/${fileSlug}.html`;
 
   console.log(`${LOG} publishing — repo=${owner}/${repo} branch=${branch} file=${filePath}`);
