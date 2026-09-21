@@ -482,6 +482,40 @@ function validateSeo({ content, blueprint, entry, siteProfile, resourceMap }) {
         penalty: Math.min(15, invalidLinks.length * 5),
       });
     }
+    // Target is 4-6 internal links per page (pagePlanner.js requirement 9) —
+    // a soft, scored penalty here, NOT a hard failure: a genuinely thin site
+    // (few real existingPages) can legitimately never reach 4-6 without
+    // inventing/repeating links, which is explicitly worse than falling
+    // short honestly. Only penalizes when enough REAL distinct targets
+    // (validPaths) actually exist to have made 4-6 achievable — never faults
+    // a page for a shortfall the site's own structure made impossible.
+    const MIN_INTERNAL_LINKS = 4;
+    if (internalLinks.length < MIN_INTERNAL_LINKS && validPaths.size >= MIN_INTERNAL_LINKS) {
+      penalties.push({
+        message: `only ${internalLinks.length} internal link(s) — target is at least ${MIN_INTERNAL_LINKS} (this site has ${validPaths.size} real page(s) available to link to)`,
+        penalty: Math.min(10, (MIN_INTERNAL_LINKS - internalLinks.length) * 3),
+        recommendation: `Add ${MIN_INTERNAL_LINKS - internalLinks.length} more internal link(s) to other real pages on the site, with distinct anchor text.`,
+      });
+    }
+    // Repeated anchor text — confirmed real risk (pagePlanner.js's own
+    // instruction can still be ignored by the model): the exact same anchor
+    // text used for two or more links reads as spammy/templated, not
+    // contextually relevant. Case-insensitive, trimmed comparison; only
+    // flags a text that's reused, never a single occurrence.
+    const anchorCounts = new Map();
+    for (const l of internalLinks) {
+      const anchor = (l?.anchorText || '').trim().toLowerCase();
+      if (!anchor) continue;
+      anchorCounts.set(anchor, (anchorCounts.get(anchor) || 0) + 1);
+    }
+    const repeatedAnchors = [...anchorCounts.entries()].filter(([, count]) => count > 1);
+    if (repeatedAnchors.length) {
+      penalties.push({
+        message: `${repeatedAnchors.length} anchor text value(s) reused across multiple internal links: ${repeatedAnchors.map(([text, count]) => `"${text}" (${count}x)`).join(', ')}`,
+        penalty: Math.min(10, repeatedAnchors.length * 4),
+        recommendation: 'Vary the anchor text for each internal link, even when linking to the same page twice.',
+      });
+    }
   }
 
   // Resource-Based CTA feature, Phase 2. Second, independent safety net on

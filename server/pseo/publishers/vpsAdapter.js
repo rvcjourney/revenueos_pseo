@@ -322,7 +322,16 @@ async function deployViaSftp({ target, project, entry, content, siteProfile, cli
   // fallback header uses it as visible text when no logo was captured
   // (confirmed real gap: a footer-only capture with no logo used to render
   // as a fully empty, invisible header with nothing for a visitor to see).
-  const { html } = renderStaticHtmlPage({ content, entry, siteProfile, companyName: project?.company_name });
+  // Canonical URL — resolveVpsPublicUrl() is the exact same function this
+  // adapter's own live-check (below, `pageUrl`) uses, computed early here
+  // using the SAME already-known `slug` so the canonical tag can never point
+  // anywhere other than this exact publish's own real, final public URL.
+  // Requires a real pageUrlTemplate (already validated above, or this
+  // function would have returned earlier) — resolveVpsPublicUrl() itself
+  // returns null for a missing/malformed template, which
+  // renderStaticHtmlPage() already treats as "omit the tag," never a guess.
+  const canonicalUrl = resolveVpsPublicUrl({ pageUrlTemplate: config.pageUrlTemplate, slug });
+  const { html } = renderStaticHtmlPage({ content, entry, siteProfile, companyName: project?.company_name, canonicalUrl });
 
   const upload = async () => {
     let conn;

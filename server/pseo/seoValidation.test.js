@@ -558,3 +558,77 @@ test('FAQ uniqueness — a page is never compared against its own FAQ (self-matc
 
   assert.ok(!result.duplicate.matches.some((m) => m.matchType === 'faq-duplicate'));
 });
+
+// ---- internal linking: 4-6 target + repeated anchor text (siteProfile/design-matching follow-up) ----
+
+// A site with plenty of real pages available — unlike SITE_PROFILE above
+// (only 2 pages), so the "fewer than 4-6" penalty is actually reachable in
+// these tests without being masked by "the site doesn't have enough real
+// pages to link to anyway."
+const RICH_SITE_PROFILE = {
+  existingPages: [
+    { path: '/', title: 'Home' },
+    { path: '/services', title: 'Services' },
+    { path: '/about', title: 'About' },
+    { path: '/contact', title: 'Contact' },
+    { path: '/pricing', title: 'Pricing' },
+    { path: '/case-studies', title: 'Case Studies' },
+  ],
+};
+
+test('internal links: fewer than 4 links is penalized (soft, scored) when the site has enough real pages to have reached 4', () => {
+  const content = buildValidContent({
+    internalLinks: [
+      { toPath: '/', anchorText: 'Home', rationale: 'homepage' },
+      { toPath: '/services', anchorText: 'Our Services', rationale: 'services page' },
+    ],
+  });
+  const result = validatePage({ content, blueprint: BLUEPRINT, siteProfile: RICH_SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
+  assert.ok(result.seo.issues.some((i) => i.includes('only 2 internal link(s) — target is at least 4')));
+});
+
+test('internal links: fewer than 4 links is NOT penalized when the site genuinely does not have 4 real pages to link to (never faults a thin site)', () => {
+  const content = buildValidContent({
+    internalLinks: [{ toPath: '/', anchorText: 'Home', rationale: 'homepage' }],
+  });
+  // SITE_PROFILE (module-level, above) has only 2 real pages total ('/' and '/services')
+  const result = validatePage({ content, blueprint: BLUEPRINT, siteProfile: SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
+  assert.ok(!result.seo.issues.some((i) => i.includes('target is at least 4')));
+});
+
+test('internal links: 4 or more links against a rich site is never penalized for count', () => {
+  const content = buildValidContent({
+    internalLinks: [
+      { toPath: '/', anchorText: 'Home', rationale: 'homepage' },
+      { toPath: '/services', anchorText: 'Our Services', rationale: 'services page' },
+      { toPath: '/about', anchorText: 'About Our Team', rationale: 'about page' },
+      { toPath: '/pricing', anchorText: 'View Pricing', rationale: 'pricing page' },
+    ],
+  });
+  const result = validatePage({ content, blueprint: BLUEPRINT, siteProfile: RICH_SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
+  assert.ok(!result.seo.issues.some((i) => i.includes('target is at least 4')));
+});
+
+test('internal links: the exact same anchor text reused across two links is flagged, distinct anchor text is not', () => {
+  const contentWithRepeat = buildValidContent({
+    internalLinks: [
+      { toPath: '/', anchorText: 'Click here', rationale: 'homepage' },
+      { toPath: '/services', anchorText: 'Click here', rationale: 'services page' },
+      { toPath: '/about', anchorText: 'About Our Team', rationale: 'about page' },
+      { toPath: '/pricing', anchorText: 'View Pricing', rationale: 'pricing page' },
+    ],
+  });
+  const repeatResult = validatePage({ content: contentWithRepeat, blueprint: BLUEPRINT, siteProfile: RICH_SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
+  assert.ok(repeatResult.seo.issues.some((i) => i.includes('anchor text value(s) reused') && i.includes('"click here" (2x)')));
+
+  const contentAllDistinct = buildValidContent({
+    internalLinks: [
+      { toPath: '/', anchorText: 'Home', rationale: 'homepage' },
+      { toPath: '/services', anchorText: 'Our Services', rationale: 'services page' },
+      { toPath: '/about', anchorText: 'About Our Team', rationale: 'about page' },
+      { toPath: '/pricing', anchorText: 'View Pricing', rationale: 'pricing page' },
+    ],
+  });
+  const distinctResult = validatePage({ content: contentAllDistinct, blueprint: BLUEPRINT, siteProfile: RICH_SITE_PROFILE, entry: ENTRY, companyDataText: COMPANY_DATA_TEXT });
+  assert.ok(!distinctResult.seo.issues.some((i) => i.includes('anchor text value(s) reused')));
+});

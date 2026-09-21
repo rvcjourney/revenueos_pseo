@@ -37,6 +37,25 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;');
 }
 
+// Hard safety net for the <meta name="description"> tag's max length —
+// pagePlanner.js instructs Claude to stay within 160 chars and
+// seoValidation.js scores a violation, but neither can GUARANTEE the shipped
+// tag stays under the limit (an upstream instruction can be ignored; a saved
+// entry could also predate this instruction entirely). Truncates at the
+// last whole-word boundary at or before the limit — never mid-word — and
+// only appends "..." when truncation actually happened, so an
+// already-short description is never needlessly altered.
+function truncateMetaDescription(text, maxLength) {
+  const trimmed = (text || '').trim();
+  if (trimmed.length <= maxLength) return trimmed;
+  const ellipsis = '...';
+  const budget = maxLength - ellipsis.length;
+  const cut = trimmed.slice(0, budget);
+  const lastSpace = cut.lastIndexOf(' ');
+  const safeCut = lastSpace > 0 ? cut.slice(0, lastSpace) : cut;
+  return `${safeCut.trim()}${ellipsis}`;
+}
+
 // Every [STAT: ...] marker (left in place by contentWriter.js, step 4) is a
 // literal "[STAT: ...]" bracket in the writer's text — confirmed on a real
 // live WordPress page, it renders as raw, visibly-broken placeholder text.
@@ -255,6 +274,13 @@ function buildConclusionHtml(conclusion) {
 // that a theme's own CSS quietly overrides would ship as no fix at all.
 const PSEO_BODY_FONT_SIZE = '1.125rem'; // ~18px — a real, noticeable step up from the ~16px browser/theme default
 const PSEO_BODY_LINE_HEIGHT = '1.75';
+// Vertical gap after a paragraph/list block — reduced from the original
+// 1.25rem (confirmed too loose/sparse-reading against the page's own
+// deliberately large font-size/line-height above) to a more compact,
+// still-clearly-readable gap. One shared constant (not a hardcoded literal
+// repeated per template) so every template/inline-style consumer below
+// stays in sync and this is a one-line change to retune later.
+const PSEO_PARAGRAPH_SPACING = '0.85rem';
 const PSEO_CONTENT_INLINE_STYLE = `font-size:${PSEO_BODY_FONT_SIZE};line-height:${PSEO_BODY_LINE_HEIGHT};`;
 // margin-bottom added here (issue: paragraph spacing) alongside the
 // pre-existing font-size/line-height !important rules, same reasoning as
@@ -263,11 +289,11 @@ const PSEO_CONTENT_INLINE_STYLE = `font-size:${PSEO_BODY_FONT_SIZE};line-height:
 // stylesheet, a different destination but the same class of theme reset),
 // and a non-!important inline style alone isn't always specific enough to
 // beat a theme's own `.entry-content p` rule.
-const PSEO_PARAGRAPH_INLINE_STYLE = `font-size:${PSEO_BODY_FONT_SIZE} !important;line-height:${PSEO_BODY_LINE_HEIGHT} !important;margin:0 0 1.25rem !important;`;
+const PSEO_PARAGRAPH_INLINE_STYLE = `font-size:${PSEO_BODY_FONT_SIZE} !important;line-height:${PSEO_BODY_LINE_HEIGHT} !important;margin:0 0 ${PSEO_PARAGRAPH_SPACING} !important;`;
 // A list item wants a visibly smaller gap than a full paragraph break — the
-// same 1.25rem value here would read as oddly sparse between consecutive
-// <li>s in one list, so this uses the same smaller value the other two
-// templates in this file already use for list-item spacing.
+// same PSEO_PARAGRAPH_SPACING value here would still read as too loose
+// between consecutive <li>s in one list, so this uses the same smaller value
+// the other two templates in this file already use for list-item spacing.
 const PSEO_LIST_ITEM_INLINE_STYLE = `font-size:${PSEO_BODY_FONT_SIZE} !important;line-height:${PSEO_BODY_LINE_HEIGHT} !important;margin:0 0 0.5rem !important;`;
 
 // Applies the scoped body-copy sizing directly to every <p>/<li> in a chunk
@@ -414,7 +440,20 @@ function toRgbaTint(color, alpha) {
 //
 // `siteProfile` is optional (site-aware PSEO rendering pass) — see this
 // file's own header comment for the two modes this produces.
-export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, siteProfile = null }) {
+//
+// `canonicalUrl` (optional) — the page's own real, final public URL, when
+// the caller already knows it at render time (e.g. githubTargetPublisher.js/
+// vpsAdapter.js both compute this via the exact same URL-construction logic
+// their own live-check already uses, BEFORE calling this function, since the
+// eventual file path/public URL is decided by the caller, not this
+// renderer). Deliberately NOT derived inside this function — this renderer
+// has no access to the target site's real domain or the caller's own
+// file-path decision, and guessing either would risk emitting a canonical
+// tag pointing at a URL the page doesn't actually live at, which is worse
+// than omitting the tag entirely. When omitted (null/undefined), no
+// canonical tag is emitted at all — same "never invent" discipline as
+// accentColor/designTokens elsewhere in this file.
+export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, siteProfile = null, canonicalUrl = null }) {
   // `title` (the <title> tag / meta title / JSON-LD headline) can stay
   // AI-written/SEO-optimized — that's a legitimate separate concern. The H1
   // is a DIFFERENT value: it must reliably be the primary keyword/topic
@@ -423,8 +462,19 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
   // URL. See toTitleCase()'s own comment above.
   const title = content?.meta?.title || entry?.keyword || 'Untitled Page';
   const h1Title = toTitleCase(entry?.keyword) || title;
-  const description = content?.meta?.description || '';
+  // Meta description length safety net — pagePlanner.js now instructs a
+  // max-160-char description (and seoValidation.js scores it), but this is
+  // the one place that actually SHIPS into the <meta> tag, so it gets its
+  // own hard, unconditional truncation too — never trust an upstream
+  // instruction alone to guarantee an output constraint (same "instruct AND
+  // verify" principle as stripEmDashes() being the real safety net for
+  // NO_EM_DASH_INSTRUCTION, contentWriter.js). Truncates at the last whole
+  // word boundary within 160 chars, never mid-word, appending "..." only
+  // when actually truncated.
+  const rawDescription = content?.meta?.description || '';
+  const description = truncateMetaDescription(rawDescription, 160);
   const fileSlug = slugifyForFile(entry?.keyword || title);
+  const canonicalTag = canonicalUrl ? `<link rel="canonical" href="${escapeHtml(canonicalUrl)}" />` : '';
 
   const sectionsHtml = filterFaqLikeSections(content.sections)
     .map((s) => {
@@ -567,6 +617,7 @@ ${baseTag}
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${escapeHtml(title)}</title>
 <meta name="description" content="${escapeHtml(description)}" />
+${canonicalTag}
 <script type="application/ld+json">${JSON.stringify(articleJsonLd).replace(/</g, '\\u003c')}</script>
 ${renderFaqJsonLd(content.faq)}
 ${stylesheetLinks}
@@ -607,13 +658,13 @@ ${stylesheetLinks}
      visible gap between them at all. This is the one rule that was missing
      from this fix the first time — headings/tables were covered, plain <p>
      spacing wasn't. */
-  .pseo-generated-content p { margin: 0 0 1.25rem; }
+  .pseo-generated-content p { margin: 0 0 ${PSEO_PARAGRAPH_SPACING}; }
   /* List spacing — confirmed missing entirely (no rule at all previously):
      the same destination-site reset that zeroes paragraph margin typically
      also strips list margin/padding, so a generated <ul>/<ol> ran together
      with no indent and no gap from surrounding paragraphs. */
   .pseo-generated-content ul,
-  .pseo-generated-content ol { margin: 0 0 1.25rem; padding-left: 1.5rem; }
+  .pseo-generated-content ol { margin: 0 0 ${PSEO_PARAGRAPH_SPACING}; padding-left: 1.5rem; }
   .pseo-generated-content ul { list-style: disc; }
   .pseo-generated-content ol { list-style: decimal; }
   .pseo-generated-content li { margin-bottom: 0.5rem; }
@@ -683,6 +734,7 @@ ${footerHtml}
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${escapeHtml(title)}</title>
 <meta name="description" content="${escapeHtml(description)}" />
+${canonicalTag}
 <script type="application/ld+json">${JSON.stringify(articleJsonLd).replace(/</g, '\\u003c')}</script>
 ${renderFaqJsonLd(content.faq)}
 <style>
@@ -704,9 +756,9 @@ ${renderFaqJsonLd(content.faq)}
      read as visibly cramped next to this page's deliberately large
      font-size/line-height. Confirmed as a real gap: the chrome-wrapped
      template above already had this exact rule, this one never did. */
-  .pseo-page p { margin: 0 0 1.25rem; }
+  .pseo-page p { margin: 0 0 ${PSEO_PARAGRAPH_SPACING}; }
   .pseo-page ul,
-  .pseo-page ol { margin: 0 0 1.25rem; padding-left: 1.5rem; }
+  .pseo-page ol { margin: 0 0 ${PSEO_PARAGRAPH_SPACING}; padding-left: 1.5rem; }
   .pseo-page ul { list-style: disc; }
   .pseo-page ol { list-style: decimal; }
   .pseo-page li { margin-bottom: 0.5rem; }

@@ -435,7 +435,11 @@ test('renderStaticHtmlPage: chrome mode gives paragraphs real bottom margin (rea
     entry: { keyword: 'AI company search' },
     siteProfile: { externalChrome: EXTERNAL_CHROME },
   });
-  assert.match(html, /\.pseo-generated-content p \{[^}]*margin:\s*0 0 1\.25rem/);
+  // Value reduced from the original 1.25rem to 0.85rem (compact-paragraph-
+  // spacing fix) — this test now just proves a real, non-zero bottom margin
+  // exists at all (the actual bug it was written against), not the specific
+  // number, which PSEO_PARAGRAPH_SPACING owns as a single source of truth.
+  assert.match(html, /\.pseo-generated-content p \{[^}]*margin:\s*0 0 0\.85rem/);
 });
 
 test('renderStaticHtmlPage: chrome mode includes real table/th/td CSS (previously entirely missing)', () => {
@@ -620,4 +624,70 @@ test('renderStaticHtmlPage: with a usable externalChrome but no assetBaseUrl, om
     siteProfile: { externalChrome: { ...EXTERNAL_CHROME, assetBaseUrl: null } },
   });
   assert.ok(!html.includes('<base'));
+});
+
+// ---- canonical tag (siteProfile/design-matching follow-up) ----
+
+test('renderStaticHtmlPage: emits <link rel="canonical"> with the given URL when canonicalUrl is provided (chrome-wrapped mode)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+    canonicalUrl: 'https://example.com/pseo-pages/ai-company-search.html',
+  });
+  assert.match(html, /<link rel="canonical" href="https:\/\/example\.com\/pseo-pages\/ai-company-search\.html" \/>/);
+});
+
+test('renderStaticHtmlPage: emits <link rel="canonical"> with the given URL when canonicalUrl is provided (generic fallback mode)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+    canonicalUrl: 'https://example.com/pseo-pages/ai-company-search.html',
+  });
+  assert.match(html, /<link rel="canonical" href="https:\/\/example\.com\/pseo-pages\/ai-company-search\.html" \/>/);
+});
+
+test('renderStaticHtmlPage: omits the canonical tag entirely when no canonicalUrl is given (never invents one)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'AI company search' },
+  });
+  assert.ok(!html.includes('rel="canonical"'));
+});
+
+test('renderStaticHtmlPage: canonicalUrl is HTML-escaped (defense in depth, even though callers only ever pass a real derived URL)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    canonicalUrl: 'https://example.com/"><script>alert(1)</script>',
+  });
+  assert.ok(!html.includes('<script>alert'));
+});
+
+// ---- meta description length safety net ----
+
+test('renderStaticHtmlPage: a meta description already under 160 chars is emitted unchanged', () => {
+  const { html } = renderStaticHtmlPage({
+    content: { ...SAMPLE_CONTENT, meta: { title: 'x', description: 'A short, real description under the limit.' } },
+    entry: { keyword: 'x' },
+  });
+  assert.match(html, /<meta name="description" content="A short, real description under the limit\." \/>/);
+});
+
+test('renderStaticHtmlPage: a meta description over 160 chars is truncated at a word boundary with an ellipsis, never mid-word', () => {
+  const longDescription =
+    'This is a deliberately long meta description written to exceed the one hundred and sixty character limit that search engines actually respect for a page snippet, well past it in fact.';
+  assert.ok(longDescription.length > 160, 'fixture must actually exceed 160 chars to test truncation');
+  const { html } = renderStaticHtmlPage({
+    content: { ...SAMPLE_CONTENT, meta: { title: 'x', description: longDescription } },
+    entry: { keyword: 'x' },
+  });
+  const match = html.match(/<meta name="description" content="([^"]*)" \/>/);
+  assert.ok(match, 'expected a meta description tag');
+  const emitted = match[1];
+  assert.ok(emitted.length <= 160, `emitted description must be <= 160 chars, got ${emitted.length}`);
+  assert.ok(emitted.endsWith('...'), 'truncated description must end with an ellipsis');
+  const beforeEllipsis = emitted.slice(0, -3);
+  assert.ok(longDescription.startsWith(beforeEllipsis), 'truncated text must be a real prefix of the original, cut at a word boundary');
+  assert.ok(!beforeEllipsis.endsWith(' '), 'must not leave a trailing space before the ellipsis');
 });

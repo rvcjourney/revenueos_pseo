@@ -1,11 +1,12 @@
 import { decryptCredential } from '../../lib/credentialsCrypto.js';
 import { runExclusiveForProject } from '../../lib/githubSync.js';
 import { commitFilesToRepo, fetchFileText, injectPostIntoPostsArray, insertPageImport, insertOrReplaceRoute, removePageArtifacts } from '../publishPage.js';
-import { renderStaticHtmlPage } from '../staticPageRenderer.js';
+import { renderStaticHtmlPage, slugifyForFile } from '../staticPageRenderer.js';
 import { readRepoBlogStructure, detectWebsiteTechnology, detectRepoChrome } from '../readSite.js';
 import { detectHostingProvider } from '../hostingDetection.js';
 import { selectDeploymentAdapter } from '../deploymentAdapterSelection.js';
 import { renderPageTsx } from '../renderPage.js';
+import { deriveExpectedLiveUrl } from '../liveCheck.js';
 
 const GITHUB_API = 'https://api.github.com';
 const PSEO_DIR = 'pseo-pages';
@@ -325,7 +326,23 @@ export async function publishToGithubTarget({ target, project, entry, content, b
   // parameter (threaded all the way from getContentForEntry(), unchanged by
   // this fix); renderStaticHtmlPage() itself is untouched — it already
   // handled an optional siteProfile correctly, it just never received one.
-  const { html, fileSlug, title } = renderStaticHtmlPage({ content, entry, companyName: project?.company_name, siteProfile });
+  //
+  // Canonical URL — pre-computed here, BEFORE the render call, using the
+  // exact same slug-derivation renderStaticHtmlPage() uses internally
+  // (slugifyForFile(), the same pure exported helper, not a second
+  // reimplementation) and the exact same host+path construction the
+  // live-check already uses (deriveExpectedLiveUrl(), liveCheck.js) — so the
+  // canonical tag can never drift from the URL this same publish will
+  // actually be verified live at moments later. Requires project.source_url
+  // (the external site's own real domain); silently omitted (canonicalUrl
+  // stays null, renderStaticHtmlPage() already treats that as "no tag") for
+  // an internal LPB project or one with no source_url recorded, since there
+  // is no other real, non-invented domain to point a canonical tag at.
+  const preTitle = content?.meta?.title || entry?.keyword || 'Untitled Page';
+  const preSlug = slugifyForFile(entry?.keyword || preTitle);
+  const canonicalUrl = deriveExpectedLiveUrl(project?.source_url, `/${PSEO_DIR}/${preSlug}.html`);
+
+  const { html, fileSlug, title } = renderStaticHtmlPage({ content, entry, companyName: project?.company_name, siteProfile, canonicalUrl });
   const filePath = `${PSEO_DIR}/${fileSlug}.html`;
 
   console.log(`${LOG} publishing — repo=${owner}/${repo} branch=${branch} file=${filePath}`);
