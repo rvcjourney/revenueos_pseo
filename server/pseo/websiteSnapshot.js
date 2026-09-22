@@ -1,6 +1,6 @@
 import * as cheerio from 'cheerio';
 import { intakeWebsiteUrl } from './websiteUrlIntake.js';
-import { isValidCssColorValue, isRawHslTriplet } from './themeResolution.js';
+import { isValidCssColorValue, isRawHslTriplet, isPlausibleFontFamilyValue } from './themeResolution.js';
 
 // Caps how much of the page's visible text feeds downstream stages (e.g. as
 // Knowledge Extraction's `scrapedText`, CLAUDE.md §14) — generous enough for
@@ -432,23 +432,85 @@ export function resolveDesignColorsFromCss(cssText) {
   };
 }
 
+// ---- Font-family extraction from :root custom properties — same root
+// cause and same fix shape as the color extraction directly above, applied
+// to typography (CLAUDE.md's static-site design-matching work, font-family
+// follow-up). Confirmed on a real site (revxforge.com): --font-body: 'Inter',
+// system-ui, sans-serif and --font-display: 'Space Grotesk', system-ui,
+// sans-serif are real, declared :root tokens, consumed elsewhere in that
+// site's own CSS as font-family: var(--font-body, ...)/var(--font-display,
+// ...) on specific elements — never on a bare <body>/<h1> inline
+// style="..." attribute, which is the ONLY thing extractDesignTokens()
+// (the inline-attribute pass, above in this file) can see. Deliberately a
+// SEPARATE function from resolveDesignColorsFromCss() — that function's own
+// behavior/signature/tests are completely unchanged by this addition; this
+// only adds a sibling capability that reuses the same extractRootCssVariables()
+// parsing, never touching how colors are resolved.
+function resolveNamedFontFamily(varsMap, candidateNames) {
+  for (const name of candidateNames) {
+    if (!Object.prototype.hasOwnProperty.call(varsMap, name)) continue;
+    const resolved = resolveCssVarValue(varsMap[name], varsMap);
+    if (resolved && isPlausibleFontFamilyValue(resolved)) return resolved;
+  }
+  return null;
+}
+
+// Same "generic naming convention, never one site's literal names"
+// discipline as ACCENT_CANDIDATES/BACKGROUND_CANDIDATES/TEXT_CANDIDATES
+// above. BODY_FONT_CANDIDATES intentionally mirrors themeResolution.js's
+// own resolveFontFamilyExpr(props, ['font-body', 'font-sans',
+// 'app-font-sans']) candidate list (the repo-based/React path's equivalent)
+// so the two extraction paths look for the same real-world naming
+// conventions, without importing/sharing the list itself (this file's own
+// candidate lists are already string arrays local to this module, matching
+// the existing ACCENT_CANDIDATES/etc. pattern — not worth a cross-module
+// shared constant for a handful of strings). HEADING_FONT_CANDIDATES has no
+// existing counterpart in themeResolution.js (that path only resolves one
+// combined font.family, not separate body/heading fonts) — 'font-display'
+// is a common real-world naming convention for a distinct display/heading
+// typeface (confirmed: revxforge.com uses exactly this name).
+const BODY_FONT_CANDIDATES = ['font-body', 'font-sans', 'body-font', 'font-family-body'];
+const HEADING_FONT_CANDIDATES = ['font-display', 'font-heading', 'heading-font', 'font-family-heading'];
+
+// Exported for the same reason resolveDesignColorsFromCss() is — direct
+// unit testing against a real captured stylesheet fixture, no network
+// needed. Returns { bodyFontFamily, headingFontFamily }, each null when
+// nothing safely resolves — never invents a font family the site doesn't
+// actually declare.
+export function resolveFontsFromCss(cssText) {
+  if (!cssText) return { bodyFontFamily: null, headingFontFamily: null };
+  const vars = extractRootCssVariables(cssText);
+  return {
+    bodyFontFamily: resolveNamedFontFamily(vars, BODY_FONT_CANDIDATES),
+    headingFontFamily: resolveNamedFontFamily(vars, HEADING_FONT_CANDIDATES),
+  };
+}
+
 const STYLESHEET_FETCH_TIMEOUT_MS = 8000; // bounded, same order of magnitude as this file's other best-effort external fetches
 
-// Best-effort: fetches the site's own already-discovered stylesheet URL and
-// extracts colors from it. Never throws — a fetch failure/timeout/parse
-// issue degrades to the same all-null shape resolveDesignColorsFromCss()
-// itself returns for empty input, so a caller never needs a second code path
-// for "couldn't fetch" versus "fetched but found nothing."
-async function fetchAndResolveDesignColors(stylesheetUrl, fetchImpl) {
+// Best-effort: fetches the site's own already-discovered stylesheet URL ONCE
+// and extracts BOTH colors (resolveDesignColorsFromCss(), completely
+// unchanged) and fonts (resolveFontsFromCss(), new) from that SAME fetched
+// text — never a second, duplicate fetch of the same URL just to look for
+// fonts separately from colors. Never throws — a fetch failure/timeout/parse
+// issue degrades to the same all-null shape both of those functions already
+// return for empty input, so a caller never needs a second code path for
+// "couldn't fetch" versus "fetched but found nothing." (Renamed from
+// fetchAndResolveDesignColors() — this function is internal/unexported, with
+// exactly one caller below, so the rename has zero external impact; kept
+// because a name that only mentioned "Colors" would now be misleading about
+// what it actually returns.)
+async function fetchAndResolveDesignTokens(stylesheetUrl, fetchImpl) {
+  const EMPTY = { accentColor: null, backgroundColor: null, textColor: null, bodyFontFamily: null, headingFontFamily: null };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), STYLESHEET_FETCH_TIMEOUT_MS);
   try {
     const res = await fetchImpl(stylesheetUrl, { signal: controller.signal });
-    if (!res.ok) return { accentColor: null, backgroundColor: null, textColor: null };
+    if (!res.ok) return EMPTY;
     const cssText = await res.text();
-    return resolveDesignColorsFromCss(cssText);
+    return { ...resolveDesignColorsFromCss(cssText), ...resolveFontsFromCss(cssText) };
   } catch {
-    return { accentColor: null, backgroundColor: null, textColor: null };
+    return EMPTY;
   } finally {
     clearTimeout(timer);
   }
@@ -460,22 +522,28 @@ async function fetchAndResolveDesignColors(stylesheetUrl, fetchImpl) {
 // arbitrary sites; see MAX_STYLESHEETS_FOR_DESIGN_TOKENS's own comment).
 // Stops as soon as every field this caller still needs has been resolved —
 // most real sites need only the first stylesheet checked (confirmed:
-// revxforge.com resolves on stylesheet #1 of 1), so this rarely costs more
-// than the single-fetch case did before; the bound only matters for a site
-// whose brand tokens live in a LATER stylesheet than its first. A field
-// already resolved by an earlier stylesheet in the loop is never
-// overwritten by a later one — first-found-in-document-order wins per
+// revxforge.com resolves colors AND fonts on stylesheet #1 of 1), so this
+// rarely costs more than the single-fetch case did before; the bound only
+// matters for a site whose brand tokens live in a LATER stylesheet than its
+// first. A field already resolved by an earlier stylesheet in the loop is
+// never overwritten by a later one — first-found-in-document-order wins per
 // field, mirroring the same "first usable match wins" principle this
 // codebase already applies to named-candidate resolution elsewhere
-// (themeResolution.js's own resolveColorExpr()).
-async function resolveDesignColorsFromStylesheets(stylesheetUrls, fetchImpl) {
-  const result = { accentColor: null, backgroundColor: null, textColor: null };
+// (themeResolution.js's own resolveColorExpr()). (Renamed from
+// resolveDesignColorsFromStylesheets() for the same reason as
+// fetchAndResolveDesignTokens() above — same single internal caller, zero
+// external impact.)
+async function resolveDesignTokensFromStylesheets(stylesheetUrls, fetchImpl) {
+  const result = { accentColor: null, backgroundColor: null, textColor: null, bodyFontFamily: null, headingFontFamily: null };
   for (const url of stylesheetUrls.slice(0, MAX_STYLESHEETS_FOR_DESIGN_TOKENS)) {
-    if (result.accentColor && result.backgroundColor && result.textColor) break; // already fully resolved — no need to fetch another
-    const found = await fetchAndResolveDesignColors(url, fetchImpl);
+    // Already fully resolved — no need to fetch another stylesheet.
+    if (result.accentColor && result.backgroundColor && result.textColor && result.bodyFontFamily && result.headingFontFamily) break;
+    const found = await fetchAndResolveDesignTokens(url, fetchImpl);
     result.accentColor = result.accentColor || found.accentColor;
     result.backgroundColor = result.backgroundColor || found.backgroundColor;
     result.textColor = result.textColor || found.textColor;
+    result.bodyFontFamily = result.bodyFontFamily || found.bodyFontFamily;
+    result.headingFontFamily = result.headingFontFamily || found.headingFontFamily;
   }
   return result;
 }
@@ -541,27 +609,33 @@ async function extractChromeFromDom($, normalizedUrl, fetchImpl = globalThis.fet
   const inlineDesignTokens = extractDesignTokens($, [headerHtml, footerHtml, navHtml].filter(Boolean).join(' '));
 
   // Stylesheet-CSS-variable fallback — only attempted when the cheap,
-  // already-captured-markup checks above found NOTHING at all (never a
-  // second opinion that could override a real inline-literal finding), and
-  // only when there's actually a same-origin stylesheet URL already
+  // already-captured-markup checks above found NOTHING at all for a given
+  // field (never a second opinion that could override a real inline-literal
+  // finding), and only when there's actually a stylesheet URL already
   // discovered above to fetch (no new discovery step). Root-cause fix for a
-  // real site (revxforge.com) whose brand accent/background exist ONLY as
-  // :root custom properties in its linked stylesheet — see
-  // resolveDesignColorsFromCss()'s own comment for the full investigation.
-  // Best-effort and bounded (fetchAndResolveDesignColors() never throws,
-  // 8s timeout) — a failure here silently leaves accentColor/designTokens
+  // real site (revxforge.com) whose brand accent/background/font-family all
+  // exist ONLY as :root custom properties in its linked stylesheet — see
+  // resolveDesignColorsFromCss()'s/resolveFontsFromCss()'s own comments for
+  // the full investigation (colors and fonts respectively). Best-effort and
+  // bounded (fetchAndResolveDesignTokens() never throws, 8s timeout per
+  // stylesheet) — a failure here silently leaves accentColor/designTokens
   // exactly as they already were, the same safe degrade this file uses
   // throughout.
-  const needsCssFallback = !accentColor || (!inlineDesignTokens.backgroundColor && !inlineDesignTokens.bodyTextColor);
-  let cssColors = { accentColor: null, backgroundColor: null, textColor: null };
+  const needsCssFallback =
+    !accentColor ||
+    (!inlineDesignTokens.backgroundColor && !inlineDesignTokens.bodyTextColor) ||
+    (!inlineDesignTokens.bodyFontFamily && !inlineDesignTokens.headingFontFamily);
+  let cssTokens = { accentColor: null, backgroundColor: null, textColor: null, bodyFontFamily: null, headingFontFamily: null };
   if (needsCssFallback && uniqueStylesheetUrls.length) {
-    cssColors = await resolveDesignColorsFromStylesheets(uniqueStylesheetUrls, fetchImpl);
+    cssTokens = await resolveDesignTokensFromStylesheets(uniqueStylesheetUrls, fetchImpl);
   }
-  accentColor = accentColor || cssColors.accentColor;
+  accentColor = accentColor || cssTokens.accentColor;
   const designTokens = {
     ...inlineDesignTokens,
-    backgroundColor: inlineDesignTokens.backgroundColor || cssColors.backgroundColor,
-    bodyTextColor: inlineDesignTokens.bodyTextColor || cssColors.textColor,
+    backgroundColor: inlineDesignTokens.backgroundColor || cssTokens.backgroundColor,
+    bodyTextColor: inlineDesignTokens.bodyTextColor || cssTokens.textColor,
+    bodyFontFamily: inlineDesignTokens.bodyFontFamily || cssTokens.bodyFontFamily,
+    headingFontFamily: inlineDesignTokens.headingFontFamily || cssTokens.headingFontFamily,
   };
 
   return {

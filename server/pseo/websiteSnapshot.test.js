@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readWebsiteSnapshot, sanitizeCapturedHtml, detectAccentColor, resolveDesignColorsFromCss } from './websiteSnapshot.js';
+import { readWebsiteSnapshot, sanitizeCapturedHtml, detectAccentColor, resolveDesignColorsFromCss, resolveFontsFromCss } from './websiteSnapshot.js';
 
 test('builds a website snapshot from a valid url', async () => {
   const result = await readWebsiteSnapshot(
@@ -379,6 +379,8 @@ const REVXFORGE_MODELED_CSS = `
   --accent-subtle: rgba(205, 62, 45, 0.08);
   --brand-bg: #ffffff;
   --text-primary: #111111;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-display: 'Space Grotesk', system-ui, sans-serif;
 }
 .dark {
   --brand-accent: #ff6b52;
@@ -620,4 +622,123 @@ test('readWebsiteSnapshot: caps stylesheet checking at MAX_STYLESHEETS_FOR_DESIG
   assert.equal(fetchedCssFiles.length, 3, 'must stop after checking exactly 3 stylesheets, never reaching the 4th');
   assert.ok(!fetchedCssFiles.some((u) => u.endsWith('/d.css')), 'the 4th stylesheet (where the real tokens live) is never reached, by design — this is the documented cost of the bound');
   assert.equal(result.data.externalChrome.accentColor, null, 'correctly finds nothing, rather than guessing, once the bound is exhausted');
+});
+
+// ---- resolveFontsFromCss() — stylesheet :root font-family custom-property
+// extraction (font follow-up to the same root cause as the color fix: a
+// site's real body/heading typefaces can live ONLY in its linked
+// stylesheet's :root block, e.g. --font-body/--font-display, never in any
+// inline style="..." attribute the HTML-literal-based extraction above can
+// see). REVXFORGE_MODELED_CSS above now includes the real
+// --font-body/--font-display tokens confirmed on revxforge.com's actual
+// stylesheet. ----
+
+test('resolveFontsFromCss: extracts the real body/heading font families from :root custom properties (revxforge.com-modeled fixture)', () => {
+  const result = resolveFontsFromCss(REVXFORGE_MODELED_CSS);
+  assert.equal(result.bodyFontFamily, "'Inter', system-ui, sans-serif");
+  assert.equal(result.headingFontFamily, "'Space Grotesk', system-ui, sans-serif");
+});
+
+test('resolveFontsFromCss: NEVER picks a .dark-class-scoped or @media-scoped font override — only unconditional :root declarations are read', () => {
+  const css = `
+    :root { --font-body: 'Inter', sans-serif; }
+    @media (prefers-color-scheme: dark) {
+      :root { --font-body: 'Comic Sans MS', sans-serif; }
+    }
+  `;
+  const result = resolveFontsFromCss(css);
+  assert.equal(result.bodyFontFamily, "'Inter', sans-serif");
+});
+
+test('resolveFontsFromCss: returns null for a font candidate name that holds a color-shaped value instead (rejects via isPlausibleFontFamilyValue, same safety net as themeResolution.js\'s repo-based path)', () => {
+  // A malformed/mismatched stylesheet where --font-body was accidentally
+  // declared as a color (or a raw HSL triplet) — must never be emitted as a
+  // "font family" value.
+  const css = `:root { --font-body: #cd3e2d; --font-display: 6 64% 49%; }`;
+  const result = resolveFontsFromCss(css);
+  assert.equal(result.bodyFontFamily, null);
+  assert.equal(result.headingFontFamily, null);
+});
+
+test('resolveFontsFromCss: returns all-null for CSS with no recognizable font-family token names (never guesses)', () => {
+  const css = `:root { --brand-accent: #cd3e2d; --spacing-unit: 8px; }`;
+  const result = resolveFontsFromCss(css);
+  assert.deepEqual(result, { bodyFontFamily: null, headingFontFamily: null });
+});
+
+test('resolveFontsFromCss: returns all-null for empty/missing CSS text, never throws', () => {
+  assert.deepEqual(resolveFontsFromCss(''), { bodyFontFamily: null, headingFontFamily: null });
+  assert.deepEqual(resolveFontsFromCss(null), { bodyFontFamily: null, headingFontFamily: null });
+});
+
+test('readWebsiteSnapshot: falls back to the linked stylesheet\'s :root font-family custom properties for designTokens.bodyFontFamily/headingFontFamily when no inline style="font-family:..." exists anywhere (revxforge.com-modeled, end to end)', async () => {
+  const html = `<html><head><title>RevXForge</title>
+    <link rel="stylesheet" href="/assets/css/styles.css" />
+  </head>
+  <body>
+    <header><a href="/">RevXForge</a><a href="/services">Services</a></header>
+    <main><h1>Home</h1></main>
+    <footer>Copyright RevXForge</footer>
+  </body></html>`;
+
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/assets/css/styles.css')) {
+      return { ok: true, status: 200, text: async () => REVXFORGE_MODELED_CSS };
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://revxforge.com/' }, { fetchImpl });
+
+  assert.equal(result.status, 'success');
+  const chrome = result.data.externalChrome;
+  assert.ok(chrome, 'expected externalChrome to be captured');
+  assert.equal(chrome.designTokens.bodyFontFamily, "'Inter', system-ui, sans-serif");
+  assert.equal(chrome.designTokens.headingFontFamily, "'Space Grotesk', system-ui, sans-serif");
+});
+
+test('readWebsiteSnapshot: an inline style="font-family:..." on <body>/<h1> is NEVER overwritten by the stylesheet fallback (inline wins per field)', async () => {
+  const html = `<html><head><title>x</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body style="font-family: 'Custom Inline Font', sans-serif">
+    <header><a href="/">Home</a></header>
+    <h1 style="font-family: 'Custom Heading Font', serif">Home</h1>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/styles.css')) {
+      return { ok: true, status: 200, text: async () => REVXFORGE_MODELED_CSS }; // declares DIFFERENT fonts
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://example.com/' }, { fetchImpl });
+
+  assert.equal(result.data.externalChrome.designTokens.bodyFontFamily, "'Custom Inline Font', sans-serif");
+  assert.equal(result.data.externalChrome.designTokens.headingFontFamily, "'Custom Heading Font', serif");
+});
+
+test('readWebsiteSnapshot: a stylesheet fetch failure degrades gracefully for fonts too — bodyFontFamily/headingFontFamily simply stay null, no crash', async () => {
+  const html = `<html><head><title>x</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header><a href="/">Home</a></header>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/styles.css')) {
+      throw new Error('network error fetching stylesheet');
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://example.com/' }, { fetchImpl });
+
+  assert.equal(result.status, 'success');
+  assert.equal(result.data.externalChrome.designTokens.bodyFontFamily, null);
+  assert.equal(result.data.externalChrome.designTokens.headingFontFamily, null);
 });

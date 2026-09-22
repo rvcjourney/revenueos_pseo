@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderFaqHtml, renderContentBodyHtml, renderStaticHtmlPage, slugifyForFile, toTitleCase } from './staticPageRenderer.js';
+import { resolveFontsFromCss } from './websiteSnapshot.js';
 
 // No test file existed for this module before — a real gap: a live bug
 // (renderFaqHtml() calling an undefined function, a ReferenceError on every
@@ -765,4 +766,54 @@ test('renderStaticHtmlPage: a detected accentColor drives both the CTA backgroun
   assert.match(html, /\.pseo-generated-content \.pseo-cta \{[^}]*background:\s*rgba\(205, 62, 45, 0\.08\)/);
   assert.match(html, /\.pseo-generated-content \.pseo-cta-button \{[^}]*background:\s*#cd3e2d/);
   assert.doesNotMatch(html, /rgba\(39, 39, 42, 0\.08\)/, 'must not fall back to the neutral gray tint when a real accent color was detected');
+});
+
+// ---- end-to-end: real CSS text -> resolveFontsFromCss() (websiteSnapshot.js)
+// -> renderStaticHtmlPage() — proves the font-family fix works as a full
+// pipeline, not just as two independently-tested halves. Modeled on
+// revxforge.com's real, confirmed stylesheet declarations
+// (--font-body/--font-display), not invented. ----
+
+const REVXFORGE_MODELED_STYLESHEET_CSS = `
+:root {
+  --brand-accent: #cd3e2d;
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-display: 'Space Grotesk', system-ui, sans-serif;
+}
+`;
+
+test('end-to-end: font families extracted by resolveFontsFromCss() from a real stylesheet are correctly applied by renderStaticHtmlPage() (body font on the content region, heading font on the H1)', () => {
+  const extractedFonts = resolveFontsFromCss(REVXFORGE_MODELED_STYLESHEET_CSS);
+  assert.equal(extractedFonts.bodyFontFamily, "'Inter', system-ui, sans-serif");
+  assert.equal(extractedFonts.headingFontFamily, "'Space Grotesk', system-ui, sans-serif");
+
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: {
+      externalChrome: {
+        ...EXTERNAL_CHROME,
+        designTokens: { bodyTextColor: null, backgroundColor: null, ...extractedFonts, borderRadiusHint: null },
+      },
+    },
+  });
+
+  assert.match(html, /\.pseo-generated-content \{[^}]*font-family:\s*'Inter', system-ui, sans-serif/);
+  assert.match(html, /\.pseo-generated-content \.pseo-hero h1 \{[^}]*font-family:\s*'Space Grotesk', system-ui, sans-serif/);
+});
+
+test('end-to-end: when the source stylesheet has no font tokens at all, no font-family is emitted — the renderer\'s existing neutral fallback (inherit the browser/theme default) is preserved, never a new hardcoded font', () => {
+  const extractedFonts = resolveFontsFromCss(`:root { --brand-accent: #cd3e2d; }`); // no font tokens declared
+  assert.deepEqual(extractedFonts, { bodyFontFamily: null, headingFontFamily: null });
+
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: {
+      externalChrome: { ...EXTERNAL_CHROME, designTokens: { bodyTextColor: null, backgroundColor: null, ...extractedFonts, borderRadiusHint: null } },
+    },
+  });
+
+  const contentRule = html.match(/\.pseo-generated-content \{[^}]*\}/)[0];
+  assert.ok(!contentRule.includes('font-family:'), 'must not emit any font-family declaration when nothing was extracted — no hardcoded font introduced');
 });
