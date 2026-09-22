@@ -588,26 +588,31 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
     // already uses for its own .pseo-cta background (#f4f4f5) — no new color
     // invented, just the existing accent value correctly converted.
     const accentColorTint = toRgbaTint(accentColor, 0.08);
-    // designTokens (websiteSnapshot.js's extractDesignTokens(), a later,
-    // conservative addition) — only ever a real, inline-style-sourced value
-    // or null, same "never invent" discipline as accentColor above. Applied
+    // designTokens (websiteSnapshot.js's extractDesignTokens() — inline
+    // style="..." attributes on captured chrome — merged with
+    // resolveDesignColorsFromCss()'s later addition: the site's OWN linked
+    // stylesheet's :root custom properties, e.g. --brand-bg/--text-primary,
+    // used only when the inline-attribute pass found nothing). Applied
     // narrowly, scoped to .pseo-generated-content only (never :root/body —
     // see the comment on that rule below, "must never override [the site's
-    // own stylesheet]"): a font-family override where one was actually
-    // captured, and a border-radius bucket on the two CTA-style buttons
-    // where one was actually captured. backgroundColor/bodyTextColor are
-    // extracted and available on designTokens (verified by test) but
-    // deliberately NOT applied to this template yet — a single inline
-    // style="color:...end" this codebase happened to capture (e.g. from an
-    // unrelated promo banner) is a much weaker signal for the WHOLE page's
-    // color scheme than it is for a font choice, and getting it wrong here
-    // risks an actively worse-looking page than the existing neutral
-    // default; left as a real, available field for a later, more
-    // conservative pass rather than wired in speculatively now.
+    // own stylesheet]"): a font-family override, a border-radius bucket on
+    // the two CTA-style buttons, and now background-color/color, each
+    // independently applied only when a real value was actually found for
+    // that specific field — still real-or-omitted throughout, never
+    // invented. backgroundColor/bodyTextColor were previously left
+    // deliberately unwired here because their ONLY source at the time was a
+    // single stray inline style="..." attribute (a weak, single-element
+    // signal for a whole-page color choice) — now that a genuine :root-level
+    // design-token source also feeds these same two fields (a real,
+    // page-wide brand declaration, not a stray element), wiring them in is
+    // safe; the stray-inline-style case remains exactly as weak a signal as
+    // before, it just now shares the field with a stronger one.
     const tokens = chrome.designTokens || {};
     const bodyFontFamily = tokens.bodyFontFamily || null;
     const headingFontFamily = tokens.headingFontFamily || bodyFontFamily;
     const ctaBorderRadius = tokens.borderRadiusHint === 'sharp' ? '4px' : tokens.borderRadiusHint === 'rounded' ? '0.75rem' : null; // 'pill'/null both keep this template's own existing 999px default
+    const contentBackgroundColor = tokens.backgroundColor || null;
+    const contentTextColor = tokens.bodyTextColor || null;
 
     const html = `<!doctype html>
 <html lang="en">
@@ -640,7 +645,7 @@ ${stylesheetLinks}
      fix — this uses a fixed, generous value in the same 7rem range rather
      than a detected one; on a site whose header is normal-flow (not fixed),
      this just reads as extra breathing room, not a bug. */
-  .pseo-generated-content { max-width: 760px; margin: 0 auto; padding: 7rem 1.5rem 4rem; font-size: 1.125rem; line-height: 1.75;${bodyFontFamily ? ` font-family: ${bodyFontFamily};` : ''} }
+  .pseo-generated-content { max-width: 760px; margin: 0 auto; padding: 7rem 1.5rem 4rem; font-size: 1.125rem; line-height: 1.75;${bodyFontFamily ? ` font-family: ${bodyFontFamily};` : ''}${contentBackgroundColor ? ` background-color: ${contentBackgroundColor};` : ''}${contentTextColor ? ` color: ${contentTextColor};` : ''} }
   .pseo-generated-content .pseo-hero { border-left: 3px solid ${accentColor}; padding-left: 1rem; margin-bottom: 2.5rem; }
   /* font-weight is explicit on every heading rule below, not left to the
      browser default — confirmed on a real live page that the destination

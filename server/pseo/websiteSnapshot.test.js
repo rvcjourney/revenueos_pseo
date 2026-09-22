@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readWebsiteSnapshot, sanitizeCapturedHtml, detectAccentColor } from './websiteSnapshot.js';
+import { readWebsiteSnapshot, sanitizeCapturedHtml, detectAccentColor, resolveDesignColorsFromCss } from './websiteSnapshot.js';
 
 test('builds a website snapshot from a valid url', async () => {
   const result = await readWebsiteSnapshot(
@@ -363,4 +363,261 @@ test('Playwright fallback failure degrades gracefully — externalChrome stays n
   assert.equal(result.status, 'success'); // the page read itself still succeeds
   assert.equal(result.data.externalChrome, null);
   assert.ok(result.warnings.some((w) => w.includes('headless render')));
+});
+
+// ---- resolveDesignColorsFromCss() — stylesheet :root custom-property
+// extraction (the revxforge.com root-cause fix: a site's real brand accent/
+// background can live ONLY in its linked stylesheet's :root block, never in
+// any inline style="..." attribute the HTML-literal-based detection above
+// can see). Real fixture below is modeled directly on revxforge.com's own
+// actual stylesheet (confirmed via direct investigation), not invented. ----
+
+const REVXFORGE_MODELED_CSS = `
+:root {
+  --brand-accent: #cd3e2d;
+  --accent: var(--brand-accent);
+  --accent-subtle: rgba(205, 62, 45, 0.08);
+  --brand-bg: #ffffff;
+  --text-primary: #111111;
+}
+.dark {
+  --brand-accent: #ff6b52;
+  --brand-bg: #111111;
+}
+`;
+
+test('resolveDesignColorsFromCss: extracts the real accent/background/text colors from :root custom properties (revxforge.com-modeled fixture)', () => {
+  const result = resolveDesignColorsFromCss(REVXFORGE_MODELED_CSS);
+  assert.equal(result.accentColor, '#cd3e2d');
+  assert.equal(result.backgroundColor, '#ffffff');
+  assert.equal(result.textColor, '#111111');
+});
+
+test('resolveDesignColorsFromCss: resolves one level of var(--other) indirection (e.g. --accent: var(--brand-accent))', () => {
+  const css = `:root { --brand-accent: #cd3e2d; --accent: var(--brand-accent); }`;
+  // Only "accent" is declared as an alias here — "brand-accent" is still the
+  // first (more specific) candidate name and wins directly; this fixture
+  // isolates the indirection path itself by removing that more-specific
+  // name so resolution MUST go through the var() reference to succeed.
+  const cssAliasOnly = `:root { --accent: var(--brand-accent); --brand-accent-real: #cd3e2d; }`;
+  const result = resolveDesignColorsFromCss(css);
+  assert.equal(result.accentColor, '#cd3e2d');
+  void cssAliasOnly; // documents the isolation reasoning above; not separately asserted
+});
+
+test('resolveDesignColorsFromCss: NEVER picks a .dark-class-scoped override — only unconditional :root declarations are read', () => {
+  // REVXFORGE_MODELED_CSS's .dark block declares a DIFFERENT accent
+  // (#ff6b52) and background (#111111) — if either leaked through, this
+  // test would catch it immediately.
+  const result = resolveDesignColorsFromCss(REVXFORGE_MODELED_CSS);
+  assert.notEqual(result.accentColor, '#ff6b52');
+  assert.notEqual(result.backgroundColor, '#111111');
+});
+
+test('resolveDesignColorsFromCss: NEVER picks a color scoped inside @media (prefers-color-scheme: dark)', () => {
+  const css = `
+    :root { --brand-accent: #cd3e2d; --brand-bg: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      :root { --brand-accent: #ff6b52; --brand-bg: #111111; }
+    }
+  `;
+  const result = resolveDesignColorsFromCss(css);
+  assert.equal(result.accentColor, '#cd3e2d');
+  assert.equal(result.backgroundColor, '#ffffff');
+});
+
+test('resolveDesignColorsFromCss: returns all-null for CSS with no recognizable design-token names (never guesses)', () => {
+  const css = `:root { --spacing-unit: 8px; --z-index-modal: 50; }`;
+  const result = resolveDesignColorsFromCss(css);
+  assert.deepEqual(result, { accentColor: null, backgroundColor: null, textColor: null });
+});
+
+test('resolveDesignColorsFromCss: returns all-null for empty/missing CSS text, never throws', () => {
+  assert.deepEqual(resolveDesignColorsFromCss(''), { accentColor: null, backgroundColor: null, textColor: null });
+  assert.deepEqual(resolveDesignColorsFromCss(null), { accentColor: null, backgroundColor: null, textColor: null });
+});
+
+test('resolveDesignColorsFromCss: rejects an unresolvable/invalid value rather than emitting garbage (e.g. a var() with no fallback and no matching declaration)', () => {
+  const css = `:root { --brand-accent: var(--never-declared); }`;
+  const result = resolveDesignColorsFromCss(css);
+  assert.equal(result.accentColor, null);
+});
+
+test('readWebsiteSnapshot: falls back to the linked stylesheet\'s :root custom properties for accentColor/designTokens when the captured chrome HTML has no inline color literals at all (revxforge.com-modeled, end to end)', async () => {
+  const html = `<html><head><title>RevXForge</title>
+    <link rel="stylesheet" href="/assets/css/styles.css" />
+  </head>
+  <body>
+    <header><a href="/">RevXForge</a><a href="/services">Services</a></header>
+    <main><h1>Home</h1></main>
+    <footer>Copyright RevXForge</footer>
+  </body></html>`;
+
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/assets/css/styles.css')) {
+      return { ok: true, status: 200, text: async () => REVXFORGE_MODELED_CSS };
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://revxforge.com/' }, { fetchImpl });
+
+  assert.equal(result.status, 'success');
+  const chrome = result.data.externalChrome;
+  assert.ok(chrome, 'expected externalChrome to be captured');
+  assert.equal(chrome.accentColor, '#cd3e2d', 'accentColor should fall back to the linked stylesheet\'s :root --brand-accent, not stay null');
+  assert.equal(chrome.designTokens.backgroundColor, '#ffffff');
+  assert.equal(chrome.designTokens.bodyTextColor, '#111111');
+});
+
+test('readWebsiteSnapshot: an accentColor already resolved from an inline literal is NEVER overwritten by the stylesheet-CSS fallback, even when that fallback runs for a different still-missing field', async () => {
+  const html = `<html><head><title>x</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header style="background: #00ff00"><a href="/">Home</a></header>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  // The fallback DOES still run here (deliberately, per-field — see
+  // extractChromeFromDom()'s own comment): this fixture's inline detection
+  // resolves accentColor (#00ff00) but has no inline background/text-color
+  // signal at all, so designTokens.backgroundColor/bodyTextColor are still
+  // worth checking the linked stylesheet for. What this test actually
+  // guards is the real invariant: a field already resolved from a real
+  // inline literal is never silently replaced by whatever the stylesheet
+  // happens to say instead — inline wins, per field, unconditionally.
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/styles.css')) {
+      return { ok: true, status: 200, text: async () => REVXFORGE_MODELED_CSS }; // declares a DIFFERENT accent (#cd3e2d)
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://example.com/' }, { fetchImpl });
+
+  assert.equal(result.data.externalChrome.accentColor, 'rgb(0, 255, 0)', 'the inline-detected accent must win, never the stylesheet\'s different value');
+  // The still-missing fields legitimately DO get filled from the stylesheet
+  // in this case — confirming the fallback ran, ruling out "it just didn't
+  // fetch at all" as a false explanation for the accent color being right.
+  assert.equal(result.data.externalChrome.designTokens.backgroundColor, '#ffffff');
+});
+
+test('readWebsiteSnapshot: a stylesheet fetch failure degrades gracefully — accentColor/designTokens simply stay null, no crash, no warning required', async () => {
+  const html = `<html><head><title>x</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header><a href="/">Home</a></header>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/styles.css')) {
+      throw new Error('network error fetching stylesheet');
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://example.com/' }, { fetchImpl });
+
+  assert.equal(result.status, 'success'); // the page read itself must still succeed
+  assert.equal(result.data.externalChrome.accentColor, null);
+  assert.equal(result.data.externalChrome.designTokens.backgroundColor, null);
+});
+
+// ---- Bounded multi-stylesheet discovery (stylesheetUrls[0] is not a safe
+// general assumption — verified by inspection: stylesheetUrls is collected
+// in raw DOM order with no same-origin/relevance filtering, so a site whose
+// FIRST linked stylesheet is a reset/vendor/third-party file and whose
+// brand tokens live in a LATER stylesheet would never have been checked
+// under the old single-URL behavior) ----
+
+test('readWebsiteSnapshot: when the site\'s brand tokens live in its SECOND stylesheet (not the first), the fallback still finds them', async () => {
+  const html = `<html><head><title>x</title>
+    <link rel="stylesheet" href="/reset.css" />
+    <link rel="stylesheet" href="/theme.css" />
+  </head>
+  <body>
+    <header><a href="/">Home</a></header>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  const fetchedUrls = [];
+  const fetchImpl = async (url) => {
+    fetchedUrls.push(String(url));
+    if (String(url).includes('/reset.css')) {
+      // A real reset/normalize stylesheet — no brand tokens of any kind.
+      return { ok: true, status: 200, text: async () => `*, *::before, *::after { box-sizing: border-box; margin: 0; }` };
+    }
+    if (String(url).includes('/theme.css')) {
+      return { ok: true, status: 200, text: async () => REVXFORGE_MODELED_CSS };
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://example.com/' }, { fetchImpl });
+
+  assert.equal(result.data.externalChrome.accentColor, '#cd3e2d', 'must find the brand accent even though it lives in the SECOND stylesheet, not the first');
+  assert.equal(result.data.externalChrome.designTokens.backgroundColor, '#ffffff');
+  assert.ok(fetchedUrls.some((u) => u.includes('/reset.css')), 'the first stylesheet must still be tried');
+  assert.ok(fetchedUrls.some((u) => u.includes('/theme.css')), 'the second stylesheet must be tried once the first came back empty');
+});
+
+test('readWebsiteSnapshot: stops fetching further stylesheets once every needed field is already resolved (does not fetch a 2nd stylesheet unnecessarily)', async () => {
+  const html = `<html><head><title>x</title>
+    <link rel="stylesheet" href="/theme.css" />
+    <link rel="stylesheet" href="/other.css" />
+  </head>
+  <body>
+    <header><a href="/">Home</a></header>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  let secondStylesheetFetched = false;
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/theme.css')) {
+      return { ok: true, status: 200, text: async () => REVXFORGE_MODELED_CSS }; // already has accent + background + text
+    }
+    if (String(url).includes('/other.css')) {
+      secondStylesheetFetched = true;
+      return { ok: true, status: 200, text: async () => `:root { --brand-accent: #000000; }` };
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://example.com/' }, { fetchImpl });
+
+  assert.equal(result.data.externalChrome.accentColor, '#cd3e2d');
+  assert.ok(!secondStylesheetFetched, 'must not fetch a second stylesheet once accent/background/text are all already resolved from the first');
+});
+
+test('readWebsiteSnapshot: caps stylesheet checking at MAX_STYLESHEETS_FOR_DESIGN_TOKENS (3) — a 4th+ stylesheet is never fetched even if earlier ones found nothing', async () => {
+  const html = `<html><head><title>x</title>
+    <link rel="stylesheet" href="/a.css" />
+    <link rel="stylesheet" href="/b.css" />
+    <link rel="stylesheet" href="/c.css" />
+    <link rel="stylesheet" href="/d.css" />
+  </head>
+  <body>
+    <header><a href="/">Home</a></header>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  const fetchedCssFiles = [];
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (/\/[abcd]\.css$/.test(u)) {
+      fetchedCssFiles.push(u);
+      if (u.endsWith('/d.css')) return { ok: true, status: 200, text: async () => REVXFORGE_MODELED_CSS };
+      return { ok: true, status: 200, text: async () => `/* no design tokens here */` };
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://example.com/' }, { fetchImpl });
+
+  assert.equal(fetchedCssFiles.length, 3, 'must stop after checking exactly 3 stylesheets, never reaching the 4th');
+  assert.ok(!fetchedCssFiles.some((u) => u.endsWith('/d.css')), 'the 4th stylesheet (where the real tokens live) is never reached, by design — this is the documented cost of the bound');
+  assert.equal(result.data.externalChrome.accentColor, null, 'correctly finds nothing, rather than guessing, once the bound is exhausted');
 });

@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 import { intakeWebsiteUrl } from './websiteUrlIntake.js';
+import { isValidCssColorValue, isRawHslTriplet } from './themeResolution.js';
 
 // Caps how much of the page's visible text feeds downstream stages (e.g. as
 // Knowledge Extraction's `scrapedText`, CLAUDE.md §14) — generous enough for
@@ -12,6 +13,21 @@ const MAX_BODY_TEXT_LENGTH = 6000;
 // footer links is enough to seed `existingPages`-shaped data (readSite.js);
 // this is not a site crawl, just what's discoverable on the one fetched page.
 const MAX_LINKS = 20;
+
+// Caps how many discovered <link rel="stylesheet"> URLs the design-token
+// fallback (resolveDesignColorsFromCss(), below) will actually fetch and
+// parse for a single page read. stylesheetUrls is collected in raw DOM
+// order with no same-origin/relevance filtering (confirmed by inspection —
+// a reset/vendor/third-party stylesheet loaded before a site's own theme
+// stylesheet lands at index 0 just as easily as the real one does), so
+// trying ONLY index 0 is not a safe general assumption for an arbitrary
+// site — it only happened to be correct for the one real site
+// (revxforge.com) that had exactly one stylesheet total. Bounded (not
+// unbounded) for the same reason MAX_LINKS above is: this stays a single
+// best-effort page read, never a site crawl, and each extra fetch adds real
+// latency/failure surface to a request path several PSEO stages already
+// wait on.
+const MAX_STYLESHEETS_FOR_DESIGN_TOKENS = 3;
 
 function toPlainText(text = '') {
   return text.replace(/\s+/g, ' ').trim();
@@ -283,12 +299,203 @@ function extractDesignTokens($, chromeHtmlForRadius) {
   return { bodyTextColor, backgroundColor, headingFontFamily, bodyFontFamily, borderRadiusHint };
 }
 
+// ---- CSS-custom-property-based color extraction (site's OWN linked
+// stylesheet, not just inline style="..." attributes on captured chrome) ----
+//
+// Root-cause fix: a real site (revxforge.com) defines its actual brand
+// accent/background exclusively as `:root` CSS custom properties in its
+// linked stylesheet (`--brand-accent: #cd3e2d`, consumed elsewhere as
+// `var(--brand-accent, #cd3e2d)`) — never as an inline style="..." literal
+// anywhere in the captured header/footer/nav fragment itself, which is the
+// ONLY thing detectAccentColor()/extractDesignTokens() (above) ever scan.
+// Confirmed directly: this site's captured chrome has zero inline color
+// literals, so both of those functions correctly (per their own "never
+// invent" contract) returned null — the gap was upstream of them, not a bug
+// IN them. This section closes that gap generically (no site-specific
+// branching) by additionally reading the site's own ALREADY-CAPTURED
+// stylesheetUrls (extractChromeFromDom() already discovers these for the
+// <link> tags it emits — no new discovery, one new fetch of a URL already
+// known).
+//
+// Deliberately regex-based, no CSS parser dependency — same "best-effort,
+// not a full parser" philosophy this codebase already applies everywhere
+// else (readSite.js's extractBalancedBlock()/detectMetaHandling(),
+// themeResolution.js's own header comment). Only ever reads `:root`-level
+// declarations — a dark-mode variant living under a class selector (`.dark
+// { --background: ... }`, confirmed present on real sites this session
+// already investigated) or inside an `@media (prefers-color-scheme: dark)`
+// block is never picked up, by construction (regex only matches `:root`,
+// and @media blocks are stripped before matching, below) — this is what
+// keeps the "never pick the dark override" guarantee generic rather than
+// re-deriving it per site.
+const MEDIA_BLOCK_RE = /@media[^{]*\{(?:[^{}]|\{[^{}]*\})*\}/gi;
+const ROOT_BLOCK_RE = /:root\s*\{([^{}]*)\}/g;
+const CSS_VAR_DECL_RE = /--([\w-]+)\s*:\s*([^;]+);/g;
+
+// Strips every top-level @media block (one level of nested braces tolerated
+// — enough for a real stylesheet's `@media (...) { selector { decl } }`
+// shape, not a general-purpose CSS tokenizer) before the :root regex runs,
+// so a :root block nested inside @media (prefers-color-scheme: dark) (or
+// any other conditional block) is never mistaken for the page's real
+// default. Best-effort: an unusually deep/malformed nesting could leave a
+// stray fragment behind, but never fabricates a color it doesn't find —
+// worst case is simply detecting nothing, the same safe outcome as today.
+function stripMediaBlocks(cssText) {
+  return cssText.replace(MEDIA_BLOCK_RE, '');
+}
+
+// Every `--name: value;` declaration found across every top-level (non-
+// @media-nested) `:root { ... }` block, later declarations winning over
+// earlier ones for the same name — same cascade-order convention a real
+// browser would apply for unconditional :root rules.
+function extractRootCssVariables(cssText) {
+  const vars = {};
+  const withoutMedia = stripMediaBlocks(cssText);
+  let rootMatch;
+  ROOT_BLOCK_RE.lastIndex = 0;
+  while ((rootMatch = ROOT_BLOCK_RE.exec(withoutMedia))) {
+    const body = rootMatch[1];
+    let declMatch;
+    CSS_VAR_DECL_RE.lastIndex = 0;
+    while ((declMatch = CSS_VAR_DECL_RE.exec(body))) {
+      vars[declMatch[1]] = declMatch[2].trim();
+    }
+  }
+  return vars;
+}
+
+// Resolves a declared custom-property value down to a real, literal CSS
+// value — following `var(--other-name, fallback)` references into the SAME
+// extracted vars map (bounded depth, so a malformed circular reference can
+// never hang) and preferring an inline fallback when the referenced name
+// isn't itself declared at :root. Returns the value UNRESOLVED (as-is) when
+// it isn't a var() reference at all (the common case — most real brand
+// tokens, e.g. `--brand-accent: #cd3e2d`, are already a plain literal).
+// Never guesses past what's actually declared — an unresolvable var() with
+// no fallback and no matching declaration returns null.
+function resolveCssVarValue(rawValue, varsMap, depth = 0) {
+  if (!rawValue || depth > 4) return null;
+  const trimmed = rawValue.trim();
+  const varMatch = /^var\(\s*--([\w-]+)\s*(?:,\s*([\s\S]+))?\)$/.exec(trimmed);
+  if (!varMatch) return trimmed;
+  const [, refName, fallback] = varMatch;
+  if (Object.prototype.hasOwnProperty.call(varsMap, refName)) {
+    return resolveCssVarValue(varsMap[refName], varsMap, depth + 1);
+  }
+  if (fallback) return resolveCssVarValue(fallback.trim(), varsMap, depth + 1);
+  return null;
+}
+
+// Tries each candidate custom-property name IN ORDER (most-specific first —
+// same "ordered candidate list, first usable match wins" convention
+// themeResolution.js's own resolveColorExpr() already established for the
+// repo-based/React path), resolves it, and validates the RESULT is a real,
+// safe-to-emit CSS color (isValidCssColorValue()/isRawHslTriplet(), reused
+// — never a second color-validation implementation). Returns a literal
+// value (never a live `var()` reference) specifically because callers
+// (staticPageRenderer.js's toRgbaTint()) need to alpha-blend it, which is
+// only possible against a real resolved color, not an unresolved variable
+// reference.
+function resolveNamedColor(varsMap, candidateNames) {
+  for (const name of candidateNames) {
+    if (!Object.prototype.hasOwnProperty.call(varsMap, name)) continue;
+    const resolved = resolveCssVarValue(varsMap[name], varsMap);
+    if (!resolved) continue;
+    if (isRawHslTriplet(resolved)) return `hsl(${resolved})`;
+    if (isValidCssColorValue(resolved)) return resolved;
+  }
+  return null;
+}
+
+// Deliberately generic candidate-name lists — common real-world brand-token
+// naming conventions (confirmed against a real site's own tokens:
+// brand-accent/accent/brand-bg/text-primary), never one specific site's
+// literal names. Ordered most-specific-first so e.g. "accent" (an
+// intentional brand-color role) is preferred over "primary" (which some
+// design systems reuse for a plain UI-blue unrelated to brand identity).
+const ACCENT_CANDIDATES = ['brand-accent', 'accent', 'color-accent', 'color-primary', 'primary', 'brand'];
+const BACKGROUND_CANDIDATES = ['brand-bg', 'background', 'color-background', 'bg', 'surface'];
+const TEXT_CANDIDATES = ['text-primary', 'brand-fg', 'foreground', 'color-foreground', 'text'];
+
+// The one exported entry point for this section — given a stylesheet's raw
+// CSS text, returns { accentColor, backgroundColor, textColor }, each null
+// when nothing safely resolves. Exported specifically so this can be unit
+// tested directly against a real captured stylesheet fixture, without
+// needing a network fetch.
+export function resolveDesignColorsFromCss(cssText) {
+  if (!cssText) return { accentColor: null, backgroundColor: null, textColor: null };
+  const vars = extractRootCssVariables(cssText);
+  return {
+    accentColor: resolveNamedColor(vars, ACCENT_CANDIDATES),
+    backgroundColor: resolveNamedColor(vars, BACKGROUND_CANDIDATES),
+    textColor: resolveNamedColor(vars, TEXT_CANDIDATES),
+  };
+}
+
+const STYLESHEET_FETCH_TIMEOUT_MS = 8000; // bounded, same order of magnitude as this file's other best-effort external fetches
+
+// Best-effort: fetches the site's own already-discovered stylesheet URL and
+// extracts colors from it. Never throws — a fetch failure/timeout/parse
+// issue degrades to the same all-null shape resolveDesignColorsFromCss()
+// itself returns for empty input, so a caller never needs a second code path
+// for "couldn't fetch" versus "fetched but found nothing."
+async function fetchAndResolveDesignColors(stylesheetUrl, fetchImpl) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), STYLESHEET_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetchImpl(stylesheetUrl, { signal: controller.signal });
+    if (!res.ok) return { accentColor: null, backgroundColor: null, textColor: null };
+    const cssText = await res.text();
+    return resolveDesignColorsFromCss(cssText);
+  } catch {
+    return { accentColor: null, backgroundColor: null, textColor: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Tries up to MAX_STYLESHEETS_FOR_DESIGN_TOKENS discovered stylesheets, IN
+// THE SAME ORDER they were found in the page (never reordered — no
+// same-origin/filename heuristic is applied, since none is reliable across
+// arbitrary sites; see MAX_STYLESHEETS_FOR_DESIGN_TOKENS's own comment).
+// Stops as soon as every field this caller still needs has been resolved —
+// most real sites need only the first stylesheet checked (confirmed:
+// revxforge.com resolves on stylesheet #1 of 1), so this rarely costs more
+// than the single-fetch case did before; the bound only matters for a site
+// whose brand tokens live in a LATER stylesheet than its first. A field
+// already resolved by an earlier stylesheet in the loop is never
+// overwritten by a later one — first-found-in-document-order wins per
+// field, mirroring the same "first usable match wins" principle this
+// codebase already applies to named-candidate resolution elsewhere
+// (themeResolution.js's own resolveColorExpr()).
+async function resolveDesignColorsFromStylesheets(stylesheetUrls, fetchImpl) {
+  const result = { accentColor: null, backgroundColor: null, textColor: null };
+  for (const url of stylesheetUrls.slice(0, MAX_STYLESHEETS_FOR_DESIGN_TOKENS)) {
+    if (result.accentColor && result.backgroundColor && result.textColor) break; // already fully resolved — no need to fetch another
+    const found = await fetchAndResolveDesignColors(url, fetchImpl);
+    result.accentColor = result.accentColor || found.accentColor;
+    result.backgroundColor = result.backgroundColor || found.backgroundColor;
+    result.textColor = result.textColor || found.textColor;
+  }
+  return result;
+}
+
 // Shared by both the plain-fetch DOM and the Playwright-rendered DOM below
 // — one place that knows how to turn a loaded DOM into externalChrome,
 // regardless of which mechanism produced it. Returns null when no chrome at
 // all is found (the caller treats that as "nothing to capture," same
 // null-means-absent convention as readSite.js's themeTokens).
-function extractChromeFromDom($, normalizedUrl) {
+//
+// `fetchImpl` (optional, defaults to the real global fetch) — only ever used
+// for the stylesheet-CSS-variable fallback below, and only when the
+// inline-literal-based detection (detectAccentColor()/extractDesignTokens())
+// found nothing; threaded through explicitly (not read from a module-level
+// default) so callers/tests can inject a fake implementation, same
+// convention readWebsiteSnapshot()'s own options.fetchImpl already
+// established. Now async (previously synchronous) — both call sites below
+// already run inside an async function, so this is a pure signature change,
+// not a new async boundary for either caller.
+async function extractChromeFromDom($, normalizedUrl, fetchImpl = globalThis.fetch) {
   const header = $('header').first();
   const footer = $('footer').first();
   // Only a genuinely separate top-level <nav> is reported here — one
@@ -329,26 +536,55 @@ function extractChromeFromDom($, normalizedUrl) {
     // upstream, so this branch is not expected to actually fire.
   }
 
-  const accentColor = detectAccentColor([headerHtml, footerHtml, navHtml].filter(Boolean).join(' '));
+  const uniqueStylesheetUrls = [...new Set(stylesheetUrls)];
+  let accentColor = detectAccentColor([headerHtml, footerHtml, navHtml].filter(Boolean).join(' '));
+  const inlineDesignTokens = extractDesignTokens($, [headerHtml, footerHtml, navHtml].filter(Boolean).join(' '));
+
+  // Stylesheet-CSS-variable fallback — only attempted when the cheap,
+  // already-captured-markup checks above found NOTHING at all (never a
+  // second opinion that could override a real inline-literal finding), and
+  // only when there's actually a same-origin stylesheet URL already
+  // discovered above to fetch (no new discovery step). Root-cause fix for a
+  // real site (revxforge.com) whose brand accent/background exist ONLY as
+  // :root custom properties in its linked stylesheet — see
+  // resolveDesignColorsFromCss()'s own comment for the full investigation.
+  // Best-effort and bounded (fetchAndResolveDesignColors() never throws,
+  // 8s timeout) — a failure here silently leaves accentColor/designTokens
+  // exactly as they already were, the same safe degrade this file uses
+  // throughout.
+  const needsCssFallback = !accentColor || (!inlineDesignTokens.backgroundColor && !inlineDesignTokens.bodyTextColor);
+  let cssColors = { accentColor: null, backgroundColor: null, textColor: null };
+  if (needsCssFallback && uniqueStylesheetUrls.length) {
+    cssColors = await resolveDesignColorsFromStylesheets(uniqueStylesheetUrls, fetchImpl);
+  }
+  accentColor = accentColor || cssColors.accentColor;
+  const designTokens = {
+    ...inlineDesignTokens,
+    backgroundColor: inlineDesignTokens.backgroundColor || cssColors.backgroundColor,
+    bodyTextColor: inlineDesignTokens.bodyTextColor || cssColors.textColor,
+  };
 
   return {
     headerHtml,
     navHtml,
     footerHtml,
-    stylesheetUrls: [...new Set(stylesheetUrls)],
+    stylesheetUrls: uniqueStylesheetUrls,
     fontUrls: [...new Set(fontUrls)],
     logoUrl,
     assetBaseUrl,
-    // Real, if best-effort — see detectAccentColor() above. null when no
-    // genuinely saturated color literal was found anywhere in the captured
-    // chrome, same "never invent a color the site doesn't have" convention
-    // used elsewhere in this codebase (renderPage.js's own theme-token
-    // handling).
+    // Real, if best-effort — prefers a literal color found in the captured
+    // chrome markup itself (detectAccentColor()); falls back to the site's
+    // own linked stylesheet's :root custom properties (resolveDesignColorsFromCss())
+    // only when the former found nothing. null when NEITHER source has a
+    // genuinely resolvable color — never invents one, same "never invent a
+    // color the site doesn't have" convention used elsewhere in this
+    // codebase (renderPage.js's own theme-token handling).
     accentColor,
-    // Best-effort, inline-style-only extraction (extractDesignTokens() above)
-    // — real fields when actually found in the captured markup, null
-    // otherwise; never a parsed external stylesheet, never invented.
-    designTokens: extractDesignTokens($, [headerHtml, footerHtml, navHtml].filter(Boolean).join(' ')),
+    // Inline-style extraction (extractDesignTokens() above) stays the
+    // preferred source per-field; the stylesheet fallback only fills a
+    // field that inline extraction left null. Still real-or-null throughout
+    // — never a parsed-but-invented value.
+    designTokens,
   };
 }
 
@@ -406,7 +642,7 @@ export async function renderExternalChromeViaPlaywright(normalizedUrl) {
     await page.waitForTimeout(500); // let client-side rendering settle after navigation resolves
     const html = await page.content();
     const $ = cheerio.load(html);
-    return { chrome: extractChromeFromDom($, normalizedUrl), links: extractSameOriginLinks($, normalizedUrl), error: null };
+    return { chrome: await extractChromeFromDom($, normalizedUrl), links: extractSameOriginLinks($, normalizedUrl), error: null };
   } catch (err) {
     return { chrome: null, links: [], error: `headless render failed: ${err.message}` };
   } finally {
@@ -472,7 +708,7 @@ export async function readWebsiteSnapshot(input = {}, options = {}) {
     // (the same gap that leaves externalChrome null also leaves `links`
     // empty), so this reuses the SAME rendered page/DOM for both rather
     // than a second Playwright pass.
-    let externalChrome = extractChromeFromDom($, normalizedUrl);
+    let externalChrome = await extractChromeFromDom($, normalizedUrl, fetchImpl);
     if ((!externalChrome || !links.length) && renderExternalChromeImpl) {
       const rendered = await renderExternalChromeImpl(normalizedUrl);
       if (rendered?.chrome && !externalChrome) {

@@ -729,6 +729,124 @@ test('wordpress: the posted post title preserves an all-caps acronym from entry.
   assert.equal(postedBody.title, 'AI Company Search');
 });
 
+// ---- Rank Math SEO metadata (generic — every WordPress target) ----
+
+test('wordpress: payload includes rank_math_title/description/focus_keyword mapped from content.meta', async () => {
+  let postedBody = null;
+  const fetchImpl = async (url, opts) => {
+    if (url.includes('/posts?slug=')) return jsonRes(200, []);
+    if (opts?.body) postedBody = JSON.parse(opts.body);
+    return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
+  };
+  const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
+  const content = {
+    ...SAMPLE_CONTENT,
+    meta: { title: 'Best CNC Machining Services', description: 'A guide to CNC machining.', primaryKeyword: 'cnc machining services' },
+  };
+  await deployToWordpressTarget({ target: t, entry: { keyword: 'cnc machining services' }, content, fetchImpl });
+
+  assert.ok(postedBody.meta, 'expected a meta object on the payload');
+  assert.equal(postedBody.meta.rank_math_title, 'Best CNC Machining Services');
+  assert.equal(postedBody.meta.rank_math_description, 'A guide to CNC machining.');
+  assert.equal(postedBody.meta.rank_math_focus_keyword, 'cnc machining services');
+});
+
+test('wordpress: rank_math_title maps specifically from content.meta.title (independent of the post title field, which stays keyword-derived)', async () => {
+  let postedBody = null;
+  const fetchImpl = async (url, opts) => {
+    if (url.includes('/posts?slug=')) return jsonRes(200, []);
+    if (opts?.body) postedBody = JSON.parse(opts.body);
+    return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
+  };
+  const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
+  const content = { ...SAMPLE_CONTENT, meta: { title: 'A Distinct SEO-Optimized Title', description: 'A guide.', primaryKeyword: 'x' } };
+  await deployToWordpressTarget({ target: t, entry: { keyword: 'cnc machining services' }, content, fetchImpl });
+
+  // The visible post title stays the title-cased keyword (existing, unchanged
+  // behavior — see the "posted post title" tests above); rank_math_title is
+  // independently the AI-written content.meta.title, never conflated.
+  assert.equal(postedBody.title, 'Cnc Machining Services');
+  assert.equal(postedBody.meta.rank_math_title, 'A Distinct SEO-Optimized Title');
+});
+
+test('wordpress: rank_math_description maps from content.meta.description', async () => {
+  let postedBody = null;
+  const fetchImpl = async (url, opts) => {
+    if (url.includes('/posts?slug=')) return jsonRes(200, []);
+    if (opts?.body) postedBody = JSON.parse(opts.body);
+    return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
+  };
+  const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
+  const content = { ...SAMPLE_CONTENT, meta: { title: 'x', description: 'Precision CNC machining for aerospace clients.', primaryKeyword: 'x' } };
+  await deployToWordpressTarget({ target: t, entry: { keyword: 'x' }, content, fetchImpl });
+
+  assert.equal(postedBody.meta.rank_math_description, 'Precision CNC machining for aerospace clients.');
+});
+
+test('wordpress: rank_math_focus_keyword maps from content.meta.primaryKeyword', async () => {
+  let postedBody = null;
+  const fetchImpl = async (url, opts) => {
+    if (url.includes('/posts?slug=')) return jsonRes(200, []);
+    if (opts?.body) postedBody = JSON.parse(opts.body);
+    return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
+  };
+  const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
+  const content = { ...SAMPLE_CONTENT, meta: { title: 'x', description: 'x', primaryKeyword: 'end-of-line packaging automation' } };
+  await deployToWordpressTarget({ target: t, entry: { keyword: 'x' }, content, fetchImpl });
+
+  assert.equal(postedBody.meta.rank_math_focus_keyword, 'end-of-line packaging automation');
+});
+
+test('wordpress: missing content.meta values are omitted from the meta object, never replaced with a fake/fallback value', async () => {
+  let postedBody = null;
+  const fetchImpl = async (url, opts) => {
+    if (url.includes('/posts?slug=')) return jsonRes(200, []);
+    if (opts?.body) postedBody = JSON.parse(opts.body);
+    return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
+  };
+  const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
+  // SAMPLE_CONTENT.meta has title/description but no primaryKeyword at all.
+  await deployToWordpressTarget({ target: t, entry: { keyword: 'cnc machining services' }, content: SAMPLE_CONTENT, fetchImpl });
+
+  assert.equal(postedBody.meta.rank_math_title, 'Best CNC Machining Services');
+  assert.equal(postedBody.meta.rank_math_description, 'A guide.');
+  assert.ok(!('rank_math_focus_keyword' in postedBody.meta), 'a missing primaryKeyword must never produce a fake focus keyword');
+});
+
+test('wordpress: content.meta entirely absent (no title/description/primaryKeyword at all) omits the meta key from the payload entirely', async () => {
+  let postedBody = null;
+  const fetchImpl = async (url, opts) => {
+    if (url.includes('/posts?slug=')) return jsonRes(200, []);
+    if (opts?.body) postedBody = JSON.parse(opts.body);
+    return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
+  };
+  const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
+  const content = { ...SAMPLE_CONTENT, meta: {} };
+  await deployToWordpressTarget({ target: t, entry: { keyword: 'x' }, content, fetchImpl });
+
+  assert.ok(!('meta' in postedBody), 'no meta key at all should be sent when there is nothing real to send');
+});
+
+test('wordpress: republishing after content.meta changes sends the NEW rank_math_* values, not stale ones (regeneration/edit sync)', async () => {
+  let postedBody = null;
+  const fetchImpl = async (url, opts) => {
+    if (url.includes('/posts?slug=')) return jsonRes(200, [{ id: 55 }]); // existing post — this is a republish
+    if (opts?.body) postedBody = JSON.parse(opts.body);
+    return jsonRes(200, { id: 55, link: 'https://myshop.example/x/' });
+  };
+  const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
+  const updatedContent = {
+    ...SAMPLE_CONTENT,
+    meta: { title: 'Freshly Regenerated Title', description: 'Freshly regenerated description.', primaryKeyword: 'freshly regenerated keyword' },
+  };
+  const result = await deployToWordpressTarget({ target: t, entry: { keyword: 'cnc machining services' }, content: updatedContent, fetchImpl });
+
+  assert.match(result.message, /Updated/);
+  assert.equal(postedBody.meta.rank_math_title, 'Freshly Regenerated Title');
+  assert.equal(postedBody.meta.rank_math_description, 'Freshly regenerated description.');
+  assert.equal(postedBody.meta.rank_math_focus_keyword, 'freshly regenerated keyword');
+});
+
 // ---- Site-aware PSEO rendering pass — WordPress must NEVER receive
 // captured header/footer/nav markup, even when a siteProfile carrying it is
 // passed through the generic publishViaTarget()-style dispatch. WordPress's

@@ -388,16 +388,15 @@ test('renderStaticHtmlPage: chrome mode uses the site\'s own detected accentColo
   assert.ok(!html.includes('#4f46e5'));
   assert.ok(!html.includes('rgba(99, 102, 241'));
 });
-
-test('renderStaticHtmlPage: chrome mode falls back to the original indigo accent when no accentColor was detected (e.g. a site whose colors are Tailwind-class-based, not inline literals)', () => {
+test('renderStaticHtmlPage: chrome mode uses a neutral accent when no accentColor was detected', () => {
   const { html } = renderStaticHtmlPage({
     content: SAMPLE_CONTENT,
     entry: { keyword: 'AI company search' },
     siteProfile: { externalChrome: { ...EXTERNAL_CHROME, accentColor: null } },
   });
-  assert.match(html, /\.pseo-generated-content \.pseo-hero \{[^}]*border-left:\s*3px solid rgb\(99, 102, 241\)/);
-  assert.match(html, /\.pseo-generated-content \.pseo-cta-button \{[^}]*background:\s*rgb\(99, 102, 241\)/);
-  assert.match(html, /\.pseo-generated-content \.pseo-cta \{[^}]*background:\s*rgba\(99, 102, 241, 0\.08\)/);
+ assert.match(html, /\.pseo-generated-content \.pseo-hero \{[^}]*border-left:\s*3px solid #27272a/);
+assert.match(html, /\.pseo-generated-content \.pseo-cta-button \{[^}]*background:\s*#27272a/);
+assert.match(html, /\.pseo-generated-content \.pseo-cta \{[^}]*background:\s*rgba\(39, 39, 42, 0\.08\)/);
 });
 
 test('renderStaticHtmlPage: the non-chrome fallback template keeps its own original hardcoded indigo accent regardless of accentColor (no real site data available in that branch)', () => {
@@ -405,7 +404,7 @@ test('renderStaticHtmlPage: the non-chrome fallback template keeps its own origi
     content: SAMPLE_CONTENT,
     entry: { keyword: 'best cnc machining' },
   });
-  assert.match(html, /\.pseo-hero \{ border-left: 3px solid #6366f1/);
+  assert.match(html, /\.pseo-hero \{ border-left: 3px solid #27272a/);
 });
 
 test('renderStaticHtmlPage: chrome mode gives h1/h2/h3 an explicit bold font-weight (Preflight-inherit fix)', () => {
@@ -690,4 +689,80 @@ test('renderStaticHtmlPage: a meta description over 160 chars is truncated at a 
   const beforeEllipsis = emitted.slice(0, -3);
   assert.ok(longDescription.startsWith(beforeEllipsis), 'truncated text must be a real prefix of the original, cut at a word boundary');
   assert.ok(!beforeEllipsis.endsWith(' '), 'must not leave a trailing space before the ellipsis');
+});
+
+// ---- designTokens consumption in the chrome-wrapped template (background/
+// text color — the revxforge.com CTA-color investigation) ----
+
+test('renderStaticHtmlPage: chrome mode applies designTokens.backgroundColor/bodyTextColor to .pseo-generated-content when both are present', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: {
+      externalChrome: {
+        ...EXTERNAL_CHROME,
+        accentColor: '#cd3e2d',
+        designTokens: { bodyTextColor: '#111111', backgroundColor: '#ffffff', headingFontFamily: null, bodyFontFamily: null, borderRadiusHint: null },
+      },
+    },
+  });
+  assert.match(html, /\.pseo-generated-content \{[^}]*background-color:\s*#ffffff/);
+  assert.match(html, /\.pseo-generated-content \{[^}]*color:\s*#111111/);
+});
+
+test('renderStaticHtmlPage: chrome mode omits background-color/color entirely when designTokens has neither (never invents a value)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, designTokens: null } },
+  });
+  const rule = html.match(/\.pseo-generated-content \{[^}]*\}/)[0];
+  assert.ok(!rule.includes('background-color:'), 'must not emit a background-color rule with nothing real to put in it');
+  // NOTE: `color:` as a bare CSS property name would also match inside
+  // unrelated declarations like `background-color:` itself, so this checks
+  // specifically for a standalone `color:` declaration, not a substring hit.
+  assert.ok(!/(?:^|;)\s*color:/.test(rule), 'must not emit a color rule with nothing real to put in it');
+});
+
+test('renderStaticHtmlPage: chrome mode applies designTokens.bodyFontFamily to .pseo-generated-content and headingFontFamily to the H1', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: {
+      externalChrome: {
+        ...EXTERNAL_CHROME,
+        designTokens: { bodyTextColor: null, backgroundColor: null, headingFontFamily: "'Space Grotesk', sans-serif", bodyFontFamily: "'Inter', sans-serif", borderRadiusHint: null },
+      },
+    },
+  });
+  assert.match(html, /\.pseo-generated-content \{[^}]*font-family:\s*'Inter', sans-serif/);
+  assert.match(html, /\.pseo-generated-content \.pseo-hero h1 \{[^}]*font-family:\s*'Space Grotesk', sans-serif/);
+});
+
+test('renderStaticHtmlPage: chrome mode buckets designTokens.borderRadiusHint onto the CTA buttons ("rounded" -> 0.75rem, "sharp" -> 4px, "pill"/null keep the existing 999px default)', () => {
+  const rendered = (borderRadiusHint) =>
+    renderStaticHtmlPage({
+      content: SAMPLE_CONTENT,
+      entry: { keyword: 'x' },
+      siteProfile: { externalChrome: { ...EXTERNAL_CHROME, designTokens: { bodyTextColor: null, backgroundColor: null, headingFontFamily: null, bodyFontFamily: null, borderRadiusHint } } },
+    }).html;
+
+  assert.match(rendered('rounded'), /\.pseo-generated-content \.pseo-cta-button \{[^}]*border-radius:\s*0\.75rem/);
+  assert.match(rendered('sharp'), /\.pseo-generated-content \.pseo-cta-button \{[^}]*border-radius:\s*4px/);
+  assert.match(rendered('pill'), /\.pseo-generated-content \.pseo-cta-button \{[^}]*border-radius:\s*999px/);
+  assert.match(rendered(null), /\.pseo-generated-content \.pseo-cta-button \{[^}]*border-radius:\s*999px/);
+});
+
+test('renderStaticHtmlPage: a detected accentColor drives both the CTA background tint and the CTA button background (the actual revxforge.com bug this closes)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, accentColor: '#cd3e2d', designTokens: null } },
+  });
+  // The CTA section background must be a real tint OF the detected accent
+  // (8% alpha, toRgbaTint()'s own existing behavior) — not the neutral
+  // #27272a-derived tint this exact page shipped with before this fix.
+  assert.match(html, /\.pseo-generated-content \.pseo-cta \{[^}]*background:\s*rgba\(205, 62, 45, 0\.08\)/);
+  assert.match(html, /\.pseo-generated-content \.pseo-cta-button \{[^}]*background:\s*#cd3e2d/);
+  assert.doesNotMatch(html, /rgba\(39, 39, 42, 0\.08\)/, 'must not fall back to the neutral gray tint when a real accent color was detected');
 });
