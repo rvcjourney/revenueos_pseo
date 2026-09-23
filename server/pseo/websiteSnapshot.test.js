@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readWebsiteSnapshot, sanitizeCapturedHtml, detectAccentColor, resolveDesignColorsFromCss, resolveFontsFromCss } from './websiteSnapshot.js';
+import { readWebsiteSnapshot, sanitizeCapturedHtml, detectAccentColor, resolveDesignColorsFromCss, resolveFontsFromCss, resolvePageRootBackgroundFromCss } from './websiteSnapshot.js';
 
 test('builds a website snapshot from a valid url', async () => {
   const result = await readWebsiteSnapshot(
@@ -1001,4 +1001,122 @@ test('readWebsiteSnapshot: multiple <style> tags are all scanned — a :root fon
   );
 
   assert.equal(result.data.externalChrome.designTokens.bodyFontFamily, "'Secondtagfont', sans-serif");
+});
+
+// ---- Role-aware page-root background extraction (resolvePageRootBackgroundFromCss)
+// — root cause of a real bug: revxforge.com's real stylesheet declares BOTH
+// --brand-bg: #ffffff (consumed by the site's own CSS only for its fixed
+// nav bar) and --canvas: #fafaf9 (consumed by `body` itself — the site's
+// real page-content background), and the pre-existing BACKGROUND_CANDIDATES
+// name-based heuristic had no way to prefer the one actually applied to
+// body, since "brand-bg" simply ranked first in a generic candidate list.
+// This fixture deliberately mirrors the real site's exact shape (confirmed
+// directly against the real fetched stylesheet) — kept SEPARATE from the
+// existing REVXFORGE_MODELED_CSS fixture above (which has no body{} rule at
+// all) so none of that fixture's own existing tests/assertions are touched
+// by this addition. ----
+const REVXFORGE_BODY_CANVAS_CSS = `
+:root {
+  --brand-bg: #ffffff;
+  --canvas: #fafaf9;
+}
+body {
+  background: var(--canvas);
+}
+`;
+
+test('resolvePageRootBackgroundFromCss: a body { background: var(--canvas); } rule wins over an unrelated --brand-bg token (the actual revxforge.com bug this closes)', () => {
+  assert.equal(resolvePageRootBackgroundFromCss(REVXFORGE_BODY_CANVAS_CSS), '#fafaf9');
+});
+
+test('resolveDesignColorsFromCss: backgroundColor now resolves via the real body{} rule, not the BACKGROUND_CANDIDATES guess, when both exist', () => {
+  const result = resolveDesignColorsFromCss(REVXFORGE_BODY_CANVAS_CSS);
+  assert.equal(result.backgroundColor, '#fafaf9');
+});
+
+test('resolvePageRootBackgroundFromCss: a direct literal body background (no var() at all) resolves correctly', () => {
+  assert.equal(resolvePageRootBackgroundFromCss('body { background-color: #112233; }'), '#112233');
+});
+
+test('resolveDesignColorsFromCss: with NO body/html background rule at all, existing BACKGROUND_CANDIDATES fallback behavior is completely unchanged (regression)', () => {
+  // Deliberately reuses the pre-existing, untouched REVXFORGE_MODELED_CSS
+  // fixture (no body{} rule) — proves this addition never changes output
+  // for a site shaped the way every existing test already assumed.
+  const result = resolveDesignColorsFromCss(REVXFORGE_MODELED_CSS);
+  assert.equal(result.backgroundColor, '#ffffff', 'must still resolve via --brand-bg exactly as before this change');
+});
+
+test('resolvePageRootBackgroundFromCss: respects normal cascade/source order — a LATER applicable body rule wins, not just the first match', () => {
+  const css = `body { background: red; } .unrelated { color: blue; } body { background: blue; }`;
+  assert.equal(resolvePageRootBackgroundFromCss(css), 'blue');
+});
+
+test('resolvePageRootBackgroundFromCss: a later DECLARATION within the same body rule wins too (background then background-color, source order)', () => {
+  const css = `body { background: red; background-color: green; }`;
+  assert.equal(resolvePageRootBackgroundFromCss(css), 'green');
+});
+
+test('resolvePageRootBackgroundFromCss: a combined "html, body { ... }" selector is matched (learned from a real gap in a different site\'s Tailwind v4 output, ":root,:host{}")', () => {
+  assert.equal(resolvePageRootBackgroundFromCss('html, body { background: #00ff00; }'), '#00ff00');
+});
+
+test('resolvePageRootBackgroundFromCss: body\'s own value is preferred over html\'s when both declare a real background', () => {
+  const css = `html { background: purple; } body { background: orange; }`;
+  assert.equal(resolvePageRootBackgroundFromCss(css), 'orange');
+});
+
+test('resolvePageRootBackgroundFromCss: falls back to html\'s background only when body declares none at all', () => {
+  assert.equal(resolvePageRootBackgroundFromCss('html { background: teal; }'), 'teal');
+});
+
+test('resolvePageRootBackgroundFromCss: a qualified/scoped selector (e.g. body.dark-mode) is NEVER mistaken for the true default page background', () => {
+  assert.equal(resolvePageRootBackgroundFromCss('body.dark-mode { background: #000000; }'), null);
+});
+
+test('resolvePageRootBackgroundFromCss: a selector mixing a bare body/html token with anything else (e.g. "body, .foo") is rejected entirely, not partially credited', () => {
+  assert.equal(resolvePageRootBackgroundFromCss('body, .foo { background: #000000; }'), null);
+});
+
+test('resolvePageRootBackgroundFromCss: a url()/gradient background value is rejected — never partially guessed as a flat color', () => {
+  assert.equal(resolvePageRootBackgroundFromCss('body { background: url(bg.png); }'), null);
+  assert.equal(resolvePageRootBackgroundFromCss('body { background: linear-gradient(90deg, red, blue); }'), null);
+});
+
+test('resolvePageRootBackgroundFromCss: transparent/inherit/initial/unset/none are treated as no real signal, falling through rather than "winning" as a fake color', () => {
+  for (const value of ['transparent', 'inherit', 'initial', 'unset', 'none', 'currentColor']) {
+    assert.equal(resolvePageRootBackgroundFromCss(`body { background: ${value}; }`), null, `expected "${value}" to be rejected`);
+  }
+});
+
+test('resolvePageRootBackgroundFromCss: a body background declared only inside @media (prefers-color-scheme: dark) is never picked, same rule as :root', () => {
+  const css = `@media (prefers-color-scheme: dark) { body { background: #000000; } }`;
+  assert.equal(resolvePageRootBackgroundFromCss(css), null);
+});
+
+test('resolvePageRootBackgroundFromCss: returns null for empty/missing CSS text, never throws', () => {
+  assert.equal(resolvePageRootBackgroundFromCss(''), null);
+  assert.equal(resolvePageRootBackgroundFromCss(null), null);
+});
+
+test('readWebsiteSnapshot: end-to-end, designTokens.backgroundColor resolves via the real body{} rule (revxforge.com-modeled, matching the real bug this closes)', async () => {
+  const html = `<html><head><title>RevXForge</title>
+    <link rel="stylesheet" href="/assets/css/styles.css" />
+  </head>
+  <body>
+    <header><a href="/">RevXForge</a></header>
+    <main><h1>Home</h1></main>
+    <footer>Copyright RevXForge</footer>
+  </body></html>`;
+
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/assets/css/styles.css')) {
+      return { ok: true, status: 200, text: async () => REVXFORGE_BODY_CANVAS_CSS };
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://revxforge.com/' }, { fetchImpl });
+
+  assert.equal(result.status, 'success');
+  assert.equal(result.data.externalChrome.designTokens.backgroundColor, '#fafaf9');
 });

@@ -817,3 +817,65 @@ test('end-to-end: when the source stylesheet has no font tokens at all, no font-
   const contentRule = html.match(/\.pseo-generated-content \{[^}]*\}/)[0];
   assert.ok(!contentRule.includes('font-family:'), 'must not emit any font-family declaration when nothing was extracted — no hardcoded font introduced');
 });
+
+// ---- Form-control browser-default reset (fieldset/legend/input/select/
+// textarea/button) — confirmed via real computed styles on a live page
+// (revxforge.com's sales-pipeline-coverage-calculator.html): a
+// contentWriter.js-generated illustrative <form>/<fieldset>/<legend>/<input>
+// calculator has no class of its own, so neither this renderer's own CSS
+// nor the destination site's CSS ever targeted it — it rendered with the
+// raw browser default, measured as `border: 2px groove rgb(240, 240, 240)`
+// on <fieldset> (not a background-color — the "gray panel" is that default
+// border's own two-tone bevel). These are source-level assertions (this
+// test environment has no real browser/CSS engine to compute styles against
+// — the same convention every other test in this file already follows);
+// the actual visual fix was independently confirmed via a real headless-
+// browser computed-style check during investigation, not just inferred
+// from the stylesheet text. ----
+
+test('renderStaticHtmlPage: chrome mode resets fieldset/legend browser defaults and normalizes form-control font under .pseo-generated-content', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'best cnc machining' },
+    companyName: 'Acme Corp',
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+  });
+  assert.match(html, /\.pseo-generated-content fieldset \{[^}]*border:\s*0[^}]*margin:\s*0[^}]*padding:\s*0[^}]*min-width:\s*0[^}]*\}/);
+  assert.match(html, /\.pseo-generated-content legend \{[^}]*padding:\s*0[^}]*\}/);
+  assert.match(html, /\.pseo-generated-content input,\s*\.pseo-generated-content select,\s*\.pseo-generated-content textarea,\s*\.pseo-generated-content button \{[^}]*font:\s*inherit[^}]*\}/);
+});
+
+test('renderStaticHtmlPage: fallback mode (no siteProfile) resets fieldset/legend browser defaults and normalizes form-control font under .pseo-page', () => {
+  const { html } = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'best cnc machining' }, companyName: 'Acme Corp' });
+  assert.match(html, /\.pseo-page fieldset \{[^}]*border:\s*0[^}]*margin:\s*0[^}]*padding:\s*0[^}]*min-width:\s*0[^}]*\}/);
+  assert.match(html, /\.pseo-page legend \{[^}]*padding:\s*0[^}]*\}/);
+  assert.match(html, /\.pseo-page input,\s*\.pseo-page select,\s*\.pseo-page textarea,\s*\.pseo-page button \{[^}]*font:\s*inherit[^}]*\}/);
+});
+
+test('renderStaticHtmlPage: the fieldset/legend/form-control reset adds no color, border-radius, box-shadow, or background — no new visual language, only removing browser defaults', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'best cnc machining' },
+    companyName: 'Acme Corp',
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+  });
+  const fieldsetRule = html.match(/\.pseo-generated-content fieldset \{[^}]*\}/)[0];
+  const legendRule = html.match(/\.pseo-generated-content legend \{[^}]*\}/)[0];
+  for (const rule of [fieldsetRule, legendRule]) {
+    assert.ok(!/color:|background|box-shadow|border-radius/.test(rule), `expected no decorative properties, got: ${rule}`);
+  }
+});
+
+test('renderStaticHtmlPage: existing table/CTA/heading rules are undisturbed by the fieldset/form reset addition (regression spot-check, both templates)', () => {
+  const chromeResult = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'best cnc machining' },
+    companyName: 'Acme Corp',
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+  });
+  const fallbackResult = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'best cnc machining' }, companyName: 'Acme Corp' });
+  for (const { html } of [chromeResult, fallbackResult]) {
+    assert.match(html, /table \{ width: 100%; border-collapse: collapse; margin: 1\.75rem 0; font-size: 0\.95rem; \}/);
+    assert.match(html, /thead th \{ background: #f8fafc; font-weight: 700; \}/);
+  }
+});

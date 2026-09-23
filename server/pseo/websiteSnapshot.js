@@ -341,6 +341,34 @@ const MEDIA_BLOCK_RE = /@media[^{]*\{(?:[^{}]|\{[^{}]*\})*\}/gi;
 const ROOT_BLOCK_RE = /:root\s*\{([^{}]*)\}/g;
 const CSS_VAR_DECL_RE = /--([\w-]+)\s*:\s*([^;]+);/g;
 
+// ---- Role-aware page-background extraction (body/html, not a candidate-
+// name guess) — see resolvePageRootBackgroundFromCss() below for the full
+// rationale. Generic top-level rule matcher (one level of nesting, same
+// "best-effort, not a full CSS parser" scope as ROOT_BLOCK_RE above) —
+// captures the SELECTOR text too, unlike ROOT_BLOCK_RE which is anchored
+// to the literal `:root` selector and discards it.
+const GENERIC_RULE_BLOCK_RE = /([^{}]+)\{([^{}]*)\}/g;
+// Matches every background/background-color declaration inside one rule's
+// body, in source order — used to find the LAST one within a single block
+// (a rule can legally declare both, or the same property twice; whichever
+// is textually last wins, exactly as a browser applies them). The trailing
+// boundary is a LOOKAHEAD (`(?=;|$)`), not a consumed match — a consumed
+// trailing `;` would leave nothing for the NEXT iteration's own leading
+// `(?:^|;)` anchor to match against (confirmed as a real bug during
+// testing: with a consumed `;`, a second declaration like
+// `background-color: green` immediately after `background: red;` was never
+// found at all, since the delimiting `;` had already been eaten by the
+// first match).
+const BACKGROUND_DECL_RE = /(?:^|;)\s*(background(?:-color)?)\s*:\s*([^;]+?)\s*(?=;|$)/gi;
+// Real CSS color keywords isValidCssColorValue() (themeResolution.js)
+// correctly accepts as "a valid color value" but which carry no useful page-
+// background SIGNAL — "transparent"/"currentcolor" defer to whatever's
+// behind the element, "inherit"/"initial"/"unset" declare no color of their
+// own at all. Without this exclusion a real `body { background: transparent; }`
+// rule would "win" as if it were a real, informative color and block the
+// existing BACKGROUND_CANDIDATES fallback from ever running.
+const NON_INFORMATIVE_BACKGROUND_VALUES = new Set(['transparent', 'currentcolor', 'inherit', 'initial', 'unset', 'none']);
+
 // Strips every top-level @media block (one level of nested braces tolerated
 // — enough for a real stylesheet's `@media (...) { selector { decl } }`
 // shape, not a general-purpose CSS tokenizer) before the :root regex runs,
@@ -416,6 +444,102 @@ function resolveNamedColor(varsMap, candidateNames) {
   return null;
 }
 
+// ---- Role-aware page-background extraction (body/html's own ACTUAL
+// declared background — never a candidate-name guess) ----
+//
+// Root-cause fix for a real site (revxforge.com): its :root declares BOTH
+// --brand-bg: #ffffff (consumed by the site's OWN CSS only for its fixed
+// nav bar — a chrome element) AND --canvas: #fafaf9 (consumed by `body`
+// itself — the site's real page-content background). resolveNamedColor()
+// above, given BACKGROUND_CANDIDATES, has no way to know which of two
+// same-tier :root tokens is the one actually applied to body — it just
+// picks whichever candidate NAME ranks first in an inherently generic list,
+// and "brand-bg" happening to sound page-background-ish is what made it win
+// here, producing a pure-white .pseo-generated-content box that visibly
+// seams against the site's real (slightly warm) #fafaf9 page canvas.
+// Confirmed directly: resolveDesignColorsFromCss() against the real fetched
+// stylesheet returned backgroundColor: "#ffffff", not "#fafaf9".
+//
+// This function looks at what CSS ACTUALLY assigns to body/html — the one
+// unambiguous source of "what does this page's background really render
+// as" — before ever falling back to the generic name-based guess above.
+// Deliberately narrow: only a selector list made up ENTIRELY of bare
+// `html`/`body` tokens qualifies (a scoped/qualified selector like
+// `body.dark-mode` or `.theme body` is rejected outright, not partially
+// credited) — the same "obvious page-root declaration only" restraint
+// BACKGROUND_CANDIDATES itself already exercises by only trusting a
+// handful of common, unambiguous token names.
+function isBarePageRootSelector(selectorText) {
+  const tokens = selectorText
+    .split(',')
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+  if (!tokens.length) return null;
+  if (!tokens.every((t) => t === 'html' || t === 'body')) return null;
+  return { hasBody: tokens.includes('body'), hasHtml: tokens.includes('html') };
+}
+
+// The LAST background/background-color declaration within one rule's own
+// body, in source order — a single rule can legally declare the same (or
+// the other) property more than once, and whichever is textually last is
+// what a browser actually applies. Returns the raw (possibly var()-wrapped)
+// value, or null if this rule declares no background at all.
+function lastBackgroundDeclarationValue(declBody) {
+  let value = null;
+  let match;
+  BACKGROUND_DECL_RE.lastIndex = 0;
+  while ((match = BACKGROUND_DECL_RE.exec(declBody))) {
+    value = match[2].trim();
+  }
+  return value;
+}
+
+// Exported for the same reason every sibling resolver here is — direct unit
+// testing against a real captured stylesheet fixture, no network needed.
+//
+// Cascade/source-order correctness: real stylesheets can (and confirmed
+// real sites do) declare body's/html's background more than once — a
+// separate later rule, not just a later declaration inside one rule. This
+// walks every qualifying rule in DOCUMENT ORDER exactly once and keeps
+// overwriting `bodyRaw`/`htmlRaw` as later qualifying rules are found, so
+// the LAST applicable declaration always wins for each target — never just
+// the first matching rule — matching how a real browser resolves multiple
+// rules of equal (bare element-selector) specificity. A combined
+// `html, body { ... }` rule contributes to BOTH `bodyRaw` and `htmlRaw`
+// simultaneously, same as it would in a real cascade. `body`'s own resolved
+// value is preferred over `html`'s when both exist (body is what's actually
+// visually behind the page content; html is used only as a fallback proxy
+// when body itself declares nothing real).
+export function resolvePageRootBackgroundFromCss(cssText) {
+  if (!cssText) return null;
+  const withoutMedia = stripMediaBlocks(cssText);
+  const vars = extractRootCssVariables(cssText);
+
+  let bodyRaw = null;
+  let htmlRaw = null;
+  let match;
+  GENERIC_RULE_BLOCK_RE.lastIndex = 0;
+  while ((match = GENERIC_RULE_BLOCK_RE.exec(withoutMedia))) {
+    const [, selectorText, declBody] = match;
+    const targets = isBarePageRootSelector(selectorText);
+    if (!targets) continue;
+    const value = lastBackgroundDeclarationValue(declBody);
+    if (value === null) continue;
+    if (targets.hasBody) bodyRaw = value;
+    if (targets.hasHtml) htmlRaw = value;
+  }
+
+  for (const raw of [bodyRaw, htmlRaw]) {
+    if (raw === null) continue;
+    const resolved = resolveCssVarValue(raw, vars);
+    if (!resolved) continue;
+    if (NON_INFORMATIVE_BACKGROUND_VALUES.has(resolved.toLowerCase())) continue;
+    if (isRawHslTriplet(resolved)) return `hsl(${resolved})`;
+    if (isValidCssColorValue(resolved)) return resolved;
+  }
+  return null;
+}
+
 // Deliberately generic candidate-name lists — common real-world brand-token
 // naming conventions (confirmed against a real site's own tokens:
 // brand-accent/accent/brand-bg/text-primary), never one specific site's
@@ -436,7 +560,13 @@ export function resolveDesignColorsFromCss(cssText) {
   const vars = extractRootCssVariables(cssText);
   return {
     accentColor: resolveNamedColor(vars, ACCENT_CANDIDATES),
-    backgroundColor: resolveNamedColor(vars, BACKGROUND_CANDIDATES),
+    // Role-aware page-root background (resolvePageRootBackgroundFromCss(),
+    // above) is tried FIRST — it reflects what CSS actually assigns to
+    // body/html, not a same-tier candidate-name guess. Only when no real
+    // bare body/html background rule exists at all does this fall back to
+    // the original BACKGROUND_CANDIDATES heuristic, unchanged — so a site
+    // with no such rule sees byte-identical behavior to before this change.
+    backgroundColor: resolvePageRootBackgroundFromCss(cssText) ?? resolveNamedColor(vars, BACKGROUND_CANDIDATES),
     textColor: resolveNamedColor(vars, TEXT_CANDIDATES),
   };
 }

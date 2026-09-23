@@ -705,6 +705,31 @@ ${stylesheetLinks}
   .pseo-generated-content th,
   .pseo-generated-content td { border: 1px solid #e2e8f0; padding: 0.65rem 0.9rem; text-align: left; vertical-align: top; }
   .pseo-generated-content thead th { background: #f8fafc; font-weight: 700; }
+  /* Form-control reset — confirmed via real computed styles on a live page
+     (a contentWriter.js-generated illustrative calculator uses plain
+     semantic <form>/<fieldset>/<legend>/<input> markup, with no class of its
+     own for either this stylesheet or the destination site's own CSS to
+     target). Neither layer styles these tags at all, so they were rendering
+     with the raw browser default — confirmed on a real page: <fieldset>
+     computed to 'border: 2px groove rgb(240, 240, 240)' (no background —
+     the "light-gray panel" is this default groove border's own two-tone
+     bevel, not a fill color), reading as an unintended boxed panel with no
+     visual relationship to the destination site's own design. 'min-width: 0'
+     isn't decorative — it neutralizes <fieldset>'s own default
+     'min-width: min-content', a well-known browser layout quirk (can cause
+     overflow in a constrained container) unrelated to appearance.
+     'font: inherit' on the form-control tags is the same minimal,
+     non-opinionated normalize every common CSS reset (including the
+     destination site's own Tailwind Preflight) already applies elsewhere —
+     it only stops a control from rendering in the OS-default UI font
+     instead of matching the surrounding generated prose; no new visual
+     language is added anywhere in this block. */
+  .pseo-generated-content fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .pseo-generated-content legend { padding: 0; }
+  .pseo-generated-content input,
+  .pseo-generated-content select,
+  .pseo-generated-content textarea,
+  .pseo-generated-content button { font: inherit; }
 </style>
 </head>
 <body>
@@ -784,6 +809,17 @@ ${renderFaqJsonLd(content.faq)}
   .pseo-page th,
   .pseo-page td { border: 1px solid #e2e8f0; padding: 0.65rem 0.9rem; text-align: left; vertical-align: top; }
   .pseo-page thead th { background: #f8fafc; font-weight: 700; }
+  /* Form-control reset — same rationale/scope as the chrome-wrapped
+     template's own identical rule above (this template has no destination
+     stylesheet to fight, but the browser's own default <fieldset> groove
+     border/spacing is unrelated to either layer and unstyled by design
+     until now). See that template's own comment for the full explanation. */
+  .pseo-page fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .pseo-page legend { padding: 0; }
+  .pseo-page input,
+  .pseo-page select,
+  .pseo-page textarea,
+  .pseo-page button { font: inherit; }
   /* FIX (root cause of "generated pages are always blue"): this was a
      hardcoded indigo literal used unconditionally on EVERY page that falls
      back to this fully self-contained template (no site branding to match
