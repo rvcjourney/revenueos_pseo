@@ -742,3 +742,263 @@ test('readWebsiteSnapshot: a stylesheet fetch failure degrades gracefully for fo
   assert.equal(result.data.externalChrome.designTokens.bodyFontFamily, null);
   assert.equal(result.data.externalChrome.designTokens.headingFontFamily, null);
 });
+
+// ---- Inline <style> tag :root custom-property extraction (generic
+// extraction-layer fix, CLAUDE.md's static-site design-matching work,
+// architecture investigation confirmed this belongs generically inside
+// extractChromeFromDom() — no caller-specific flag, no site-specific
+// branching). Root cause: a site's real :root { --font-body: ...; } theme
+// block can live directly inside a <style>...</style> tag in <head>, with
+// NO separate .css file referencing it at all (confirmed on a real site,
+// globalsdo.com) — neither the inline style="..." attribute pass
+// (extractDesignTokens(), which only reads ATTRIBUTES, never <style> TAG
+// CONTENT) nor the external-stylesheet fallback (which has no
+// stylesheetUrls entry to fetch for this case) can see it. Deliberately
+// uses fictional font names throughout ("Zzyzxonia Grotesque", "Wibblefont
+// Prime", etc.) — proves this is generic :root-custom-property parsing with
+// no hardcoded font allow-list of any kind, not a lookup against real font
+// names. ----
+
+test('readWebsiteSnapshot: extracts bodyFontFamily/headingFontFamily from a :root block inside an inline <style> tag when no external stylesheet declares it at all (globalsdo.com-modeled, end to end)', async () => {
+  const html = `<html><head><title>GlobalSDO</title>
+    <style>
+      :root {
+        --font-display: 'Zzyzxonia Grotesque', system-ui, sans-serif;
+        --font-body: 'Wibblefont Prime', system-ui, sans-serif;
+      }
+      body { font-family: var(--font-body); }
+      h1, h2, h3 { font-family: var(--font-display); }
+    </style>
+  </head>
+  <body>
+    <header><a href="/">GlobalSDO</a></header>
+    <main><h1>Home</h1></main>
+    <footer>Copyright GlobalSDO</footer>
+  </body></html>`;
+
+  // No <link rel="stylesheet"> at all — fetchImpl must never even be asked
+  // for a CSS file, since there is no stylesheetUrls entry to fetch.
+  let fetchImplCalled = false;
+  const fetchImpl = async (url) => {
+    fetchImplCalled = true;
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://globalsdo.example/' }, { fetchImpl });
+
+  assert.equal(result.status, 'success');
+  const chrome = result.data.externalChrome;
+  assert.ok(chrome, 'expected externalChrome to be captured');
+  assert.equal(chrome.designTokens.bodyFontFamily, "'Wibblefont Prime', system-ui, sans-serif");
+  assert.equal(chrome.designTokens.headingFontFamily, "'Zzyzxonia Grotesque', system-ui, sans-serif");
+  // The only fetch made is for the page itself (fetchImplCalled becomes
+  // true from that one call) — confirmed separately below that a SECOND,
+  // unnecessary stylesheet fetch never happens once inline <style> already
+  // resolved everything.
+  assert.ok(fetchImplCalled, 'sanity check: the page fetch itself must have happened');
+});
+
+test('readWebsiteSnapshot: an arbitrary/fictional font name inside inline <style> :root is extracted as-is — no hardcoded allow-list of real font names', async () => {
+  const html = `<html><head><title>x</title>
+    <style>:root { --font-body: "Quibblewhorf Sans", cursive; }</style>
+  </head>
+  <body>
+    <header><a href="/">Home</a></header>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  const result = await readWebsiteSnapshot(
+    { websiteUrl: 'https://example.com/' },
+    { fetchImpl: async () => ({ ok: true, status: 200, text: async () => html }) }
+  );
+
+  assert.equal(result.data.externalChrome.designTokens.bodyFontFamily, '"Quibblewhorf Sans", cursive');
+});
+
+test('readWebsiteSnapshot: inline <style> :root tokens are ignored when a .dark-class or @media-scoped override declares the same names — only the unconditional :root block is read (same rule as the external-stylesheet path)', async () => {
+  const html = `<html><head><title>x</title>
+    <style>
+      :root { --font-body: 'Realfont Normal', sans-serif; }
+      @media (prefers-color-scheme: dark) {
+        :root { --font-body: 'Darkmode Impostor', sans-serif; }
+      }
+    </style>
+  </head>
+  <body>
+    <header><a href="/">Home</a></header>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  const result = await readWebsiteSnapshot(
+    { websiteUrl: 'https://example.com/' },
+    { fetchImpl: async () => ({ ok: true, status: 200, text: async () => html }) }
+  );
+
+  assert.equal(result.data.externalChrome.designTokens.bodyFontFamily, "'Realfont Normal', sans-serif");
+});
+
+test('readWebsiteSnapshot: an existing style="font-family:..." ATTRIBUTE still wins over an inline <style> :root token declaring a different font (tier 1 beats tier 2)', async () => {
+  const html = `<html><head><title>x</title>
+    <style>:root { --font-body: 'Loserfont From Style Tag', sans-serif; }</style>
+  </head>
+  <body style="font-family: 'Winnerfont From Attribute', sans-serif">
+    <header><a href="/">Home</a></header>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  const result = await readWebsiteSnapshot(
+    { websiteUrl: 'https://example.com/' },
+    { fetchImpl: async () => ({ ok: true, status: 200, text: async () => html }) }
+  );
+
+  assert.equal(result.data.externalChrome.designTokens.bodyFontFamily, "'Winnerfont From Attribute', sans-serif");
+});
+
+test('readWebsiteSnapshot: an inline <style> :root token still wins over an external stylesheet declaring a different font (tier 2 beats tier 3), and the external stylesheet is never even fetched once tier 2 resolves everything needed', async () => {
+  // needsCssFallback (extractChromeFromDom()) gates on accentColor AND
+  // background/text AND font fields, not fonts alone — so this fixture
+  // deliberately declares an accent + background + text color inline too
+  // (not just fonts), so every field the fallback checks is genuinely
+  // already resolved by tier 2, making "the fallback never fires" a
+  // meaningful, accurate assertion rather than a coincidence of only
+  // checking font fields.
+  const html = `<html><head><title>x</title>
+    <style>
+      :root {
+        --font-body: 'Insidewintron', sans-serif;
+        --font-display: 'Headlinolia', sans-serif;
+        --brand-accent: #654321;
+        --brand-bg: #fafafa;
+        --text-primary: #101010;
+      }
+    </style>
+    <link rel="stylesheet" href="/theme.css" />
+  </head>
+  <body>
+    <header><a href="/">Home</a></header>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  let stylesheetFetched = false;
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/theme.css')) {
+      stylesheetFetched = true;
+      return { ok: true, status: 200, text: async () => `:root { --font-body: 'Outsidewintron', sans-serif; --font-display: 'Footnolia', sans-serif; --brand-accent: #123456; }` };
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://example.com/' }, { fetchImpl });
+
+  assert.equal(result.data.externalChrome.designTokens.bodyFontFamily, "'Insidewintron', sans-serif");
+  assert.equal(result.data.externalChrome.designTokens.headingFontFamily, "'Headlinolia', sans-serif");
+  assert.equal(result.data.externalChrome.accentColor, '#654321');
+  assert.ok(!stylesheetFetched, 'the external stylesheet must never be fetched once inline <style> already resolved every field the fallback checks (accent/background+text/body+heading font)');
+});
+
+test('readWebsiteSnapshot: full 3-tier precedence in one page — style="" attribute wins for bodyFontFamily, inline <style> wins for headingFontFamily (no attribute for it), external stylesheet only fills the still-missing accentColor', async () => {
+  const html = `<html><head><title>x</title>
+    <style>
+      :root {
+        --font-display: 'Tierwotwofont', sans-serif;
+        --font-body: 'Tierwotwoloser', sans-serif;
+      }
+    </style>
+    <link rel="stylesheet" href="/theme.css" />
+  </head>
+  <body style="font-family: 'Tieronewinner', sans-serif">
+    <header><a href="/">Home</a></header>
+    <main><h1>Home</h1></main>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/theme.css')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => `:root { --brand-accent: #abcdef; --font-body: 'Tierthreeloser', sans-serif; --font-display: 'Tierthreeloser2', sans-serif; }`,
+      };
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://example.com/' }, { fetchImpl });
+  const tokens = result.data.externalChrome.designTokens;
+
+  // Tier 1 (style="" attribute) wins for bodyFontFamily.
+  assert.equal(tokens.bodyFontFamily, "'Tieronewinner', sans-serif");
+  // Tier 2 (inline <style> :root) wins for headingFontFamily — no attribute
+  // exists for it, so it falls through past tier 1 to tier 2, and is never
+  // further overwritten by tier 3's own (different) value.
+  assert.equal(tokens.headingFontFamily, "'Tierwotwofont', sans-serif");
+  // Tier 3 (external stylesheet) only ever fills accentColor, since neither
+  // tier 1 nor tier 2 declared one at all.
+  assert.equal(result.data.externalChrome.accentColor, '#abcdef');
+});
+
+test('readWebsiteSnapshot: no inline <style> tag at all — external stylesheet extraction is completely unaffected by this change (regression, revxforge.com-modeled)', async () => {
+  const html = `<html><head><title>RevXForge</title>
+    <link rel="stylesheet" href="/assets/css/styles.css" />
+  </head>
+  <body>
+    <header><a href="/">RevXForge</a></header>
+    <main><h1>Home</h1></main>
+    <footer>Copyright RevXForge</footer>
+  </body></html>`;
+
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/assets/css/styles.css')) {
+      return { ok: true, status: 200, text: async () => REVXFORGE_MODELED_CSS };
+    }
+    return { ok: true, status: 200, text: async () => html };
+  };
+
+  const result = await readWebsiteSnapshot({ websiteUrl: 'https://revxforge.com/' }, { fetchImpl });
+  const chrome = result.data.externalChrome;
+
+  assert.equal(chrome.accentColor, '#cd3e2d');
+  assert.equal(chrome.designTokens.backgroundColor, '#ffffff');
+  assert.equal(chrome.designTokens.bodyFontFamily, "'Inter', system-ui, sans-serif");
+  assert.equal(chrome.designTokens.headingFontFamily, "'Space Grotesk', system-ui, sans-serif");
+});
+
+test('readWebsiteSnapshot: an inline <style> tag with no :root block at all, and no external stylesheet — every design token safely stays null (no crash, no invented value)', async () => {
+  const html = `<html><head><title>x</title>
+    <style>body { margin: 0; } .btn { color: red; }</style>
+  </head>
+  <body>
+    <header><a href="/">Home</a></header>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  const result = await readWebsiteSnapshot(
+    { websiteUrl: 'https://example.com/' },
+    { fetchImpl: async () => ({ ok: true, status: 200, text: async () => html }) }
+  );
+
+  assert.equal(result.status, 'success');
+  const tokens = result.data.externalChrome.designTokens;
+  assert.equal(tokens.bodyFontFamily, null);
+  assert.equal(tokens.headingFontFamily, null);
+  assert.equal(tokens.backgroundColor, null);
+  assert.equal(result.data.externalChrome.accentColor, null);
+});
+
+test('readWebsiteSnapshot: multiple <style> tags are all scanned — a :root font block in the SECOND <style> tag is still found (not just the first)', async () => {
+  const html = `<html><head><title>x</title>
+    <style>body { margin: 0; }</style>
+    <style>:root { --font-body: 'Secondtagfont', sans-serif; }</style>
+  </head>
+  <body>
+    <header><a href="/">Home</a></header>
+    <footer>Copyright</footer>
+  </body></html>`;
+
+  const result = await readWebsiteSnapshot(
+    { websiteUrl: 'https://example.com/' },
+    { fetchImpl: async () => ({ ok: true, status: 200, text: async () => html }) }
+  );
+
+  assert.equal(result.data.externalChrome.designTokens.bodyFontFamily, "'Secondtagfont', sans-serif");
+});

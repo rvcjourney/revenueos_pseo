@@ -29,6 +29,16 @@ const MAX_LINKS = 20;
 // wait on.
 const MAX_STYLESHEETS_FOR_DESIGN_TOKENS = 3;
 
+// Caps how much combined inline <style> tag text extractChromeFromDom()
+// will hand to the :root-custom-property parsers below (see
+// collectInlineStyleCssText()) — same bounding discipline as every other
+// input this file reads (MAX_BODY_TEXT_LENGTH, MAX_LINKS,
+// MAX_STYLESHEETS_FOR_DESIGN_TOKENS). A real site's :root token block is
+// always near the very top of its CSS; a large inlined utility-CSS bundle
+// (e.g. a full compiled Tailwind build) offers no benefit past this length
+// for THIS extraction, only added regex-scan cost.
+const MAX_INLINE_STYLE_CSS_LENGTH = 300000;
+
 function toPlainText(text = '') {
   return text.replace(/\s+/g, ' ').trim();
 }
@@ -97,16 +107,15 @@ function absolutize(url, base) {
 // Captures the site's real header/nav/footer markup, stylesheet/font links,
 // and a best-effort logo — the "no buildable repo" counterpart to
 // readSite.js's detectRepoChrome() (which reuses actual component files for
-// a real repo). Still deliberately does NOT fetch/parse the linked
-// stylesheets' own CSS content — the captured <link rel="stylesheet">
-// reference alone already carries the site's real colors/fonts through into
-// a generated page without this codebase needing to re-derive them; parsing
-// third-party CSS content remains real added scope this feature doesn't
-// need. `designTokens` (extractDesignTokens(), below) is populated on a
-// narrower, conservative basis: real INLINE style="..." values already
-// present on elements this function already loaded, never a parsed <style>/
-// external-stylesheet rule — every field stays null when nothing real was
-// found inline, same "never invent" discipline as detectAccentColor().
+// a real repo). `designTokens` (extractDesignTokens(), below) starts from a
+// narrow, conservative basis — real INLINE style="..." values already
+// present on elements this function already loaded — then falls back, per
+// field only when nothing real was found inline, to :root custom properties
+// parsed from the document's own inline <style> tag content and/or its
+// linked stylesheets (see the precedence comment further down, at the
+// accentColor/designTokens assembly). Every field still stays null when
+// none of these sources have anything real — same "never invent" discipline
+// as detectAccentColor().
 
 // Third-party HTML must never be trusted blindly (an explicit safety
 // requirement for this feature) — strips every <script>/<iframe>, every
@@ -548,6 +557,38 @@ async function resolveDesignTokensFromStylesheets(stylesheetUrls, fetchImpl) {
   return result;
 }
 
+// ---- Inline <style> tag :root custom-property extraction — the same root
+// cause and same fix shape as resolveDesignColorsFromCss()/
+// resolveFontsFromCss() above (a site's real brand/font tokens declared
+// only as :root custom properties), applied to a THIRD real-world CSS
+// delivery mechanism: a <style>...</style> block sitting directly in the
+// document (confirmed on a real site, globalsdo.com — its entire
+// :root { --font-body: ...; --font-display: ...; } theme block lives
+// inline in <head>, with no separate .css file referencing it at all, so
+// neither the inline style="..." pass (extractDesignTokens(), which only
+// reads element ATTRIBUTES, never <style> TAG CONTENT) nor the external-
+// stylesheet fallback (which has no stylesheetUrls entry to fetch in the
+// first place) can ever see it). A <style> tag's own declared CSS is
+// exactly as real/author-authoritative as an external stylesheet's — same
+// :root syntax, same cascade semantics — so this reuses the identical
+// regex-based parsers already built for that case
+// (resolveDesignColorsFromCss()/resolveFontsFromCss(), themselves built on
+// extractRootCssVariables()) rather than a second implementation.
+//
+// Deliberately generic: no per-site branching, no caller-specific flag —
+// this lives inside extractChromeFromDom() itself, so both of this file's
+// callers (the plain-fetch path and the Playwright-rendered path) get it
+// automatically, with no change needed at either call site.
+function collectInlineStyleCssText($) {
+  const parts = [];
+  $('style').each((_, el) => {
+    const text = $(el).html();
+    if (text) parts.push(text);
+  });
+  const combined = parts.join('\n');
+  return combined.length > MAX_INLINE_STYLE_CSS_LENGTH ? combined.slice(0, MAX_INLINE_STYLE_CSS_LENGTH) : combined;
+}
+
 // Shared by both the plain-fetch DOM and the Playwright-rendered DOM below
 // — one place that knows how to turn a loaded DOM into externalChrome,
 // regardless of which mechanism produced it. Returns null when no chrome at
@@ -608,13 +649,51 @@ async function extractChromeFromDom($, normalizedUrl, fetchImpl = globalThis.fet
   let accentColor = detectAccentColor([headerHtml, footerHtml, navHtml].filter(Boolean).join(' '));
   const inlineDesignTokens = extractDesignTokens($, [headerHtml, footerHtml, navHtml].filter(Boolean).join(' '));
 
-  // Stylesheet-CSS-variable fallback — only attempted when the cheap,
-  // already-captured-markup checks above found NOTHING at all for a given
-  // field (never a second opinion that could override a real inline-literal
-  // finding), and only when there's actually a stylesheet URL already
-  // discovered above to fetch (no new discovery step). Root-cause fix for a
-  // real site (revxforge.com) whose brand accent/background/font-family all
-  // exist ONLY as :root custom properties in its linked stylesheet — see
+  // Final deterministic precedence, per field, independently (documented
+  // here once — every tier below implements exactly this, never an
+  // arbitrary override):
+  //   1. inline style="..." ATTRIBUTE on a real element (inlineDesignTokens/
+  //      accentColor, above) — highest. Real CSS cascade semantics: an
+  //      inline style="" attribute always wins over any selector-based rule,
+  //      :root custom properties included.
+  //   2. inline <style> TAG content's own :root custom properties (new,
+  //      below) — checked next because it's already fully available from
+  //      the SAME already-loaded document the pass above just read (zero
+  //      additional network cost), and empirically a site's own inlined
+  //      <head> <style> block is at least as likely to hold its real design
+  //      system as a linked stylesheet is (confirmed on a real site,
+  //      globalsdo.com, where it's the ONLY place the tokens exist at all).
+  //   3. external <link rel="stylesheet"> CSS's own :root custom properties
+  //      (existing, unchanged logic/bound/timeout) — checked last, and only
+  //      for whichever fields tiers 1-2 left null; this preserves the exact
+  //      existing behavior for every site with no inline <style> :root block
+  //      (tier 2 contributes nothing, so tier 3 runs exactly as it always
+  //      has — byte-identical to pre-this-change behavior).
+  //   4. null — the renderer's own neutral fallback; never invented.
+  // A field already resolved by an earlier tier is NEVER overwritten by a
+  // later one (first-found-wins per field), so a more-authoritative existing
+  // source can never be silently replaced by a weaker new one.
+  const inlineStyleCssText = collectInlineStyleCssText($);
+  const inlineStyleTokens = inlineStyleCssText
+    ? { ...resolveDesignColorsFromCss(inlineStyleCssText), ...resolveFontsFromCss(inlineStyleCssText) }
+    : { accentColor: null, backgroundColor: null, textColor: null, bodyFontFamily: null, headingFontFamily: null };
+
+  accentColor = accentColor || inlineStyleTokens.accentColor;
+  const afterInlineStyleTag = {
+    ...inlineDesignTokens,
+    backgroundColor: inlineDesignTokens.backgroundColor || inlineStyleTokens.backgroundColor,
+    bodyTextColor: inlineDesignTokens.bodyTextColor || inlineStyleTokens.textColor,
+    bodyFontFamily: inlineDesignTokens.bodyFontFamily || inlineStyleTokens.bodyFontFamily,
+    headingFontFamily: inlineDesignTokens.headingFontFamily || inlineStyleTokens.headingFontFamily,
+  };
+
+  // Stylesheet-CSS-variable fallback — only attempted when tiers 1-2 above
+  // found NOTHING at all for a given field (never a second opinion that
+  // could override a real, already-resolved finding), and only when there's
+  // actually a stylesheet URL already discovered above to fetch (no new
+  // discovery step). Root-cause fix for a real site (revxforge.com) whose
+  // brand accent/background/font-family all exist ONLY as :root custom
+  // properties in its linked stylesheet — see
   // resolveDesignColorsFromCss()'s/resolveFontsFromCss()'s own comments for
   // the full investigation (colors and fonts respectively). Best-effort and
   // bounded (fetchAndResolveDesignTokens() never throws, 8s timeout per
@@ -623,19 +702,19 @@ async function extractChromeFromDom($, normalizedUrl, fetchImpl = globalThis.fet
   // throughout.
   const needsCssFallback =
     !accentColor ||
-    (!inlineDesignTokens.backgroundColor && !inlineDesignTokens.bodyTextColor) ||
-    (!inlineDesignTokens.bodyFontFamily && !inlineDesignTokens.headingFontFamily);
+    (!afterInlineStyleTag.backgroundColor && !afterInlineStyleTag.bodyTextColor) ||
+    (!afterInlineStyleTag.bodyFontFamily && !afterInlineStyleTag.headingFontFamily);
   let cssTokens = { accentColor: null, backgroundColor: null, textColor: null, bodyFontFamily: null, headingFontFamily: null };
   if (needsCssFallback && uniqueStylesheetUrls.length) {
     cssTokens = await resolveDesignTokensFromStylesheets(uniqueStylesheetUrls, fetchImpl);
   }
   accentColor = accentColor || cssTokens.accentColor;
   const designTokens = {
-    ...inlineDesignTokens,
-    backgroundColor: inlineDesignTokens.backgroundColor || cssTokens.backgroundColor,
-    bodyTextColor: inlineDesignTokens.bodyTextColor || cssTokens.textColor,
-    bodyFontFamily: inlineDesignTokens.bodyFontFamily || cssTokens.bodyFontFamily,
-    headingFontFamily: inlineDesignTokens.headingFontFamily || cssTokens.headingFontFamily,
+    ...afterInlineStyleTag,
+    backgroundColor: afterInlineStyleTag.backgroundColor || cssTokens.backgroundColor,
+    bodyTextColor: afterInlineStyleTag.bodyTextColor || cssTokens.textColor,
+    bodyFontFamily: afterInlineStyleTag.bodyFontFamily || cssTokens.bodyFontFamily,
+    headingFontFamily: afterInlineStyleTag.headingFontFamily || cssTokens.headingFontFamily,
   };
 
   return {
