@@ -412,24 +412,75 @@ function buildFallbackHeaderHtml(chrome, companyName) {
   return `<header class="pseo-fallback-header" style="padding:1rem 1.5rem;border-bottom:1px solid #e2e8f0;"><a href="${escapeHtml(homeHref)}" style="display:inline-flex;align-items:center;gap:0.5rem;text-decoration:none;color:inherit;">${logoImg}${label}</a></header>`;
 }
 
-// Converts an accent-color string into an rgba(...) tint at the given alpha
-// — accentColor (used just below, in renderStaticHtmlPage()'s chrome-wrapped
-// branch) is either a real "rgb(r, g, b)" string from
-// websiteSnapshot.js's detectAccentColor(), or the plain hex literal
-// fallback default when nothing was detected. Handles both forms so the
-// tint is always a genuine light alpha-blend of the SAME color already in
-// use, never a second, different color.
+// Matches any CSS Color Level 4 function-style color this codebase's own
+// extraction already validates as real (isValidCssColorValue()/
+// isRawHslTriplet(), websiteSnapshot.js/themeResolution.js: rgb/rgba, hsl/
+// hsla, hwb, lab, lch, oklab, oklch, color(...)) — captures the function
+// name and its full argument list so a light tint can be produced
+// generically, without needing to understand or convert between color
+// spaces. Deliberately excludes plain rgb()/hex, which the two branches
+// above already handle with their own established, unchanged output shape.
+const CSS_COLOR_FUNCTION_TINT_RE = /^(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(\s*([\s\S]+?)\s*\)$/i;
+
+// Converts an accent-color string into a light tint at the given alpha —
+// accentColor (used just below, in renderStaticHtmlPage()'s chrome-wrapped
+// branch) can be a plain hex literal, a legacy "rgb(r, g, b)" string from
+// websiteSnapshot.js's detectAccentColor(), or — since the role-aware
+// design-token extraction pass — a real CSS Color Level 4 function value
+// (oklch()/hsl()/etc.) pulled straight from a site's own :root custom
+// property. Root cause of a real bug: this function only ever recognized
+// hex/plain-rgb and returned anything else UNCHANGED (no tint applied at
+// all) — confirmed directly on two real sites (revxforge.com, quickhowl.com)
+// whose accentColor is an oklch() value: the CTA card ended up the exact
+// same FULL-STRENGTH color as the button sitting on top of it, instead of a
+// light tint, so the two were visually indistinguishable from each other.
+//
+// Fix, kept generic (no per-site branching, no hardcoded color): every
+// modern CSS color function accepts an alpha component — either appended
+// with CSS Color 4's unified "/ alpha" syntax (the space-separated modern
+// argument form, e.g. "oklch(50% .19 258 / 0.08)"), or, for the
+// comma-separated legacy argument form still seen in the wild
+// (hsl(h, s%, l%) etc.), as a plain 4th comma-separated value — both are
+// valid, real CSS browsers already render correctly; this never converts
+// between color spaces, it only edits the alpha component of whatever
+// function the site already declared. A color that already carries its own
+// alpha (either form) has that EXISTING alpha component replaced, never
+// left in place and never duplicated — the whole point of this function is
+// to produce a specific, predictable light-tint alpha for a card
+// background, so an input alpha of e.g. 0.9 must not silently survive and
+// defeat that.
 function toRgbaTint(color, alpha) {
-  const hex = /^#([0-9a-fA-F]{6})$/.exec(color || '');
+  const raw = (color || '').trim();
+
+  const hex = /^#([0-9a-fA-F]{6})$/.exec(raw);
   if (hex) {
     const n = parseInt(hex[1], 16);
     return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
   }
-  const rgb = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(color || '');
+  const rgb = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(raw);
   if (rgb) {
     return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${alpha})`;
   }
-  return color;
+
+  const fn = CSS_COLOR_FUNCTION_TINT_RE.exec(raw);
+  if (fn) {
+    const name = fn[1];
+    const args = fn[2].trim();
+    if (args.includes(',')) {
+      // Legacy comma-separated argument form — an existing 4th
+      // (comma-separated) segment is the color's own alpha; drop it before
+      // appending ours, so the result always has exactly one alpha value.
+      const parts = args.split(',').map((p) => p.trim());
+      const base = parts.length >= 4 ? parts.slice(0, -1) : parts;
+      return `${name}(${base.join(', ')}, ${alpha})`;
+    }
+    // Modern space-separated argument form — strip an existing "/ alpha"
+    // suffix (a bare number or a percentage) before appending ours.
+    const withoutAlpha = args.replace(/\s*\/\s*[\d.]+%?\s*$/, '').trim();
+    return `${name}(${withoutAlpha} / ${alpha})`;
+  }
+
+  return raw;
 }
 
 // Renders one entry's already-written content (contentWriter.js's output

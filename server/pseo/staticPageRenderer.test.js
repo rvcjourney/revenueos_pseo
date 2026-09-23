@@ -879,3 +879,100 @@ test('renderStaticHtmlPage: existing table/CTA/heading rules are undisturbed by 
     assert.match(html, /thead th \{ background: #f8fafc; font-weight: 700; \}/);
   }
 });
+
+// ---- toRgbaTint() generic function-style color support — root cause of a
+// real bug confirmed on two live sites (revxforge.com, quickhowl.com,
+// quickicp.com): toRgbaTint() only ever recognized hex/plain-rgb() and
+// returned anything else (oklch(), hsl(), etc.) COMPLETELY UNCHANGED — so
+// the CTA card ended up the exact same full-strength color as the button
+// sitting on top of it, instead of a light tint, leaving the two visually
+// indistinguishable. toRgbaTint() itself isn't exported, so every test here
+// goes through renderStaticHtmlPage()'s actual emitted CSS, same convention
+// as the existing accentColor/CTA test above. ----
+
+function ctaCardBackground(html) {
+  return html.match(/\.pseo-generated-content \.pseo-cta \{[^}]*background:\s*([^;]+);/)?.[1]?.trim();
+}
+function ctaButtonBackground(html) {
+  return html.match(/\.pseo-generated-content \.pseo-cta-button \{[^}]*background:\s*([^;]+);/)?.[1]?.trim();
+}
+
+test('toRgbaTint() via renderStaticHtmlPage: oklch() accentColor produces a genuinely DISTINCT tinted card background, not the same full-strength value as the button', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, accentColor: 'oklch(54.8% .223 262.9)', designTokens: null } },
+  });
+  const cardBg = ctaCardBackground(html);
+  const buttonBg = ctaButtonBackground(html);
+  assert.equal(cardBg, 'oklch(54.8% .223 262.9 / 0.08)');
+  assert.equal(buttonBg, 'oklch(54.8% .223 262.9)');
+  assert.notEqual(cardBg, buttonBg, 'card and button must be visually distinct — the whole point of this fix');
+});
+
+test('toRgbaTint() via renderStaticHtmlPage: hsl()/hsla() both produce a valid light tint', () => {
+  const hslResult = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, accentColor: 'hsl(220, 80%, 50%)', designTokens: null } },
+  });
+  assert.equal(ctaCardBackground(hslResult.html), 'hsl(220, 80%, 50%, 0.08)');
+
+  const hslaResult = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, accentColor: 'hsla(220, 80%, 50%, 0.9)', designTokens: null } },
+  });
+  // The color's own pre-existing alpha (0.9) must be REPLACED by the tint
+  // alpha (0.08), never left in place — otherwise the card would render as
+  // nearly opaque, defeating the entire point of a "light tint."
+  assert.equal(ctaCardBackground(hslaResult.html), 'hsla(220, 80%, 50%, 0.08)');
+});
+
+test('toRgbaTint() via renderStaticHtmlPage: legacy rgb()/rgba() behavior is completely unchanged by this fix', () => {
+  const rgbResult = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, accentColor: 'rgb(205, 62, 45)', designTokens: null } },
+  });
+  assert.equal(ctaCardBackground(rgbResult.html), 'rgba(205, 62, 45, 0.08)');
+  assert.equal(ctaButtonBackground(rgbResult.html), 'rgb(205, 62, 45)');
+
+  const rgbaResult = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, accentColor: 'rgba(205, 62, 45, 0.9)', designTokens: null } },
+  });
+  assert.equal(ctaCardBackground(rgbaResult.html), 'rgba(205, 62, 45, 0.08)');
+});
+
+test('toRgbaTint() via renderStaticHtmlPage: existing hex behavior is completely unchanged by this fix (regression, matches the pre-existing revxforge.com test above)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, accentColor: '#cd3e2d', designTokens: null } },
+  });
+  assert.equal(ctaCardBackground(html), 'rgba(205, 62, 45, 0.08)');
+  assert.equal(ctaButtonBackground(html), '#cd3e2d');
+});
+
+test('toRgbaTint() via renderStaticHtmlPage: an oklch() color that already carries its own alpha is never malformed (no double slash, no duplicate alpha) — the existing alpha is cleanly replaced', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, accentColor: 'oklch(50% .19 258 / 0.6)', designTokens: null } },
+  });
+  const cardBg = ctaCardBackground(html);
+  assert.equal(cardBg, 'oklch(50% .19 258 / 0.08)');
+  assert.equal((cardBg.match(/\//g) || []).length, 1, 'must contain exactly one slash — never two alpha components');
+});
+
+test('toRgbaTint() via renderStaticHtmlPage: quickhowl.com/quickicp.com-modeled real --primary value produces a light CTA card while the button stays fully solid — the exact visual combination requested (light card, solid distinct button, white button text)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: SAMPLE_CONTENT,
+    entry: { keyword: 'x' },
+    siteProfile: { externalChrome: { ...EXTERNAL_CHROME, accentColor: 'oklch(54.8% .223 262.9)', designTokens: null } },
+  });
+  assert.match(html, /\.pseo-generated-content \.pseo-cta \{[^}]*background:\s*oklch\(54\.8% \.223 262\.9 \/ 0\.08\)/, 'card must be a light 8% tint');
+  assert.match(html, /\.pseo-generated-content \.pseo-cta-button \{[^}]*background:\s*oklch\(54\.8% \.223 262\.9\);\s*color:\s*#fff/, 'button must stay the full-strength solid color, with white text, unchanged');
+});
