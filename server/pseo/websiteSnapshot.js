@@ -543,10 +543,28 @@ export function resolvePageRootBackgroundFromCss(cssText) {
 // Deliberately generic candidate-name lists — common real-world brand-token
 // naming conventions (confirmed against a real site's own tokens:
 // brand-accent/accent/brand-bg/text-primary), never one specific site's
-// literal names. Ordered most-specific-first so e.g. "accent" (an
-// intentional brand-color role) is preferred over "primary" (which some
-// design systems reuse for a plain UI-blue unrelated to brand identity).
-const ACCENT_CANDIDATES = ['brand-accent', 'accent', 'color-accent', 'color-primary', 'primary', 'brand'];
+// literal names.
+//
+// ACCENT_CANDIDATES order, specifically: "brand-accent" stays first — it's
+// unambiguous (the name itself declares "this is the intentional brand
+// color"), so it always wins when present. Below that, primary/action-
+// oriented tokens ("color-primary"/"primary") are checked BEFORE the bare
+// "accent"/"color-accent" names. This is a deliberate correction, not the
+// original ordering: a real site (quickhowl.com) declares both, following
+// the same convention shadcn/ui itself documents — --primary (paired with a
+// near-white --primary-foreground) is the strong, solid color meant for a
+// filled CTA button, while --accent (paired with a DARK --accent-foreground)
+// is a deliberately pale/subtle highlight tint, never meant as a solid fill
+// behind white button text. Confirmed directly: quickhowl.com's real
+// --accent (oklch(93% .025 258), near-white) was being resolved ahead of its
+// real --primary (oklch(50% .19 258), a strong saturated blue), producing a
+// near-invisible white-on-near-white "Learn more" CTA button
+// (staticPageRenderer.js's .pseo-cta-button applies accentColor directly as
+// a solid background behind white text — see that file's own comment). This
+// reordering only changes which candidate NAME is preferred when more than
+// one is present — resolveNamedColor()'s own logic, staticPageRenderer.js's
+// button CSS, and toRgbaTint() are all untouched.
+const ACCENT_CANDIDATES = ['brand-accent', 'color-primary', 'primary', 'accent', 'color-accent', 'brand'];
 const BACKGROUND_CANDIDATES = ['brand-bg', 'background', 'color-background', 'bg', 'surface'];
 const TEXT_CANDIDATES = ['text-primary', 'brand-fg', 'foreground', 'color-foreground', 'text'];
 

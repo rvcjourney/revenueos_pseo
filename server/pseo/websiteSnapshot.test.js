@@ -1120,3 +1120,46 @@ test('readWebsiteSnapshot: end-to-end, designTokens.backgroundColor resolves via
   assert.equal(result.status, 'success');
   assert.equal(result.data.externalChrome.designTokens.backgroundColor, '#fafaf9');
 });
+
+// ---- ACCENT_CANDIDATES priority fix — primary/action-oriented tokens
+// preferred over a bare "accent" token (quickhowl.com's real "Learn more"
+// CTA-button bug: --accent was a pale, near-white highlight tint while
+// --primary was the real strong, solid CTA color, following the same
+// primary-vs-accent semantic split shadcn/ui itself documents). Only
+// ACCENT_CANDIDATES's own ordering changed — resolveNamedColor()'s logic,
+// staticPageRenderer.js's button CSS, and toRgbaTint() are untouched. ----
+
+test('resolveDesignColorsFromCss: --primary wins over --accent when both exist (no --brand-accent present) — the quickhowl.com bug this closes', () => {
+  const css = `:root { --primary: #1a56db; --accent: #f0f4ff; }`;
+  const result = resolveDesignColorsFromCss(css);
+  assert.equal(result.accentColor, '#1a56db', 'must resolve to --primary, not the pale --accent tint');
+});
+
+test('resolveDesignColorsFromCss: --brand-accent still wins over both --primary and --accent, exactly as before this change', () => {
+  const css = `:root { --brand-accent: #cd3e2d; --primary: #1a56db; --accent: #f0f4ff; }`;
+  const result = resolveDesignColorsFromCss(css);
+  assert.equal(result.accentColor, '#cd3e2d', 'brand-accent must remain the most-specific, highest-priority candidate');
+});
+
+test('resolveDesignColorsFromCss: a site declaring ONLY --accent (no brand-accent, no primary) still resolves it — accent is never dropped from the candidate list', () => {
+  const css = `:root { --accent: #6366f1; }`;
+  const result = resolveDesignColorsFromCss(css);
+  assert.equal(result.accentColor, '#6366f1');
+});
+
+test('resolveDesignColorsFromCss: quickhowl.com-modeled real values — accentColor resolves to the strong --primary, not the pale --accent tint', () => {
+  // Real values confirmed directly against quickhowl.com's own fetched
+  // stylesheet: --primary is a strong, saturated blue (paired with a
+  // near-white --primary-foreground, the real CTA-button color); --accent
+  // is a pale, near-white highlight tint (paired with a DARK
+  // --accent-foreground) — never meant as a solid button fill behind white
+  // text.
+  const css = `:root {
+    --primary: oklch(50% .19 258);
+    --primary-foreground: oklch(98% .006 258);
+    --accent: oklch(93% .025 258);
+    --accent-foreground: oklch(26% .03 275);
+  }`;
+  const result = resolveDesignColorsFromCss(css);
+  assert.equal(result.accentColor, 'oklch(50% .19 258)', 'must resolve accentColor to the strong --primary value, not the pale --accent tint');
+});
