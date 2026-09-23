@@ -561,6 +561,23 @@ function buildScopedStyleBlock(siteProfile) {
 .pseo-content .pseo-resource-cta-button:hover {
   background-color: ${primaryVar};
   color: ${primaryFgVar};
+}
+.pseo-content table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.75rem 0;
+  font-size: 0.95rem;
+}
+.pseo-content th,
+.pseo-content td {
+  border: 1px solid ${borderVar};
+  padding: 0.65rem 0.9rem;
+  text-align: left;
+  vertical-align: top;
+}
+.pseo-content thead th {
+  background: ${cardBgVar};
+  font-weight: 700;
 }`;
 }
 

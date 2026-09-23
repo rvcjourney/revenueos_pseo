@@ -183,3 +183,40 @@ test('renderPageTsx: a real shadcn/Tailwind-v4 token set (client-motsb2b shape) 
   assert.ok(tsxSource.includes('var(--color-primary)'));
   assert.ok(tsxSource.includes('var(--color-foreground)'));
 });
+
+// Table border CSS (smart-routing renderer) — buildScopedStyleBlock() had no
+// table/th/td/thead rule at all: an AI-written <table> (contentWriter.js
+// already emits correct, semantic <thead>/<tbody>/<th>/<td> markup — this
+// fix never touches that) rendered with correct content but no visible
+// grid lines, since the destination site's own base stylesheet strips
+// default browser table borders. Confirmed on a real published page
+// (motsb2b.com) before this fix. staticPageRenderer.js already had this
+// exact rule set for its own two templates; this ports the same fix to the
+// separate smart-routing/renderPageTsx() pipeline, using this file's own
+// design-token variables (borderVar/cardBgVar) rather than hardcoded hex
+// literals, consistent with every other rule in buildScopedStyleBlock().
+test('renderPageTsx: emits scoped table/th/td/thead border CSS under .pseo-content, with sensible fallback values when no site colors are detected', () => {
+  const { tsxSource } = renderPageTsx({ content: buildContent(), blueprint: {}, siteProfile: {}, entry: ENTRY, slug: ENTRY.keyword });
+  assert.match(tsxSource, /\.pseo-content table \{[^}]*width: 100%;[^}]*border-collapse: collapse;[^}]*margin: 1\.75rem 0;[^}]*font-size: 0\.95rem;[^}]*\}/);
+  assert.match(tsxSource, /\.pseo-content th,\\n\.pseo-content td \{[^}]*border: 1px solid rgba\(255,255,255,0\.12\);[^}]*padding: 0\.65rem 0\.9rem;[^}]*text-align: left;[^}]*vertical-align: top;[^}]*\}/);
+  assert.match(tsxSource, /\.pseo-content thead th \{[^}]*background: rgba\(255,255,255,0\.04\);[^}]*font-weight: 700;[^}]*\}/);
+});
+
+test('renderPageTsx: table border/header-background CSS reuses the SAME detected site color tokens as the rest of the page, never hardcoded hex literals', () => {
+  const themeTokens = {
+    customProperties: {
+      'color-card': 'hsl(var(--card))',
+      'color-border': 'hsl(var(--border))',
+      card: '180 5% 9%',
+      border: '180 4% 17%',
+    },
+  };
+  const siteProfile = { themeTokens, designProfile: buildDesignProfile(themeTokens) };
+  const { tsxSource } = renderPageTsx({ content: buildContent(), blueprint: {}, siteProfile, entry: ENTRY, slug: ENTRY.keyword });
+  assert.ok(tsxSource.includes('border: 1px solid var(--color-border);'), 'th/td border must reuse the site\'s own detected border token');
+  assert.ok(tsxSource.includes('background: var(--color-card);'), 'thead th background must reuse the site\'s own detected card token');
+  // Never the raw, unwrapped HSL triplet directly (the same invalid-CSS bug
+  // the tests above already guard against for every other rule).
+  assert.ok(!tsxSource.includes('border: 1px solid var(--border);'));
+  assert.ok(!tsxSource.includes('background: var(--card);'));
+});
