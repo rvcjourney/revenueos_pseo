@@ -164,6 +164,22 @@ test('detectWebsiteTechnology — detects Next.js via next.config.js', async (t)
   assert.equal(result.matchedPath, 'next.config.js');
 });
 
+// Regression check (Next.js static-fallback safety check follow-up, CLAUDE.md)
+// — proves NEXTJS_CONFIG_RE's existing extension support (.js/.ts/.mjs/.cjs)
+// is completely untouched by that change, which only reads this same
+// detectWebsiteTechnology() result inside githubTargetPublisher.js and never
+// modifies detection itself. .ts specifically matters: exportgtm.com (the
+// real site that surfaced the original bug) uses next.config.ts, not .js.
+test('detectWebsiteTechnology — detects Next.js via next.config.ts/.mjs/.cjs, same as next.config.js (unchanged by the static-fallback safety check)', async (t) => {
+  for (const configFile of ['next.config.ts', 'next.config.mjs', 'next.config.cjs']) {
+    mockTreeFetch(t, ['package.json', configFile, 'src/app/page.tsx']);
+    const result = await detectWebsiteTechnology({ owner: 'acme', repoName: 'site', ref: 'main', headers: {}, logId: 'test' });
+    assert.equal(result.technology, 'nextjs', `expected ${configFile} to be detected as nextjs`);
+    assert.equal(result.confidence, 'high');
+    assert.equal(result.matchedPath, configFile);
+  }
+});
+
 test('detectWebsiteTechnology — detects React/Vite via a nested vite.config.ts (real monorepo shape)', async (t) => {
   // Mirrors a real confirmed repo shape (CLAUDE.md §16/§7's mockup-sandbox
   // note): the app's own vite.config.ts sits several directories deep, not

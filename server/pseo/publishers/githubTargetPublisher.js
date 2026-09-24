@@ -316,6 +316,34 @@ export async function publishToGithubTarget({ target, project, entry, content, b
     console.warn(`${LOG} smart routing-aware publish failed for ${owner}/${repo}, falling back to standalone pseo-pages/ file — ${err.message}`);
   }
 
+  // Next.js static-fallback safety check — confirmed real bug: a Next.js
+  // App Router application has no mechanism to serve a loose top-level file
+  // (this pipeline's own pseo-pages/<slug>.html static fallback, just below)
+  // as a real route or a public/ asset. When smart-routing detection above
+  // didn't succeed (readRepoBlogStructure() only ever recognizes the
+  // src/pages/ + <Route> convention this codebase's own generated sites use
+  // — App Router's file-based, folder-per-route src/app/**/page.tsx
+  // convention is a separate, not-yet-implemented follow-up), committing the
+  // static fallback anyway produces exactly the failure mode this closes:
+  // the GitHub commit succeeds, this repo's own external CI/CD can succeed
+  // (it's just deploying the rest of the app, which builds fine — the stray
+  // file is silently absent from the Next.js build output entirely, neither
+  // erroring nor being served), and only the live-check minutes later
+  // reports a 404 — with nothing anywhere explaining WHY. Checked here,
+  // before ANY of the static-fallback work below (render, path computation,
+  // commit) so a blocked publish never touches the target repo at all —
+  // same "throw a clear Error" convention this function already uses for
+  // every other unrecoverable failure (commit/verify-commit above), not a
+  // new error shape. `techResult` may be null if detection itself failed
+  // (its own try/catch above only warns) — that's deliberately NOT treated
+  // as "is Next.js" here; this only fires on a CONFIRMED Next.js detection,
+  // never a guess from missing data.
+  if (techResult?.technology === 'nextjs') {
+    throw new Error(
+      `[nextjs-fallback-blocked] ${owner}/${repo} was detected as a Next.js application (matched ${techResult.matchedPath}), but no supported smart-routing/blog structure was found in this repository. A standalone static file at ${PSEO_DIR}/<slug>.html cannot be assumed to be served by a Next.js application — it is neither a compiled App Router route nor a public/ asset, so it would never become reachable even though the commit itself would succeed. Next.js App Router smart-routing support is not currently implemented in this pipeline. Set up a supported routing structure for this repository (or wait for App Router support) before publishing to this target.`
+    );
+  }
+
   // FIX (siteProfile propagation): this call used to omit siteProfile
   // entirely, so usableExternalChrome() (staticPageRenderer.js) always saw
   // undefined and the chrome-wrapped rendering mode — header/nav/footer/
