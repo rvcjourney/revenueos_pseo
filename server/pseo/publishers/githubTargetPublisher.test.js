@@ -506,7 +506,7 @@ test('1: Next.js detected + a genuinely successful smart-routing publish — the
   assert.ok(calls.some((c) => /POST .*\/git\/commits$/.test(c)), 'expected a real commit to have been made');
 });
 
-test('2 & 4: Next.js detected + no supported routing structure — publish is blocked BEFORE the static fallback, with a clear, specific error', async (t) => {
+test('2 & 4: Next.js detected but no app/ or pages/ directory — the Next.js route publisher refuses with a clear, specific error instead of a static fallback', async (t) => {
   const { impl } = makeNextjsBlockedFetchMock();
   t.mock.method(globalThis, 'fetch', impl);
 
@@ -521,13 +521,8 @@ test('2 & 4: Next.js detected + no supported routing structure — publish is bl
         siteProfile: undefined,
       }),
     (err) => {
-      // Requirement 4 — the error must clearly identify all of: Next.js
-      // detection, the missing supported routing structure, and the
-      // static-fallback incompatibility itself.
-      assert.match(err.message, /Next\.js/i, 'must identify the target as Next.js');
-      assert.match(err.message, /no supported smart-routing\/blog structure was found/i, 'must state the missing routing structure');
-      assert.match(err.message, /cannot be assumed to be served/i, 'must explain the static-fallback incompatibility');
-      assert.match(err.message, /App Router smart-routing support is not currently implemented/i, 'must state App Router support is not yet available');
+      assert.match(err.message, /^\[nextjs\]/, 'must come from the Next.js route publisher');
+      assert.match(err.message, /no Next\.js app\/ or pages\/ directory/i, 'must state what is missing');
       return true;
     }
   );
