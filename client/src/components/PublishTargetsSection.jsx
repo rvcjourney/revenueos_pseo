@@ -42,6 +42,7 @@ function ConnectionBadge({ status }) {
 function targetSummary(target) {
   const c = target.config || {};
   if (target.method === 'github') return `${c.owner}/${c.repo}${c.branch ? ` (${c.branch})` : ''}`;
+  if (target.method === 'nextjs') return `Next.js — ${c.owner}/${c.repo}${c.branch ? ` (${c.branch})` : ''}`;
   if (target.method === 'vercel') return `Vercel — ${c.projectName || c.projectId}`;
   if (target.method === 'vps') return c.sshHost ? `VPS (SFTP) — ${c.sshHost}` : `VPS (webhook) — ${c.host || 'configured'}`;
   if (target.method === 'wordpress') return `WordPress — ${c.siteUrl}`;
@@ -75,7 +76,8 @@ function ConnectedRow({ target, disconnecting, confirming, onStartDisconnect, on
   );
 }
 
-const EMPTY_SOURCE_FORM = { owner: '', repo: '', branch: '', token: '' };
+const EMPTY_SOURCE_FORM = { owner: '', repo: '', branch: '', token: '', nextjs: false };
+const SOURCE_METHODS = ['github', 'nextjs'];
 
 export default function PublishTargetsSection({ projectId }) {
   const [targets, setTargets] = useState(null); // null = still loading
@@ -104,8 +106,8 @@ export default function PublishTargetsSection({ projectId }) {
       .catch((err) => setLoadError(err.message));
   }, [projectId]);
 
-  const sourceTarget = targets?.find((t) => t.method === 'github') || null;
-  const deploymentTarget = targets?.find((t) => t.method !== 'github') || null;
+  const sourceTarget = targets?.find((t) => SOURCE_METHODS.includes(t.method)) || null;
+  const deploymentTarget = targets?.find((t) => !SOURCE_METHODS.includes(t.method)) || null;
 
   async function handleConnectSource(e) {
     e.preventDefault();
@@ -115,7 +117,7 @@ export default function PublishTargetsSection({ projectId }) {
     try {
       const result = await savePublishTarget({
         projectId,
-        method: 'github',
+        method: sourceForm.nextjs ? 'nextjs' : 'github',
         config: {
           owner: sourceForm.owner.trim(),
           repo: sourceForm.repo.trim(),
@@ -123,7 +125,7 @@ export default function PublishTargetsSection({ projectId }) {
         },
         token: sourceForm.token.trim(),
       });
-      setTargets((prev) => [...(prev || []).filter((t) => t.method !== 'github'), result]);
+      setTargets((prev) => [...(prev || []).filter((t) => !SOURCE_METHODS.includes(t.method)), result]);
       // The token never needs to be held in this component's state again —
       // it's already been sent, verified, encrypted, and stored server-side.
       setSourceForm(EMPTY_SOURCE_FORM);
@@ -142,7 +144,7 @@ export default function PublishTargetsSection({ projectId }) {
     try {
       const { config, token } = buildDeploymentConfigAndToken(deployMethod, deployForms);
       const result = await savePublishTarget({ projectId, method: deployMethod, config, token });
-      setTargets((prev) => [...(prev || []).filter((t) => t.method === 'github'), result]);
+      setTargets((prev) => [...(prev || []).filter((t) => SOURCE_METHODS.includes(t.method)), result]);
       // Tokens never need to be held in this component's state again.
       setDeployForms((prev) => ({ ...prev, [deployMethod]: EMPTY_DEPLOYMENT_FORMS[deployMethod] }));
     } catch (err) {
@@ -240,6 +242,21 @@ export default function PublishTargetsSection({ projectId }) {
                   disabled={sourceConnecting}
                   helperText="Needs Contents: Read and write on this repository."
                 />
+                <label className="flex items-start gap-2 text-sm text-gray-700">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 rounded"
+                    checked={sourceForm.nextjs}
+                    onChange={(e) => setSourceForm((f) => ({ ...f, nextjs: e.target.checked }))}
+                    disabled={sourceConnecting}
+                  />
+                  <span>
+                    This repo is a Next.js app
+                    <span className="block text-xs text-gray-500">
+                      Pages are added as native routes (clean URLs like /pseo/your-page) and deployed by your site's own pipeline.
+                    </span>
+                  </span>
+                </label>
                 {sourceError && <p className="text-xs text-red-600">{sourceError}</p>}
                 <Button
                   type="submit"

@@ -53,7 +53,7 @@ test('pickDeploymentTarget tie-break treats a missing verified_at as the oldest 
 });
 
 test('SUPPORTED_METHODS includes github (source) plus every deployment method', () => {
-  assert.deepEqual(SUPPORTED_METHODS, ['github', 'vercel', 'vps', 'wordpress']);
+  assert.deepEqual(SUPPORTED_METHODS, ['github', 'nextjs', 'vercel', 'vps', 'wordpress']);
 });
 
 test('registry: verifyTargetCredentials and publishViaTarget still route "github" through its own special-cased dispatch, not the METHOD_ADAPTERS registry (regression)', async () => {

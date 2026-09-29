@@ -4,18 +4,18 @@ import { publishToGithubTarget, verifyGithubTarget } from './publishers/githubTa
 import { verifyVercelTarget, deployToVercelTarget } from './publishers/vercelAdapter.js';
 import { verifyVpsTarget, deployToVpsTarget } from './publishers/vpsAdapter.js';
 import { verifyWordpressTarget, deployToWordpressTarget } from './publishers/wordpressAdapter.js';
+import { verifyNextjsTarget, publishToNextjsTarget } from './publishers/nextjsPublisher.js';
 
 // Swappable external-publishing-target architecture (CLAUDE.md §16):
 // publishEntry.js calls publishViaTarget() below without knowing or caring
-// which method is actually connected. 'github' keeps its own special-cased
-// dispatch (its verify/deploy functions have a github-specific signature —
-// { owner, repo, token } — that predates this registry and isn't worth
-// reshaping just to fit it). Every method added since ("Final Stage:
-// Deployment Integration" — vercel/vps/wordpress) goes through
-// METHOD_ADAPTERS below instead: one small registry entry plus one file
-// under publishers/, exactly as this comment originally anticipated —
-// publishEntry.js itself never needed to change for any of them.
-const SUPPORTED_METHODS = ['github', 'vercel', 'vps', 'wordpress'];
+// which method is actually connected. 'github' and 'nextjs' keep their own
+// special-cased dispatch (both commit to GitHub; nextjs generates Next.js
+// components). Every method added since ("Final Stage: Deployment Integration"
+// — vercel/vps/wordpress) goes through METHOD_ADAPTERS below instead: one small
+// registry entry plus one file under publishers/, exactly as this comment
+// originally anticipated — publishEntry.js itself never needed to change for
+// any of them.
+const SUPPORTED_METHODS = ['github', 'nextjs', 'vercel', 'vps', 'wordpress'];
 
 const METHOD_ADAPTERS = {
   vercel: { verifyAccess: verifyVercelTarget, deploy: deployToVercelTarget },
@@ -47,11 +47,11 @@ export function serializePublishTarget(row) {
 // Multi-connection support ("Final Stage: Deployment Integration",
 // supabase/schema.sql's `unique(project_id, method)`) — a project can now
 // hold up to one row PER METHOD at once. `method` itself is the
-// source-vs-deployment split: 'github' is the only SOURCE method (it
-// commits pages), the other three are DEPLOYMENT-only methods (they make a
-// committed/generated page live). No separate `role` column was added —
+// source-vs-deployment split: 'github' and 'nextjs' are SOURCE methods (they
+// commit pages to GitHub), the other three are DEPLOYMENT-only methods (they
+// make a committed/generated page live). No separate `role` column was added —
 // `method` already disambiguates this everywhere it matters.
-const SOURCE_METHODS = ['github'];
+const SOURCE_METHODS = ['github', 'nextjs'];
 const DEPLOYMENT_METHODS = ['vercel', 'vps', 'wordpress'];
 
 // Scoped by project_id + user_id — same ownership convention as every other
@@ -98,8 +98,13 @@ async function getVerifiedPublishTargets(projectId) {
 // below specifically so this selection logic is unit-testable without any
 // Supabase I/O, matching this codebase's own established convention (see
 // pseoRoutes.test.js's deriveExternalProjectName() extraction).
+// Same most-recently-verified tie-break as pickDeploymentTarget() below, for
+// the case where both a 'github' and a 'nextjs' source row exist.
 export function pickSourceTarget(targets) {
-  return (targets || []).find((t) => SOURCE_METHODS.includes(t.method)) || null;
+  const sourceTargets = (targets || [])
+    .filter((t) => SOURCE_METHODS.includes(t.method))
+    .sort((a, b) => new Date(b.verified_at || 0) - new Date(a.verified_at || 0));
+  return sourceTargets[0] || null;
 }
 
 // Pure — picks the DEPLOYMENT target (vercel/vps/wordpress) out of an
@@ -133,6 +138,9 @@ export async function getVerifiedDeploymentTarget(projectId) {
 export async function verifyTargetCredentials({ method, config, token }) {
   if (method === 'github') {
     return verifyGithubTarget({ owner: config.owner, repo: config.repo, token });
+  }
+  if (method === 'nextjs') {
+    return verifyNextjsTarget({ config, token });
   }
   const adapter = METHOD_ADAPTERS[method];
   if (!adapter) return { ok: false, error: `Unsupported publishing method: "${method}"` };
@@ -229,24 +237,17 @@ export async function deletePublishTarget(id, userId) {
 // generically to every method here, so a future adapter that needs it never
 // requires a second change to this dispatcher. 'vps' consumes it today
 // (deployToVpsTarget() -> deployViaSftp() -> renderStaticHtmlPage()).
-// 'github' needs it too, but only for ONE of its two branches:
-// publishToGithubTarget()'s smart-routing attempt (tryPublishIntoSiteRouting())
-// computes its own repo chrome directly via detectRepoChrome() against the
-// CONNECTED target repo — a more accurate source than siteProfile for that
-// branch, and unaffected by what's forwarded here. But that function's OWN
-// static-fallback branch (used whenever smart routing isn't possible, e.g. a
-// genuinely static HTML site with no Vite/router structure to detect) had no
-// design signal of its own to fall back on — siteProfile.externalChrome (the
-// project's own live-website snapshot) is exactly that signal, and was
-// simply never forwarded this far, so it was silently unreachable for every
-// GitHub-target static-HTML publish (root cause fix — see CLAUDE.md's static-
-// site design-matching audit). 'vercel' has no rendering role of its own
-// (deploys whatever the connected GitHub source already committed).
-// 'wordpress' deliberately never receives externalChrome for injection — see
-// wordpressAdapter.js and renderContentBodyHtml()'s own comments.
+// 'github' and 'nextjs' both need it for smart routing into the target repo's
+// own structure — see publishToGithubTarget() and publishToNextjsTarget().
+// 'vercel' has no rendering role of its own (deploys whatever the connected
+// GitHub source already committed). 'wordpress' deliberately never receives
+// siteProfile — see wordpressAdapter.js and renderContentBodyHtml()'s comments.
 export async function publishViaTarget({ target, project, entry, content, blueprint, siteProfile }) {
   if (target.method === 'github') {
     return publishToGithubTarget({ target, project, entry, content, blueprint, siteProfile });
+  }
+  if (target.method === 'nextjs') {
+    return publishToNextjsTarget({ target, project, entry, content, blueprint, siteProfile });
   }
   const adapter = METHOD_ADAPTERS[target.method];
   if (!adapter) throw new Error(`Unsupported publish target method: "${target.method}"`);
