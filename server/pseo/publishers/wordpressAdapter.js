@@ -190,21 +190,18 @@ export async function verifyWordpressTarget({ config, token, fetchImpl = fetch }
 // .description/.primaryKeyword, already persisted on generated_content) —
 // no new SEO generation, no new persisted field, no duplication.
 //
-// Confirmed via direct investigation (a real WordPress+Rank Math site,
-// motm.tech) that Rank Math's own post-meta keys are exactly
-// rank_math_title / rank_math_description / rank_math_focus_keyword —
-// standard REST `meta` object keys, not a special endpoint.
+// Rank Math's own post-meta keys are rank_math_title / rank_math_description
+// / rank_math_focus_keyword, but Rank Math does NOT register them with
+// WordPress's REST API — so the `meta` object on POST /wp/v2/posts is
+// silently ignored by core (WP_REST_Meta_Fields::update_value() only writes
+// registered keys). It's still sent there (harmless, and effective on a site
+// that registers them itself), but the values are actually persisted by
+// saveRankMathMeta() below via Rank Math's own POST /rankmath/v1/updateMeta.
 //
 // "Never invent a fake value" — each field is included ONLY when its real
 // source value is a non-empty string; a missing/null content.meta field is
-// simply OMITTED from the returned object, never replaced with a fallback,
-// a placeholder, or the post title/slug. WordPress's own REST API already
-// treats an unregistered/rejected meta key as a no-op on the rest of the
-// request (a site with no Rank Math meta-field REST registration silently
-// drops these keys, never fails the whole publish) — so sending this object
-// unconditionally when it has at least one real field is safe by
-// construction; it never needs its own try/catch separate from the single
-// request deployToWordpressTarget() already makes.
+// simply OMITTED, never replaced with a fallback. This also matters for
+// updateMeta, which DELETES a key whose value is sent empty.
 function buildRankMathMeta(content) {
   const meta = {};
   if (typeof content?.meta?.title === 'string' && content.meta.title.trim()) {
@@ -217,6 +214,100 @@ function buildRankMathMeta(content) {
     meta.rank_math_focus_keyword = content.meta.primaryKeyword;
   }
   return meta;
+}
+
+function wpJsonBase(siteUrl) {
+  return `${String(siteUrl).replace(/\/+$/, '')}/wp-json`;
+}
+
+// Persists Rank Math meta for a post through Rank Math's own REST endpoint
+// (includes/rest/class-shared.php, route rankmath/v1/updateMeta: objectType,
+// objectID, meta; permission = the authenticated user can edit the post).
+// Returns { status: 'saved' | 'skipped' | 'failed', detail }. 'skipped' only
+// when the route doesn't exist at all (Rank Math not active on this site).
+async function saveRankMathMeta({ siteUrl, headers, postId, meta, fetchImpl }) {
+  let res;
+  try {
+    ({ res } = await fetchWithAuth(`${wpJsonBase(siteUrl)}/rankmath/v1/updateMeta`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ objectType: 'post', objectID: postId, meta }),
+      fetchImpl,
+    }));
+  } catch (err) {
+    return { status: 'failed', detail: `could not reach the Rank Math endpoint: ${err.message}` };
+  }
+  if (res.ok) return { status: 'saved', detail: 'saved via rankmath/v1/updateMeta' };
+
+  let body = null;
+  try {
+    body = await res.json();
+  } catch {
+    // non-JSON error body — the bare status is all we have
+  }
+  if (res.status === 404 && body?.code === 'rest_no_route') {
+    return { status: 'skipped', detail: 'Rank Math REST endpoint not found on this site (Rank Math not active)' };
+  }
+  return { status: 'failed', detail: `rankmath/v1/updateMeta returned HTTP ${res.status}${body?.message ? `: ${body.message}` : ''}` };
+}
+
+function decodeHtmlEntities(text) {
+  return String(text)
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+}
+
+const normalizeText = (s) => decodeHtmlEntities(s).replace(/\s+/g, ' ').trim();
+
+// Pure — compares the saved Rank Math values against a page's rendered
+// <head>. Returns the list of mismatches (empty = confirmed). Only checks
+// fields that were actually sent; the focus keyword never appears in HTML.
+export function checkRankMathInHtml(html, meta) {
+  const mismatches = [];
+  const head = String(html || '');
+  if (meta.rank_math_title) {
+    const found = head.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
+    if (normalizeText(found || '') !== normalizeText(meta.rank_math_title)) {
+      mismatches.push(`title is "${found ? normalizeText(found) : '(none)'}"`);
+    }
+  }
+  if (meta.rank_math_description) {
+    const tag = head.match(/<meta\s+[^>]*name=["']description["'][^>]*>/i)?.[0];
+    const found = tag?.match(/content=["']([^"']*)["']/i)?.[1];
+    if (normalizeText(found || '') !== normalizeText(meta.rank_math_description)) {
+      mismatches.push(`meta description is "${found ? normalizeText(found) : '(none)'}"`);
+    }
+  }
+  return mismatches;
+}
+
+// Best-effort read-back of the live page. Never fails the publish: a page
+// cache (e.g. LiteSpeed) can legitimately serve pre-update HTML for a while,
+// so a mismatch is reported as a warning, not an error.
+async function readBackRankMathMeta({ pageUrl, meta, fetchImpl }) {
+  if (!pageUrl || (!meta.rank_math_title && !meta.rank_math_description)) {
+    return { verified: null, detail: 'nothing to read back' };
+  }
+  try {
+    const url = new URL(pageUrl);
+    url.searchParams.set('pseo_verify', String(Date.now()));
+    const res = await fetchImpl(url.toString(), { headers: { 'Cache-Control': 'no-cache' } });
+    if (!res.ok || typeof res.text !== 'function') {
+      return { verified: null, detail: `could not read the live page back (HTTP ${res.status})` };
+    }
+    const mismatches = checkRankMathInHtml(await res.text(), meta);
+    return mismatches.length
+      ? { verified: false, detail: `live page does not show the saved SEO values yet — ${mismatches.join('; ')}` }
+      : { verified: true, detail: 'live page shows the saved SEO title/description' };
+  } catch (err) {
+    return { verified: null, detail: `could not read the live page back: ${err.message}` };
+  }
 }
 
 // Idempotent — looks up an existing post by slug first (GET ?slug=) and
@@ -337,13 +428,62 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
   // findOrCreateCategoryId()'s comment above for what does and doesn't
   // influence that.
   const url = config.pageUrlTemplate ? config.pageUrlTemplate.replace('{slug}', slug) : data.link || null;
+  const postId = data.id ?? null;
+  const postMessage = existingId ? 'Updated the existing WordPress post.' : 'Created a new WordPress post.';
+
+  if (!Object.keys(rankMathMeta).length) {
+    return { success: true, provider: 'wordpress', deploymentId: postId, url, filePath: null, message: postMessage };
+  }
+
+  // Rank Math SEO metadata is part of the publish: a failed write fails the
+  // publish (the post itself is live — a retry updates it in place and
+  // re-sends the metadata) instead of silently leaving Rank Math's defaults.
+  const fieldNames = Object.keys(rankMathMeta).join(', ');
+  if (!postId) {
+    return {
+      success: false,
+      provider: 'wordpress',
+      deploymentId: null,
+      url,
+      filePath: null,
+      message: `${postMessage} But WordPress returned no post ID, so the Rank Math SEO metadata (${fieldNames}) could not be saved.`,
+    };
+  }
+  const saved = await saveRankMathMeta({ siteUrl, headers, postId, meta: rankMathMeta, fetchImpl });
+  console.log(`${LOG} rank math metadata — postId=${postId} status=${saved.status} fields=${fieldNames} (${saved.detail})`);
+  if (saved.status === 'failed') {
+    return {
+      success: false,
+      provider: 'wordpress',
+      deploymentId: postId,
+      url,
+      filePath: null,
+      message: `${postMessage} Post ${postId} is published${url ? ` at ${url}` : ''}, but its Rank Math SEO metadata (${fieldNames}) was NOT saved — ${saved.detail}. Re-publish to retry.`,
+    };
+  }
+  if (saved.status === 'skipped') {
+    return {
+      success: true,
+      provider: 'wordpress',
+      deploymentId: postId,
+      url,
+      filePath: null,
+      seoMeta: saved,
+      message: `${postMessage} Rank Math SEO metadata not saved: ${saved.detail}.`,
+    };
+  }
+
+  const readBack = await readBackRankMathMeta({ pageUrl: data.link || url, meta: rankMathMeta, fetchImpl });
+  const logFn = readBack.verified === false ? console.warn : console.log;
+  logFn(`${LOG} rank math read-back — postId=${postId} verified=${readBack.verified} (${readBack.detail})`);
   return {
     success: true,
     provider: 'wordpress',
-    deploymentId: data.id ?? null,
+    deploymentId: postId,
     url,
     filePath: null,
-    message: existingId ? 'Updated the existing WordPress post.' : 'Created a new WordPress post.',
+    seoMeta: { ...saved, verified: readBack.verified, readBack: readBack.detail },
+    message: `${postMessage} Rank Math SEO metadata saved (${fieldNames})${readBack.verified === false ? ` — warning: ${readBack.detail}` : ''}.`,
   };
 }
 

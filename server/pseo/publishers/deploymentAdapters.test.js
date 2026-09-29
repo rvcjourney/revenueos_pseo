@@ -4,7 +4,7 @@ import { encryptCredential } from '../../lib/credentialsCrypto.js';
 import { verifyVercelTarget, deployToVercelTarget } from './vercelAdapter.js';
 import { EventEmitter } from 'node:events';
 import { verifyVpsTarget, deployToVpsTarget, computeSha256Fingerprint, resolveContainedRemoteFile, resolveVpsPublicUrl, hasUrlPlaceholder } from './vpsAdapter.js';
-import { verifyWordpressTarget, deployToWordpressTarget, fetchWithAuth } from './wordpressAdapter.js';
+import { verifyWordpressTarget, deployToWordpressTarget, fetchWithAuth, checkRankMathInHtml } from './wordpressAdapter.js';
 import { verifyTargetCredentials, publishViaTarget, SUPPORTED_METHODS } from '../publishTargets.js';
 
 // ---- shared test helpers ----
@@ -703,7 +703,7 @@ test('wordpress: the posted post title is the title-cased primary keyword, never
   let postedBody = null;
   const fetchImpl = async (url, opts) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, []);
-    if (opts?.body) postedBody = JSON.parse(opts.body);
+    if (opts?.body && url.includes('/wp/v2/posts')) postedBody = JSON.parse(opts.body);
     return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
   };
   const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
@@ -721,7 +721,7 @@ test('wordpress: the posted post title preserves an all-caps acronym from entry.
   let postedBody = null;
   const fetchImpl = async (url, opts) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, []);
-    if (opts?.body) postedBody = JSON.parse(opts.body);
+    if (opts?.body && url.includes('/wp/v2/posts')) postedBody = JSON.parse(opts.body);
     return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
   };
   const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
@@ -735,7 +735,7 @@ test('wordpress: payload includes rank_math_title/description/focus_keyword mapp
   let postedBody = null;
   const fetchImpl = async (url, opts) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, []);
-    if (opts?.body) postedBody = JSON.parse(opts.body);
+    if (opts?.body && url.includes('/wp/v2/posts')) postedBody = JSON.parse(opts.body);
     return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
   };
   const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
@@ -755,7 +755,7 @@ test('wordpress: rank_math_title maps specifically from content.meta.title (inde
   let postedBody = null;
   const fetchImpl = async (url, opts) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, []);
-    if (opts?.body) postedBody = JSON.parse(opts.body);
+    if (opts?.body && url.includes('/wp/v2/posts')) postedBody = JSON.parse(opts.body);
     return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
   };
   const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
@@ -773,7 +773,7 @@ test('wordpress: rank_math_description maps from content.meta.description', asyn
   let postedBody = null;
   const fetchImpl = async (url, opts) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, []);
-    if (opts?.body) postedBody = JSON.parse(opts.body);
+    if (opts?.body && url.includes('/wp/v2/posts')) postedBody = JSON.parse(opts.body);
     return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
   };
   const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
@@ -787,7 +787,7 @@ test('wordpress: rank_math_focus_keyword maps from content.meta.primaryKeyword',
   let postedBody = null;
   const fetchImpl = async (url, opts) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, []);
-    if (opts?.body) postedBody = JSON.parse(opts.body);
+    if (opts?.body && url.includes('/wp/v2/posts')) postedBody = JSON.parse(opts.body);
     return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
   };
   const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
@@ -801,7 +801,7 @@ test('wordpress: missing content.meta values are omitted from the meta object, n
   let postedBody = null;
   const fetchImpl = async (url, opts) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, []);
-    if (opts?.body) postedBody = JSON.parse(opts.body);
+    if (opts?.body && url.includes('/wp/v2/posts')) postedBody = JSON.parse(opts.body);
     return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
   };
   const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
@@ -817,7 +817,7 @@ test('wordpress: content.meta entirely absent (no title/description/primaryKeywo
   let postedBody = null;
   const fetchImpl = async (url, opts) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, []);
-    if (opts?.body) postedBody = JSON.parse(opts.body);
+    if (opts?.body && url.includes('/wp/v2/posts')) postedBody = JSON.parse(opts.body);
     return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
   };
   const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
@@ -831,7 +831,7 @@ test('wordpress: republishing after content.meta changes sends the NEW rank_math
   let postedBody = null;
   const fetchImpl = async (url, opts) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, [{ id: 55 }]); // existing post — this is a republish
-    if (opts?.body) postedBody = JSON.parse(opts.body);
+    if (opts?.body && url.includes('/wp/v2/posts')) postedBody = JSON.parse(opts.body);
     return jsonRes(200, { id: 55, link: 'https://myshop.example/x/' });
   };
   const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
@@ -847,6 +847,164 @@ test('wordpress: republishing after content.meta changes sends the NEW rank_math
   assert.equal(postedBody.meta.rank_math_focus_keyword, 'freshly regenerated keyword');
 });
 
+// ---- Rank Math persistence via rankmath/v1/updateMeta (Option A) ----
+// A fake WordPress that behaves like the real one: POST /wp/v2/posts IGNORES
+// unregistered `meta` keys (WP_REST_Meta_Fields only writes registered ones,
+// and Rank Math registers none), and only rankmath/v1/updateMeta writes to
+// the stored post meta.
+
+const RM_META = {
+  title: 'How Do Manufacturers Select Water Conditioning Systems?',
+  description: 'Learn how to select water conditioning systems for manufacturing.',
+  primaryKeyword: 'water conditioning systems for manufacturing',
+};
+
+function fakeWordpress({ existingId = null, rankMath = 'ok', pageHtml = null, postId = 209 } = {}) {
+  const state = { postMeta: {}, rankMathCalls: [], postRequests: [], pageFetches: [] };
+  const fetchImpl = async (url, opts = {}) => {
+    const method = opts.method || 'GET';
+    if (url.includes('/posts?slug=')) return jsonRes(200, existingId ? [{ id: existingId }] : []);
+    if (url.includes('/categories')) return jsonRes(200, [{ id: 3 }]);
+    if (url.includes('/wp-json/wp/v2/posts') && method === 'POST') {
+      state.postRequests.push({ url, body: JSON.parse(opts.body), auth: opts.headers?.Authorization });
+      // unregistered meta silently ignored — nothing written to state.postMeta
+      return jsonRes(existingId ? 200 : 201, { id: postId, link: 'https://myshop.example/x/', meta: { footnotes: '' } });
+    }
+    if (url.endsWith('/wp-json/rankmath/v1/updateMeta')) {
+      const body = JSON.parse(opts.body);
+      state.rankMathCalls.push({ body, auth: opts.headers?.Authorization });
+      if (rankMath === 'network') throw new Error('socket hang up');
+      if (rankMath === 'no_route') return jsonRes(404, { code: 'rest_no_route', message: 'No route was found matching the URL and request method.' });
+      if (rankMath === 'forbidden') return jsonRes(403, { code: 'rest_cannot_edit', message: 'Sorry, you are not allowed to edit this post.' });
+      for (const [k, v] of Object.entries(body.meta)) state.postMeta[k] = v;
+      return jsonRes(200, { slug: 'x', schemas: [] });
+    }
+    if (url.startsWith('https://myshop.example/x/')) {
+      state.pageFetches.push(url);
+      const html =
+        pageHtml ??
+        `<html><head><title>${state.postMeta.rank_math_title || 'X - Site'}</title><meta name="description" content="${state.postMeta.rank_math_description || 'auto excerpt'}"/></head></html>`;
+      return { ok: true, status: 200, text: async () => html };
+    }
+    throw new Error(`unmocked ${method} ${url}`);
+  };
+  return { fetchImpl, state };
+}
+
+const rmTarget = () => target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
+
+test('wordpress/rank math: create — the values are actually persisted via rankmath/v1/updateMeta, even though the posts request drops them (regression for the silent-drop bug)', async () => {
+  const { fetchImpl, state } = fakeWordpress();
+  const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: RM_META.primaryKeyword }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
+
+  assert.equal(result.success, true);
+  assert.equal(state.rankMathCalls.length, 1);
+  assert.deepEqual(state.rankMathCalls[0].body, {
+    objectType: 'post',
+    objectID: 209,
+    meta: { rank_math_title: RM_META.title, rank_math_description: RM_META.description, rank_math_focus_keyword: RM_META.primaryKeyword },
+  });
+  assert.ok(state.rankMathCalls[0].auth?.startsWith('Basic '), 'same application-password auth as the post request');
+  assert.deepEqual(state.postMeta, {
+    rank_math_title: RM_META.title,
+    rank_math_description: RM_META.description,
+    rank_math_focus_keyword: RM_META.primaryKeyword,
+  });
+  assert.equal(result.deploymentId, 209);
+  assert.equal(result.seoMeta.status, 'saved');
+  assert.equal(result.seoMeta.verified, true);
+  assert.match(result.message, /Rank Math SEO metadata saved/);
+});
+
+test('wordpress/rank math: update (republish) — updateMeta targets the existing post id with the new values', async () => {
+  const { fetchImpl, state } = fakeWordpress({ existingId: 55, postId: 55 });
+  const content = { ...SAMPLE_CONTENT, meta: { title: 'New Title', description: 'New description.', primaryKeyword: 'new keyword' } };
+  const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content, fetchImpl });
+
+  assert.equal(result.success, true);
+  assert.match(result.message, /Updated/);
+  assert.ok(state.postRequests[0].url.endsWith('/wp-json/wp/v2/posts/55'));
+  assert.equal(state.rankMathCalls.length, 1);
+  assert.equal(state.rankMathCalls[0].body.objectID, 55);
+  assert.equal(state.postMeta.rank_math_title, 'New Title');
+});
+
+test('wordpress/rank math: empty or missing fields are never sent to updateMeta (an empty value would DELETE the stored key)', async () => {
+  const { fetchImpl, state } = fakeWordpress();
+  const content = { ...SAMPLE_CONTENT, meta: { title: 'Only A Title', description: '   ', primaryKeyword: '' } };
+  await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content, fetchImpl });
+
+  assert.deepEqual(state.rankMathCalls[0].body.meta, { rank_math_title: 'Only A Title' });
+});
+
+test('wordpress/rank math: no SEO values at all — no updateMeta request is made', async () => {
+  const { fetchImpl, state } = fakeWordpress();
+  const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: {} }, fetchImpl });
+
+  assert.equal(result.success, true);
+  assert.equal(state.rankMathCalls.length, 0);
+});
+
+test('wordpress/rank math: updateMeta rejected (403) — the publish fails with a clear reason and keeps the post id/url', async () => {
+  const { fetchImpl } = fakeWordpress({ rankMath: 'forbidden' });
+  const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
+
+  assert.equal(result.success, false);
+  assert.equal(result.deploymentId, 209);
+  assert.equal(result.url, 'https://myshop.example/x/');
+  assert.match(result.message, /Rank Math SEO metadata .* was NOT saved/);
+  assert.match(result.message, /HTTP 403: Sorry, you are not allowed to edit this post/);
+  assert.match(result.message, /Re-publish to retry/);
+});
+
+test('wordpress/rank math: updateMeta network error — the publish fails, never throws', async () => {
+  const { fetchImpl } = fakeWordpress({ rankMath: 'network' });
+  const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
+
+  assert.equal(result.success, false);
+  assert.match(result.message, /socket hang up/);
+});
+
+test('wordpress/rank math: Rank Math not active (rest_no_route) — publish still succeeds, the skip is stated in the result', async () => {
+  const { fetchImpl, state } = fakeWordpress({ rankMath: 'no_route' });
+  const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
+
+  assert.equal(result.success, true);
+  assert.equal(result.seoMeta.status, 'skipped');
+  assert.match(result.message, /not saved: Rank Math REST endpoint not found/);
+  assert.equal(state.pageFetches.length, 0, 'no read-back when nothing was saved');
+});
+
+test('wordpress/rank math: WordPress returns no post id — the metadata cannot be saved, so the publish fails', async () => {
+  const fetchImpl = async (url) => {
+    if (url.includes('/posts?slug=')) return jsonRes(200, []);
+    if (url.includes('/categories')) return jsonRes(200, [{ id: 3 }]);
+    return jsonRes(201, { link: 'https://myshop.example/x/' });
+  };
+  const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
+
+  assert.equal(result.success, false);
+  assert.match(result.message, /no post ID/);
+});
+
+test('wordpress/rank math: read-back mismatch (e.g. a stale page cache) is a warning, not a failure', async () => {
+  const { fetchImpl, state } = fakeWordpress({ pageHtml: '<title>Stale Cached Title - Site</title><meta name="description" content="auto excerpt"/>' });
+  const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
+
+  assert.equal(result.success, true);
+  assert.equal(result.seoMeta.status, 'saved');
+  assert.equal(result.seoMeta.verified, false);
+  assert.match(result.message, /warning: live page does not show the saved SEO values yet/);
+  assert.match(state.pageFetches[0], /[?&]pseo_verify=\d+/, 'read-back bypasses page caches with a query string');
+});
+
+test('wordpress/rank math: checkRankMathInHtml decodes HTML entities and ignores whitespace differences', () => {
+  const html = '<head><title>Water &amp; Scale Control | PV WCS</title>\n<meta name="description" content="Chemical-free   scale&#039;s control."/></head>';
+  assert.deepEqual(checkRankMathInHtml(html, { rank_math_title: 'Water & Scale Control | PV WCS', rank_math_description: "Chemical-free scale's control." }), []);
+  assert.equal(checkRankMathInHtml(html, { rank_math_title: 'Different Title' }).length, 1);
+  assert.deepEqual(checkRankMathInHtml(html, { rank_math_focus_keyword: 'not in html' }), []);
+});
+
 // ---- Site-aware PSEO rendering pass — WordPress must NEVER receive
 // captured header/footer/nav markup, even when a siteProfile carrying it is
 // passed through the generic publishViaTarget()-style dispatch. WordPress's
@@ -858,7 +1016,7 @@ test('wordpress: deployToWordpressTarget ignores siteProfile.externalChrome enti
   let postedBody = null;
   const fetchImpl = async (url, opts) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, []);
-    if (opts?.body) postedBody = JSON.parse(opts.body);
+    if (opts?.body && url.includes('/wp/v2/posts')) postedBody = JSON.parse(opts.body);
     return jsonRes(201, { id: 55, link: 'https://myshop.example/x/' });
   };
   const t = target('wordpress', { siteUrl: 'https://myshop.example', username: 'admin' });
@@ -965,6 +1123,7 @@ test('wordpress: deployToWordpressTarget preserves Authorization across a redire
   const fetchImpl = async (url, opts) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, []); // no existing post — not the request under test
     if (url.includes('/categories')) return jsonRes(200, [{ id: 1 }]); // category assignment — not the request under test
+    if (url.includes('/rankmath/') || url.includes('pseo_verify=')) return jsonRes(200, {}); // Rank Math save / read-back — not the request under test
     seenAuthHeaders.push(opts.headers.Authorization);
     if (url === 'https://myshop.example/wp-json/wp/v2/posts') {
       return redirectRes(301, 'https://www.myshop.example/wp-json/wp/v2/posts');
