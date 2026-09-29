@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { supabase } from '../lib/supabase.js';
 import { GITHUB_API, githubHeaders, runExclusiveForProject } from '../lib/githubSync.js';
 import { deployViaVpsService, checkLive } from '../lib/deploy.js';
@@ -730,9 +731,27 @@ export function removeRouteAndImport(appTsxText, { routePath, componentName }) {
 // a concurrent publish to the same repo could race each other under two
 // different lock namespaces and both proceed at once — exactly what this
 // locking exists to prevent.
-export async function removePageArtifacts({ org, repoName, branch, headers, entry, siteProfile, lockKey }) {
+// The static HTML file + manifest a page_path points at. A page_path ending
+// in ".html" IS the repo file (static-publish page_paths are recorded that
+// way, e.g. "/pseo-pages/x.html" or "/content/pseo-pages/x.html"), so it is
+// used as-is — never re-prefixed with pseo-pages/ or re-suffixed with .html.
+// Any other page_path is a route slug, whose possible stale fallback lives
+// at the default pseo-pages/<slug>.html.
+export function staticArtifactForPagePath(pagePath) {
+  const rel = String(pagePath || '').replace(/^\/+/, '');
+  if (/\.html$/i.test(rel)) {
+    const dir = path.posix.dirname(rel);
+    return { filePath: rel, manifestPath: dir === '.' ? 'index.json' : `${dir}/index.json`, slug: path.posix.basename(rel, '.html') };
+  }
+  return { filePath: `pseo-pages/${rel}.html`, manifestPath: 'pseo-pages/index.json', slug: rel };
+}
+
+// `staticFile` ({ filePath, manifestPath, slug }) lets a caller name the
+// static artifact directly when the entry has no recorded page_path (e.g. a
+// page that was committed but never confirmed live).
+export async function removePageArtifacts({ org, repoName, branch, headers, entry, siteProfile, lockKey, staticFile }) {
   const slugValue = (entry?.page_path || '').replace(/^\//, '');
-  if (!slugValue) {
+  if (!slugValue && !staticFile) {
     // Never published (or page_path was never recorded) — nothing external
     // to remove. Not an error: a candidate that never published has nothing
     // outside this app's own database to clean up.
@@ -746,8 +765,13 @@ export async function removePageArtifacts({ org, repoName, branch, headers, entr
   // --- Smart-routed artifacts (page component + route/import + posts-array
   // entry) — only attempted if this site's routing file is known; otherwise
   // there is nothing of this shape to look for. ---
+  // A static page_path ("/<folder>/<slug>.html") or no page_path at all
+  // (staticFile given) never had a route, so the smart-routed check is skipped.
+  const isRoutePagePath = Boolean(slugValue) && !/\.html$/i.test(slugValue);
   const routingFilePath = siteProfile?.routingFile;
-  if (routingFilePath) {
+  if (!isRoutePagePath) {
+    // nothing smart-routed to look for
+  } else if (routingFilePath) {
     const currentAppTsx = await fetchFileText(org, repoName, branch, routingFilePath, headers);
     const { componentName, filePath: pageFilePath } = computeSlugPaths(siteProfile, slugValue);
 
@@ -790,7 +814,8 @@ export async function removePageArtifacts({ org, repoName, branch, headers, entr
   // smart-routed page for the same slug — both must be removed for the
   // delete to be complete, exactly the "account for the situation where
   // both old fallback and newer smart-routing artifacts exist" requirement.
-  const fallbackPath = `pseo-pages/${slugValue}.html`;
+  const staticArtifact = staticFile || staticArtifactForPagePath(entry.page_path);
+  const fallbackPath = staticArtifact.filePath;
   let fallbackExists = true;
   try {
     await fetchFileText(org, repoName, branch, fallbackPath, headers);
@@ -801,12 +826,12 @@ export async function removePageArtifacts({ org, repoName, branch, headers, entr
     filesToCommit.push({ path: fallbackPath, delete: true });
     removed.push(`fallback file (${fallbackPath})`);
 
-    const manifestPath = 'pseo-pages/index.json';
+    const { manifestPath } = staticArtifact;
     try {
       const manifestText = await fetchFileText(org, repoName, branch, manifestPath, headers);
       const manifest = JSON.parse(manifestText);
       if (Array.isArray(manifest)) {
-        const filtered = manifest.filter((m) => m?.slug !== slugValue);
+        const filtered = manifest.filter((m) => m?.slug !== staticArtifact.slug);
         if (filtered.length !== manifest.length) {
           filesToCommit.push({ path: manifestPath, content: JSON.stringify(filtered, null, 2) });
           removed.push(`manifest entry (${manifestPath})`);
@@ -830,7 +855,7 @@ export async function removePageArtifacts({ org, repoName, branch, headers, entr
     return { attempted: true, removed: [], notFound, reason: 'no matching artifacts found in the repo (already removed, or never published here)' };
   }
 
-  const commitMessage = `pseo: delete "${entry?.keyword || slugValue}" (${entry.page_path})`;
+  const commitMessage = `pseo: delete "${entry?.keyword || slugValue || staticArtifact.slug}" (${entry.page_path || `/${fallbackPath}`})`;
   const commitSha = await runExclusiveForProject(lockKey, () => commitFilesToRepo(org, repoName, branch, filesToCommit, commitMessage, headers));
 
   console.log(`${LOG} delete commit pushed — sha=${commitSha} removed=[${removed.join('; ')}]`);

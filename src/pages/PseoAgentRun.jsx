@@ -137,7 +137,10 @@ function resumeActionLabel(entry) {
 function describeTarget(target) {
   if (!target) return null;
   const c = target.config || {};
-  if (target.method === 'github') return c.owner && c.repo ? `${c.owner}/${c.repo}` : null;
+  if (target.method === 'github') {
+    if (!c.owner || !c.repo) return null;
+    return `${c.owner}/${c.repo}${c.pseoOutputFolder ? ` → ${c.pseoOutputFolder}/` : ''}`;
+  }
   if (target.method === 'wordpress') return c.siteUrl || null;
   if (target.method === 'vercel') return c.projectName || c.projectId || null;
   if (target.method === 'vps') return c.sshHost || c.host || null;

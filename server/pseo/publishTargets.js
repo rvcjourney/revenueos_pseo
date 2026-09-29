@@ -1,6 +1,6 @@
 import { supabase } from '../lib/supabase.js';
 import { encryptCredential, hasEncryptionKey } from '../lib/credentialsCrypto.js';
-import { publishToGithubTarget, verifyGithubTarget } from './publishers/githubTargetPublisher.js';
+import { publishToGithubTarget, verifyGithubTarget, validatePseoOutputFolder } from './publishers/githubTargetPublisher.js';
 import { verifyVercelTarget, deployToVercelTarget } from './publishers/vercelAdapter.js';
 import { verifyVpsTarget, deployToVpsTarget } from './publishers/vpsAdapter.js';
 import { verifyWordpressTarget, deployToWordpressTarget } from './publishers/wordpressAdapter.js';
@@ -137,7 +137,7 @@ export async function getVerifiedDeploymentTarget(projectId) {
 // during verification"). Returns { ok, detail } / { ok, error }.
 export async function verifyTargetCredentials({ method, config, token }) {
   if (method === 'github') {
-    return verifyGithubTarget({ owner: config.owner, repo: config.repo, token });
+    return verifyGithubTarget({ owner: config.owner, repo: config.repo, token, pseoOutputFolder: config.pseoOutputFolder });
   }
   if (method === 'nextjs') {
     return verifyNextjsTarget({ config, token });
@@ -164,6 +164,13 @@ export async function saveAndVerifyPublishTarget({ projectId, userId, method, co
   }
 
   const verification = await verifyTargetCredentials({ method, config, token });
+  // GitHub's optional output folder is stored normalized, and omitted when
+  // empty or invalid — never as a raw or empty string.
+  if (method === 'github' && config && 'pseoOutputFolder' in config) {
+    const { pseoOutputFolder, ...rest } = config;
+    const folder = validatePseoOutputFolder(pseoOutputFolder);
+    config = folder.ok && folder.value ? { ...rest, pseoOutputFolder: folder.value } : rest;
+  }
   if (!verification.ok) {
     // Record the failed attempt (status='failed') WITHOUT ever storing the
     // rejected credential — a bad token is never worth encrypting and

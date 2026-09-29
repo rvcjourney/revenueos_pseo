@@ -144,6 +144,7 @@ export default function PseoAgentSetup() {
   const [owner, setOwner] = useState('');
   const [repo, setRepo] = useState('');
   const [branch, setBranch] = useState('');
+  const [pseoOutputFolder, setPseoOutputFolder] = useState('');
   const [githubToken, setGithubToken] = useState('');
   const [deployForms, setDeployForms] = useState(EMPTY_DEPLOYMENT_FORMS);
   function handleDeployFieldChange(method, field, value) {
@@ -250,7 +251,12 @@ export default function PseoAgentSetup() {
       let config;
       let token;
       if (publishMethod === 'github') {
-        config = { owner: owner.trim(), repo: repo.trim(), ...(branch.trim() ? { branch: branch.trim() } : {}) };
+        config = {
+          owner: owner.trim(),
+          repo: repo.trim(),
+          ...(branch.trim() ? { branch: branch.trim() } : {}),
+          ...(pseoOutputFolder.trim() ? { pseoOutputFolder: pseoOutputFolder.trim() } : {}),
+        };
         token = githubToken.trim();
       } else {
         ({ config, token } = buildDeploymentConfigAndToken(publishMethod, deployForms));
@@ -460,6 +466,17 @@ export default function PseoAgentSetup() {
                           onChange={(e) => setBranch(e.target.value)}
                           disabled={submitting}
                           helperText="Leave blank to use the repository's default branch."
+                        />
+                      </div>
+
+                      <div className="mt-3">
+                        <Field
+                          label="PSEO Output Folder (Optional)"
+                          placeholder="pseo-pages"
+                          value={pseoOutputFolder}
+                          onChange={(e) => setPseoOutputFolder(e.target.value)}
+                          disabled={submitting}
+                          helperText="Optional repository-relative folder for generated PSEO HTML files. Example: pseo-pages or content/pseo-pages. Leave empty to use the existing automatic routing."
                         />
                       </div>
 

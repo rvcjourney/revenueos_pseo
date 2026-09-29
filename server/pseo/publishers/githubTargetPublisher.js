@@ -13,6 +13,87 @@ const GITHUB_API = 'https://api.github.com';
 const PSEO_DIR = 'pseo-pages';
 const MANIFEST_PATH = `${PSEO_DIR}/index.json`;
 
+// Destination of the automatic static fallback — unchanged from before the
+// optional output folder existed: the public path is the repo path, .html
+// included, and no explicit `url` is returned.
+export const DEFAULT_STATIC_OUTPUT = {
+  explicit: false,
+  repoDir: PSEO_DIR,
+  manifestPath: MANIFEST_PATH,
+  fileFor: (slug) => `${PSEO_DIR}/${slug}.html`,
+  publicPathFor: (slug) => `/${PSEO_DIR}/${slug}.html`,
+};
+
+// generation_status values that mean a commit to the repo actually happened.
+const COMMITTED_GENERATION_STATUSES = new Set(['live', 'committed', 'verifying', 'verification_failed']);
+
+const MAX_FOLDER_LENGTH = 200;
+const MAX_FOLDER_SEGMENTS = 10;
+const SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+
+// Validates the user-typed, repository-relative PSEO output folder
+// (config.pseoOutputFolder). Returns { ok: true, value } with value null
+// when unset (missing/null/empty/whitespace), the normalized folder
+// otherwise, or { ok: false, error }.
+export function validatePseoOutputFolder(raw) {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== 'string') return { ok: false, error: 'PSEO output folder must be text' };
+  if (/[\x00-\x1F\x7F]/.test(raw)) return { ok: false, error: 'PSEO output folder contains control characters' };
+
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (/^(\\\\|\/\/)/.test(trimmed)) return { ok: false, error: 'PSEO output folder must be a folder inside the repository, not a network (UNC) path' };
+  if (/^[A-Za-z]:/.test(trimmed)) return { ok: false, error: 'PSEO output folder must be a folder inside the repository, not a Windows drive path' };
+
+  let folder = trimmed.replace(/\\/g, '/');
+  if (folder.startsWith('/')) {
+    return { ok: false, error: 'PSEO output folder must be relative to the repository root (remove the leading "/", e.g. "pseo-pages")' };
+  }
+  folder = folder.replace(/\/{2,}/g, '/');
+  while (folder.startsWith('./')) folder = folder.slice(2);
+  folder = folder.replace(/\/+$/, '');
+  if (!folder || folder === '.') return { ok: true, value: null };
+
+  if (folder.length > MAX_FOLDER_LENGTH) return { ok: false, error: `PSEO output folder is too long (max ${MAX_FOLDER_LENGTH} characters)` };
+  const segments = folder.split('/');
+  if (segments.length > MAX_FOLDER_SEGMENTS) return { ok: false, error: `PSEO output folder is nested too deeply (max ${MAX_FOLDER_SEGMENTS} levels)` };
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..') return { ok: false, error: 'PSEO output folder may not contain "." or ".." path segments' };
+    if (segment.toLowerCase().startsWith('.git')) return { ok: false, error: `PSEO output folder may not use "${segment}" — .git/.github are reserved` };
+    if (!SEGMENT_RE.test(segment)) return { ok: false, error: `PSEO output folder segment "${segment}" may only contain letters, numbers, ".", "_" and "-"` };
+    if (segment.endsWith('.') || segment.toLowerCase().endsWith('.lock')) return { ok: false, error: `PSEO output folder segment "${segment}" is not a valid folder name` };
+  }
+  return { ok: true, value: folder };
+}
+
+// Public URL path for a page in `folder`: extensionless, and a `public/`
+// segment (the static-asset root of Vite/Next.js/CRA builds) is dropped
+// along with everything before it — "public/pseo-pages" → "/pseo-pages/<slug>".
+function explicitPublicPath(folder, slug) {
+  const segments = folder.split('/');
+  const publicIdx = segments.lastIndexOf('public');
+  const urlSegments = publicIdx === -1 ? segments : segments.slice(publicIdx + 1);
+  return `/${[...urlSegments, slug].join('/')}`;
+}
+
+// null when the GitHub target has no explicit output folder (the existing
+// automatic destination logic applies); otherwise the folder's destination.
+// Throws on an invalid stored value — an explicit folder must never silently
+// fall back to automatic routing.
+export function resolvePseoOutputFolder(config) {
+  const result = validatePseoOutputFolder(config?.pseoOutputFolder);
+  if (!result.ok) throw new Error(`[github-target] invalid pseoOutputFolder "${config.pseoOutputFolder}": ${result.error}`);
+  if (!result.value) return null;
+  const folder = result.value;
+  return {
+    explicit: true,
+    repoDir: folder,
+    manifestPath: `${folder}/index.json`,
+    fileFor: (slug) => `${folder}/${slug}.html`,
+    publicPathFor: (slug) => explicitPublicPath(folder, slug),
+  };
+}
+
 // Per-request headers built from a user-supplied token — deliberately NOT
 // this app's own central githubHeaders()/GITHUB_TOKEN (server/lib/
 // githubSync.js), since this is publishing into an ARBITRARY external repo
@@ -32,9 +113,11 @@ function targetHeaders(token) {
 // {repo} response includes a `permissions` object (push/pull/admin) for any
 // token that can see the repo at all, which is exactly the signal needed
 // here — no extra API call required.
-export async function verifyGithubTarget({ owner, repo, token }) {
+export async function verifyGithubTarget({ owner, repo, token, pseoOutputFolder }) {
   if (!owner || !repo) return { ok: false, error: 'Repository owner and name are required' };
   if (!token) return { ok: false, error: 'A GitHub personal access token is required' };
+  const folderCheck = validatePseoOutputFolder(pseoOutputFolder);
+  if (!folderCheck.ok) return { ok: false, error: folderCheck.error };
 
   let res;
   try {
@@ -252,6 +335,8 @@ export async function publishToGithubTarget({ target, project, entry, content, b
   const branch = configBranch || 'main';
   if (!owner || !repo) throw new Error('[github-target] publish target is missing owner/repo configuration');
 
+  const explicitOutput = resolvePseoOutputFolder(target.config);
+
   const token = decryptCredential(target.encrypted_credentials);
   const headers = targetHeaders(token);
 
@@ -310,6 +395,13 @@ export async function publishToGithubTarget({ target, project, entry, content, b
     console.warn(`${LOG} adapter selection failed (non-fatal, publish continues) — ${err.message}`);
   }
 
+  // An explicit, user-typed output folder is the authoritative destination:
+  // smart routing and the Next.js hand-off below are never consulted for it.
+  if (explicitOutput) {
+    console.log(`${LOG} explicit pseoOutputFolder "${explicitOutput.repoDir}" — skipping automatic destination selection`);
+    return publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output: explicitOutput, LOG });
+  }
+
   try {
     const smartResult = await tryPublishIntoSiteRouting({ owner, repo, branch, headers, project, entry, content, blueprint });
     if (smartResult) return smartResult;
@@ -330,6 +422,13 @@ export async function publishToGithubTarget({ target, project, entry, content, b
     return nextResult;
   }
 
+  return publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output: DEFAULT_STATIC_OUTPUT, LOG });
+}
+
+// Renders the static HTML page and commits it plus the updated manifest into
+// `output` (DEFAULT_STATIC_OUTPUT for the automatic fallback, or the
+// resolvePseoOutputFolder() result for an explicit folder) in one commit.
+async function publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output, LOG }) {
   // FIX (siteProfile propagation): this call used to omit siteProfile
   // entirely, so usableExternalChrome() (staticPageRenderer.js) always saw
   // undefined and the chrome-wrapped rendering mode — header/nav/footer/
@@ -354,16 +453,16 @@ export async function publishToGithubTarget({ target, project, entry, content, b
   // is no other real, non-invented domain to point a canonical tag at.
   const preTitle = content?.meta?.title || entry?.keyword || 'Untitled Page';
   const preSlug = slugifyForFile(entry?.keyword || preTitle);
-  const canonicalUrl = deriveExpectedLiveUrl(project?.source_url, `/${PSEO_DIR}/${preSlug}.html`);
+  const canonicalUrl = deriveExpectedLiveUrl(project?.source_url, output.publicPathFor(preSlug));
 
   const { html, fileSlug, title } = renderStaticHtmlPage({ content, entry, companyName: project?.company_name, siteProfile, canonicalUrl });
-  const filePath = `${PSEO_DIR}/${fileSlug}.html`;
+  const filePath = output.fileFor(fileSlug);
 
   console.log(`${LOG} publishing — repo=${owner}/${repo} branch=${branch} file=${filePath}`);
 
   let manifest = [];
   try {
-    const existingManifestText = await fetchFileText(owner, repo, branch, MANIFEST_PATH, headers);
+    const existingManifestText = await fetchFileText(owner, repo, branch, output.manifestPath, headers);
     manifest = JSON.parse(existingManifestText);
     if (!Array.isArray(manifest)) manifest = [];
   } catch {
@@ -376,7 +475,7 @@ export async function publishToGithubTarget({ target, project, entry, content, b
   const nowIso = new Date().toISOString();
   const entryMeta = {
     slug: fileSlug,
-    path: `/${filePath}`,
+    path: output.publicPathFor(fileSlug),
     title,
     keyword: entry?.keyword || null,
     publishedAt: nowIso,
@@ -388,7 +487,7 @@ export async function publishToGithubTarget({ target, project, entry, content, b
 
   const files = [
     { path: filePath, content: html },
-    { path: MANIFEST_PATH, content: JSON.stringify(manifest, null, 2) },
+    { path: output.manifestPath, content: JSON.stringify(manifest, null, 2) },
   ];
   const commitMessage = `pseo: publish "${entry?.keyword || fileSlug}"`;
 
@@ -429,6 +528,26 @@ export async function publishToGithubTarget({ target, project, entry, content, b
   // but this codebase has no way to know that host's URL or watch its build
   // — falsely marking the page live without confirmation is exactly what
   // CLAUDE.md §16 item 6 forbids.
+  if (!output.explicit) {
+    return {
+      ok: true,
+      committed: true,
+      live: false,
+      liveUrl: null,
+      commitSha,
+      filePath: `/${filePath}`,
+      repo: `${owner}/${repo}`,
+      message:
+        'Committed to GitHub. If this repository is connected to a CI/CD host (Vercel, Netlify, GitHub Pages, etc.), it may deploy automatically — deployment itself was not verified by this app.',
+    };
+  }
+
+  // Explicit folder: `filePath` is the repository artifact (recorded as
+  // page_path, used directly by delete) while `url` is the extensionless
+  // public URL — resolveExpectedLiveUrl() prefers `url`, so live
+  // verification checks the extensionless URL, never the .html file.
+  const publicPath = output.publicPathFor(fileSlug);
+  const url = deriveExpectedLiveUrl(project?.source_url, publicPath);
   return {
     ok: true,
     committed: true,
@@ -436,9 +555,10 @@ export async function publishToGithubTarget({ target, project, entry, content, b
     liveUrl: null,
     commitSha,
     filePath: `/${filePath}`,
+    publicPath,
+    url,
     repo: `${owner}/${repo}`,
-    message:
-      'Committed to GitHub. If this repository is connected to a CI/CD host (Vercel, Netlify, GitHub Pages, etc.), it may deploy automatically — deployment itself was not verified by this app.',
+    message: `Committed ${filePath} to ${owner}/${repo}@${branch} (${commitSha.slice(0, 7)}). Expected public URL: ${url || publicPath} — live status is confirmed independently; if the site does not serve extensionless URLs for this folder, verification will report it.`,
   };
 }
 
@@ -469,9 +589,26 @@ export async function removePageFromGithubTarget({ target, entry }) {
   const headers = targetHeaders(token);
 
   const slugValue = (entry?.page_path || '').replace(/^\//, '');
+  let staticFile;
   if (!slugValue) {
-    console.log(`${LOG} delete — entry has no recorded page_path, nothing to remove from ${owner}/${repo}`);
-    return { attempted: false, removed: [], notFound: [], reason: 'entry has no recorded page_path — never published' };
+    // page_path is only recorded once a page is confirmed live, so a page
+    // that was committed but never verified has none — derive its static
+    // file from this target's output folder and the same slug publish used.
+    const slugSource = entry?.keyword || entry?.generated_content?.meta?.title;
+    const wasCommitted =
+      COMMITTED_GENERATION_STATUSES.has(entry?.generation_status) || (entry?.generation_status === 'stopped' && entry?.stopped_at_stage === 'verifying');
+    if (!wasCommitted || !slugSource) {
+      console.log(`${LOG} delete — entry has no recorded page_path, nothing to remove from ${owner}/${repo}`);
+      return { attempted: false, removed: [], notFound: [], reason: 'entry has no recorded page_path — never published' };
+    }
+    const output = resolvePseoOutputFolder(target.config) || DEFAULT_STATIC_OUTPUT;
+    const slug = slugifyForFile(slugSource);
+    staticFile = { filePath: output.fileFor(slug), manifestPath: output.manifestPath, slug };
+    console.log(`${LOG} delete — no recorded page_path; derived static file ${staticFile.filePath}`);
+  }
+
+  if (staticFile) {
+    return removePageArtifacts({ org: owner, repoName: repo, branch, headers, entry, siteProfile: null, lockKey: `external-target:${owner}/${repo}`, staticFile });
   }
 
   const structure = await readRepoBlogStructure({ owner, repoName: repo, ref: branch, headers, logId: `${owner}/${repo}` });

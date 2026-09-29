@@ -39,7 +39,9 @@ function ConnectionBadge({ status }) {
 
 function targetSummary(target) {
   const c = target.config || {};
-  if (target.method === 'github') return `${c.owner}/${c.repo}${c.branch ? ` (${c.branch})` : ''}`;
+  if (target.method === 'github') {
+    return `${c.owner}/${c.repo}${c.branch ? ` (${c.branch})` : ''}${c.pseoOutputFolder ? ` → ${c.pseoOutputFolder}/` : ''}`;
+  }
   if (target.method === 'vercel') return `Vercel — ${c.projectName || c.projectId}`;
   if (target.method === 'vps') return c.sshHost ? `VPS (SFTP) — ${c.sshHost}` : `VPS (webhook) — ${c.host || 'configured'}`;
   if (target.method === 'wordpress') return `WordPress — ${c.siteUrl}`;
@@ -73,7 +75,7 @@ function ConnectedRow({ target, disconnecting, confirming, onStartDisconnect, on
   );
 }
 
-const EMPTY_SOURCE_FORM = { owner: '', repo: '', branch: '', token: '' };
+const EMPTY_SOURCE_FORM = { owner: '', repo: '', branch: '', pseoOutputFolder: '', token: '' };
 
 export default function PublishTargetsSection({ projectId }) {
   const [targets, setTargets] = useState(null); // null = still loading
@@ -118,6 +120,7 @@ export default function PublishTargetsSection({ projectId }) {
           owner: sourceForm.owner.trim(),
           repo: sourceForm.repo.trim(),
           ...(sourceForm.branch.trim() ? { branch: sourceForm.branch.trim() } : {}),
+          ...(sourceForm.pseoOutputFolder.trim() ? { pseoOutputFolder: sourceForm.pseoOutputFolder.trim() } : {}),
         },
         token: sourceForm.token.trim(),
       });
@@ -229,6 +232,14 @@ export default function PublishTargetsSection({ projectId }) {
                   value={sourceForm.branch}
                   onChange={(e) => setSourceForm((f) => ({ ...f, branch: e.target.value }))}
                   disabled={sourceConnecting}
+                />
+                <Field
+                  label="PSEO Output Folder (Optional)"
+                  placeholder="pseo-pages"
+                  value={sourceForm.pseoOutputFolder}
+                  onChange={(e) => setSourceForm((f) => ({ ...f, pseoOutputFolder: e.target.value }))}
+                  disabled={sourceConnecting}
+                  helperText="Optional repository-relative folder for generated PSEO HTML files. Example: pseo-pages or content/pseo-pages. Leave empty to use the existing automatic routing."
                 />
                 <Field
                   label="Personal access token"
