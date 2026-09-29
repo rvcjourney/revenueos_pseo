@@ -66,16 +66,6 @@ export function validatePseoOutputFolder(raw) {
   return { ok: true, value: folder };
 }
 
-// Public URL path for a page in `folder`: extensionless, and a `public/`
-// segment (the static-asset root of Vite/Next.js/CRA builds) is dropped
-// along with everything before it — "public/pseo-pages" → "/pseo-pages/<slug>".
-function explicitPublicPath(folder, slug) {
-  const segments = folder.split('/');
-  const publicIdx = segments.lastIndexOf('public');
-  const urlSegments = publicIdx === -1 ? segments : segments.slice(publicIdx + 1);
-  return `/${[...urlSegments, slug].join('/')}`;
-}
-
 // null when the GitHub target has no explicit output folder (the existing
 // automatic destination logic applies); otherwise the folder's destination.
 // Throws on an invalid stored value — an explicit folder must never silently
@@ -90,7 +80,10 @@ export function resolvePseoOutputFolder(config) {
     repoDir: folder,
     manifestPath: `${folder}/index.json`,
     fileFor: (slug) => `${folder}/${slug}.html`,
-    publicPathFor: (slug) => explicitPublicPath(folder, slug),
+    // The folder is repository storage only — it never appears in the public
+    // URL, which is the site's extensionless root route (e.g. motsb2b's
+    // deploy copies pseo-pages/<slug>.html to /<slug>).
+    publicPathFor: (slug) => `/${slug}`,
   };
 }
 

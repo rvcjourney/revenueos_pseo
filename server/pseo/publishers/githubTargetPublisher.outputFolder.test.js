@@ -10,6 +10,7 @@ import {
   DEFAULT_STATIC_OUTPUT,
 } from './githubTargetPublisher.js';
 import { resolveExpectedLiveUrl } from '../publishEntry.js';
+import { deriveExpectedLiveUrl } from '../liveCheck.js';
 import { staticArtifactForPagePath } from '../publishPage.js';
 
 const SITE = 'https://site.example';
@@ -140,16 +141,15 @@ test('resolvePseoOutputFolder: null when unset, normalized paths when set', () =
   assert.equal(out.repoDir, 'content/pseo-pages');
   assert.equal(out.manifestPath, 'content/pseo-pages/index.json');
   assert.equal(out.fileFor('foo'), 'content/pseo-pages/foo.html');
-  assert.equal(out.publicPathFor('foo'), '/content/pseo-pages/foo');
+  assert.equal(out.publicPathFor('foo'), '/foo');
 });
 
-test('resolvePseoOutputFolder: public URL is extensionless and drops a public/ segment', () => {
-  const out = resolvePseoOutputFolder({ pseoOutputFolder: 'pseo-pages' });
-  assert.equal(out.fileFor('foo'), 'pseo-pages/foo.html');
-  assert.equal(out.publicPathFor('foo'), '/pseo-pages/foo');
-  assert.equal(resolvePseoOutputFolder({ pseoOutputFolder: 'public/pseo-pages' }).publicPathFor('foo'), '/pseo-pages/foo');
-  assert.equal(resolvePseoOutputFolder({ pseoOutputFolder: 'artifacts/site/public/pseo-pages' }).publicPathFor('foo'), '/pseo-pages/foo');
-  assert.equal(resolvePseoOutputFolder({ pseoOutputFolder: 'public' }).publicPathFor('foo'), '/foo');
+test('resolvePseoOutputFolder: the folder is repository storage only — the public path is always /<slug>, extensionless', () => {
+  for (const folder of ['pseo-pages', 'content/pseo-pages', 'public/pseo-pages', 'artifacts/site/public/pseo-pages']) {
+    const out = resolvePseoOutputFolder({ pseoOutputFolder: folder });
+    assert.equal(out.fileFor('example-slug'), `${folder}/example-slug.html`, folder);
+    assert.equal(out.publicPathFor('example-slug'), '/example-slug', folder);
+  }
 });
 
 test('resolvePseoOutputFolder: an invalid stored folder throws instead of falling back to automatic routing', () => {
@@ -185,22 +185,40 @@ test('explicit folder: commits <folder>/<slug>.html + <folder>/index.json only, 
   const written = gh.commits[0].map((f) => f.path).sort();
   assert.deepEqual(written, [`pseo-pages/${SLUG}.html`, 'pseo-pages/index.json']);
 
-  // repository artifact keeps .html; public URL does not
+  // repository artifact keeps the folder and .html; the public URL has neither
   assert.equal(result.filePath, `/pseo-pages/${SLUG}.html`);
-  assert.equal(result.publicPath, `/pseo-pages/${SLUG}`);
-  assert.equal(result.url, `${SITE}/pseo-pages/${SLUG}`);
-  assert.doesNotMatch(result.url, /\.html$/);
+  assert.equal(result.publicPath, `/${SLUG}`);
+  assert.equal(result.url, `${SITE}/${SLUG}`);
+  assert.doesNotMatch(result.url, /\.html$|\/pseo-pages\//);
 
-  // canonical tag is extensionless
+  // canonical tag is the extensionless root URL
   const html = gh.commits[0].find((f) => f.path.endsWith('.html')).content;
-  assert.ok(html.includes(`<link rel="canonical" href="${SITE}/pseo-pages/${SLUG}" />`));
+  assert.ok(html.includes(`<link rel="canonical" href="${SITE}/${SLUG}" />`));
   assert.ok(!html.includes(`${SLUG}.html`));
+  assert.ok(!html.includes(`/pseo-pages/${SLUG}`));
 
-  // manifest public path is extensionless
+  // manifest public path is the extensionless root path
   const manifest = JSON.parse(gh.commits[0].find((f) => f.path === 'pseo-pages/index.json').content);
   assert.equal(manifest.length, 1);
   assert.equal(manifest[0].slug, SLUG);
-  assert.equal(manifest[0].path, `/pseo-pages/${SLUG}`);
+  assert.equal(manifest[0].path, `/${SLUG}`);
+});
+
+test('explicit folder: a nested folder (content/pseo-pages) still yields the root public URL', async (t) => {
+  const gh = fakeGithub();
+  t.mock.method(globalThis, 'fetch', gh.impl);
+
+  const result = await publishToGithubTarget({
+    target: target({ owner: 'o', repo: 'r', branch: 'main', pseoOutputFolder: 'content/pseo-pages' }),
+    project: { company_name: 'Acme', source_url: SITE },
+    entry: ENTRY,
+    content: CONTENT,
+    blueprint: null,
+  });
+
+  assert.equal(result.filePath, `/content/pseo-pages/${SLUG}.html`);
+  assert.equal(result.url, `${SITE}/${SLUG}`);
+  assert.equal(resolveExpectedLiveUrl({ publishResult: result, targetMethod: 'github', sourceUrl: SITE }), `${SITE}/${SLUG}`);
 });
 
 test('explicit folder: never uses smart routing or the Next.js destination', async (t) => {
@@ -259,9 +277,18 @@ test('explicit folder: re-publishing replaces the manifest entry instead of dupl
   assert.deepEqual(manifest.map((m) => m.slug), [SLUG, 'other']);
 });
 
-test('live verification checks the extensionless URL the explicit-folder publish returns', () => {
-  const publishResult = { filePath: `/pseo-pages/${SLUG}.html`, url: `${SITE}/pseo-pages/${SLUG}` };
-  assert.equal(resolveExpectedLiveUrl({ publishResult, targetMethod: 'github', sourceUrl: SITE }), `${SITE}/pseo-pages/${SLUG}`);
+test('live verification receives https://motsb2b.com/example-slug, never the /pseo-pages/ or .html form', () => {
+  for (const folder of ['pseo-pages', 'content/pseo-pages']) {
+    const out = resolvePseoOutputFolder({ pseoOutputFolder: folder });
+    const publishResult = {
+      filePath: `/${out.fileFor('example-slug')}`,
+      url: deriveExpectedLiveUrl('https://motsb2b.com', out.publicPathFor('example-slug')),
+    };
+    assert.equal(publishResult.filePath, `/${folder}/example-slug.html`);
+    const expected = resolveExpectedLiveUrl({ publishResult, targetMethod: 'github', sourceUrl: 'https://motsb2b.com' });
+    assert.equal(expected, 'https://motsb2b.com/example-slug', folder);
+    assert.notEqual(expected, 'https://motsb2b.com/pseo-pages/example-slug');
+  }
 });
 
 // ---- default behavior unchanged ----
