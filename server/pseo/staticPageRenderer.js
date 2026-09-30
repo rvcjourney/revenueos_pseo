@@ -28,6 +28,7 @@
 //   blindly, even from this codebase's own earlier stage.
 
 import { sanitizeCapturedHtml } from './websiteSnapshot.js';
+import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -157,9 +158,30 @@ export function renderFaqHtml(faq) {
 // still renders correctly.
 const FAQ_HEADING_RE = /frequently asked questions|^faqs?$/i;
 
+// Also drops AI-written "References"/"Sources" sections — the fixed
+// References section below (renderReferencesHtml()) is the only one rendered.
 function filterFaqLikeSections(sections) {
   const all = Array.isArray(sections) ? sections : [];
-  return all.filter((s) => !FAQ_HEADING_RE.test((s?.heading || '').trim()));
+  return all.filter((s) => !FAQ_HEADING_RE.test((s?.heading || '').trim()) && !isReferencesHeading(s?.heading));
+}
+
+// "References & industry sources" — rendered only from content.references,
+// re-validated here (citable + https + unique, max 4). Empty → nothing.
+export function renderReferencesHtml(references) {
+  const refs = sanitizeReferences(references);
+  if (!refs.length) return '';
+  const items = refs
+    .map(
+      (r) =>
+        `      <li style="margin:0 0 0.5rem;line-height:1.5;"><a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(r.title)}</a> <span class="pseo-ref-type" style="color:#6b7280;font-size:0.85em;">(${escapeHtml(referenceLabel(r.type))})</span></li>`
+    )
+    .join('\n');
+  return `    <section class="pseo-references">
+      <h2>${escapeHtml(REFERENCES_HEADING)}</h2>
+      <ul class="pseo-ref-list" style="list-style:none;padding:0;margin:0;">
+${items}
+      </ul>
+    </section>`;
 }
 
 function renderFaqJsonLd(faq) {
@@ -353,6 +375,7 @@ export function renderContentBodyHtml(content = {}) {
     sectionsHtml,
     renderFaqHtml(content.faq),
     buildConclusionHtml(content.conclusion),
+    renderReferencesHtml(content.references),
     buildResourceCtaHtml(content.resourceCta),
     buildCtaHtml(content.cta),
   ]
@@ -554,6 +577,7 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
   // chrome-wrapped branch and the fallback-generic branch both reuse this
   // one value, same as ctaHtml/conclusionHtml above).
   const resourceCtaHtml = buildResourceCtaHtml(content.resourceCta);
+  const referencesHtml = renderReferencesHtml(content.references);
 
   const publishedAt = new Date().toISOString();
   const articleJsonLd = {
@@ -728,6 +752,7 @@ ${stylesheetLinks}
   .pseo-generated-content .pseo-section h2 { font-size: 1.5rem; font-weight: 700; border-bottom: 2px solid #e2e8f0; padding-bottom: 0.4rem; }
   .pseo-generated-content .pseo-section h3 { font-size: 1.2rem; font-weight: 700; }
   .pseo-generated-content .pseo-faq { margin-top: 3rem; }
+  .pseo-generated-content .pseo-references { margin-top: 3rem; }
   /* FAQ + CTA heading font-weight — confirmed missing on a real live page:
      the earlier heading fix only covered .pseo-section h2/h3, not these two
      other headings (same "Frequently Asked Questions"/CTA headline text,
@@ -792,6 +817,7 @@ ${headerHtml}
   ${sectionsHtml}
   ${renderFaqHtml(content.faq)}
   ${conclusionHtml}
+  ${referencesHtml}
   ${resourceCtaHtml}
   ${ctaHtml}
 </main>
@@ -885,6 +911,7 @@ ${renderFaqJsonLd(content.faq)}
   .pseo-section h2 { font-size: 1.5rem; border-bottom: 2px solid #e2e8f0; padding-bottom: 0.4rem; }
   .pseo-section h3 { font-size: 1.2rem; }
   .pseo-faq { margin-top: 3rem; }
+  .pseo-references { margin-top: 3rem; }
   .faq-item { border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 0.9rem 1.1rem; margin-bottom: 0.75rem; }
   .faq-item summary { cursor: pointer; font-weight: 600; }
   .faq-answer { margin-top: 0.6rem; color: #334155; }
@@ -907,6 +934,7 @@ ${renderFaqJsonLd(content.faq)}
   ${sectionsHtml}
   ${renderFaqHtml(content.faq)}
   ${conclusionHtml}
+  ${referencesHtml}
   ${resourceCtaHtml}
   ${ctaHtml}
 </main>

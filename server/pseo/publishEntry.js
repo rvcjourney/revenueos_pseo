@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase.js';
 import { readSiteProfile } from './readSite.js';
-import { researchCompetitors } from './competitorResearch.js';
+import { researchCompetitors, searchReferenceCandidates } from './competitorResearch.js';
+import { buildCitableSources, selectTopReferences, referenceSearchQueries, MAX_REFERENCES } from './sourceClassifier.js';
 import { planPage } from './pagePlanner.js';
 import { writePageContent } from './contentWriter.js';
 import { renderPageTsx } from './renderPage.js';
@@ -170,6 +171,21 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
   // degrade gracefully), so this is a no-op for every pre-existing project.
   const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap: project.resource_map, wordCountTarget });
   const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig, shouldStop, resourceMap: project.resource_map, wordCountTarget });
+
+  // "References & industry sources": only allowlisted neutral sources from
+  // real search results, saved with the content so re-render/re-publish
+  // reuse them. Never fails generation — an error just means no section.
+  try {
+    const candidates = [
+      ...(rawCompetitorInsights?.topOrganic || []),
+      ...(await searchReferenceCandidates(referenceSearchQueries(entry.keyword))),
+    ];
+    content.references = selectTopReferences(buildCitableSources(candidates, { logTag }), MAX_REFERENCES, entry.keyword);
+    console.log(`${logTag} references — candidates=${candidates.length} kept=${content.references.length}`);
+  } catch (err) {
+    console.error(`${logTag} reference collection failed — continuing without references:`, err);
+    content.references = [];
+  }
 
   const { error: saveError } = await supabase
     .from('lpb_pseo_entries')

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { toTitleCase } from './staticPageRenderer.js';
 import { resolveColorExpr } from './themeResolution.js';
+import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 
 // Re-exported for backward compatibility — this module's own tests
 // (renderPage.test.js) and any other existing importer keep working
@@ -449,6 +450,22 @@ function buildScopedStyleBlock(siteProfile) {
 .pseo-content .pseo-faq {
   margin-bottom: 1rem;
 }
+.pseo-content .pseo-references {
+  margin-top: 2.5rem;
+}
+.pseo-content .pseo-ref-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.pseo-content .pseo-ref-list li {
+  margin: 0 0 0.5rem;
+  line-height: 1.5;
+}
+.pseo-content .pseo-ref-type {
+  color: #6b7280;
+  font-size: 0.85em;
+}
 .pseo-content .pseo-faq-item {
   border: 1px solid ${borderVar};
   border-radius: ${cardRadius};
@@ -797,9 +814,11 @@ ${backLinkTsx}${metaRowTsx}
   // than rendered a second time.
   const FAQ_HEADING_RE = /frequently asked questions|^faqs?$/i;
   const allSections = Array.isArray(content?.sections) ? content.sections : [];
-  const sections = allSections.filter((s) => !FAQ_HEADING_RE.test((s?.heading || '').trim()));
+  // AI-written "References"/"Sources" sections are dropped too — the fixed
+  // References section (content.references, below) is the only one rendered.
+  const sections = allSections.filter((s) => !FAQ_HEADING_RE.test((s?.heading || '').trim()) && !isReferencesHeading(s?.heading));
   if (sections.length < allSections.length) {
-    console.log(`${LOG} dropped ${allSections.length - sections.length} FAQ-like section(s) from content.sections — content.faq is the single source of truth`);
+    console.log(`${LOG} dropped ${allSections.length - sections.length} FAQ/References-like section(s) from content.sections — content.faq/content.references are the single sources of truth`);
   }
 
   // Anchor ids for every heading (h1/h2/h3 alike) — slugified from the
@@ -833,6 +852,26 @@ ${backLinkTsx}${metaRowTsx}
       ].join('\n');
     })
     .join('\n\n');
+
+  // "References & industry sources" — only from content.references,
+  // re-validated (citable + https + unique, max 4). Empty → nothing.
+  const references = sanitizeReferences(content?.references);
+  let referencesTsx = '';
+  if (references.length) {
+    const refId = makeHeadingId(REFERENCES_HEADING);
+    tocEntries.push({ id: refId, text: REFERENCES_HEADING });
+    referencesTsx = `        <section className="pseo-references" aria-label=${jsExpr(REFERENCES_HEADING)}>
+          <h2 id={${jsExpr(refId)}}>{${jsExpr(REFERENCES_HEADING)}}</h2>
+          <ul className="pseo-ref-list">
+${references
+  .map(
+    (r) =>
+      `            <li><a href={${jsExpr(r.url)}} target="_blank" rel="noopener noreferrer nofollow">{${jsExpr(r.title)}}</a>{" "}<span className="pseo-ref-type">{${jsExpr(`(${referenceLabel(r.type)})`)}}</span></li>`
+  )
+  .join('\n')}
+          </ul>
+        </section>`;
+  }
 
   // "On this page" — only worth showing with more than one H2 section (a
   // one-entry TOC isn't useful navigation, just noise above the fold).
@@ -927,7 +966,7 @@ ${ctaDownloadTsx}        </section>`;
   const mainTsx = `      <main className="pseo-content" style=${containerStyleTsx}>
 ${heroTsx}
 
-${tocTsx}${tocTsx ? '\n\n' : ''}${sectionsTsx}${sectionsTsx ? '\n\n' : ''}${faqTsx}${faqTsx ? '\n\n' : ''}${conclusionTsx}${conclusionTsx ? '\n\n' : ''}${resourceCtaTsx}${resourceCtaTsx ? '\n\n' : ''}${ctaTsx}
+${tocTsx}${tocTsx ? '\n\n' : ''}${sectionsTsx}${sectionsTsx ? '\n\n' : ''}${faqTsx}${faqTsx ? '\n\n' : ''}${conclusionTsx}${conclusionTsx ? '\n\n' : ''}${referencesTsx}${referencesTsx ? '\n\n' : ''}${resourceCtaTsx}${resourceCtaTsx ? '\n\n' : ''}${ctaTsx}
       </main>`;
 
   // <Helmet> stays a sibling ahead of <Layout>, not nested inside it — since

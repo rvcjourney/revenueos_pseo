@@ -8,6 +8,8 @@
 // repo's own root app/layout.tsx, and Pages Router in its own _app — so the
 // generated page never imports the site's components itself.
 
+import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
+
 const ROUTE_PREFIX = 'pseo';
 
 export function slugify(text) {
@@ -81,6 +83,10 @@ const PAGE_CSS = `
 .pseo-lead{font-size:1.1rem;font-style:italic;border-left:3px solid currentColor;padding-left:1rem;margin-bottom:2rem;opacity:.9}
 .pseo-faq details{border:1px solid rgba(127,127,127,.3);border-radius:.75rem;padding:.9rem 1.1rem;margin-bottom:.75rem}
 .pseo-faq summary{cursor:pointer;font-weight:600}
+.pseo-references{margin-top:2.5rem}
+.pseo-ref-list{list-style:none;padding:0;margin:0}
+.pseo-ref-list li{margin:0 0 .5rem;line-height:1.5}
+.pseo-ref-type{opacity:.65;font-size:.85em}
 .pseo-cta{margin-top:3rem;padding:2rem;border-radius:1.25rem;border:1px solid rgba(127,127,127,.3)}
 .pseo-cta-button{display:inline-block;margin-top:1rem;padding:.75rem 1.5rem;border-radius:999px;font-weight:700;text-decoration:none!important;border:2px solid currentColor}
 `.trim();
@@ -119,7 +125,8 @@ function buildJsonLd({ content, companyName }) {
 function buildBody({ content, entry }) {
   const meta = content?.meta || {};
   const title = meta.title || entry?.keyword || '';
-  const sections = (content?.sections || []).filter((s) => !isFaqHeading(s?.heading));
+  const sections = (content?.sections || []).filter((s) => !isFaqHeading(s?.heading) && !isReferencesHeading(s?.heading));
+  const references = sanitizeReferences(content?.references);
   const faq = (content?.faq || []).filter((f) => f?.question && f?.answerHtml);
   const cta = content?.cta || {};
 
@@ -142,6 +149,18 @@ function buildBody({ content, entry }) {
       lines.push(`    ${html('div', f.answerHtml)}`);
       lines.push(`  </details>`);
     }
+    lines.push(`</section>`);
+  }
+  if (references.length) {
+    lines.push(`<section className="pseo-references">`);
+    lines.push(`  <h2>{${j(REFERENCES_HEADING)}}</h2>`);
+    lines.push(`  <ul className="pseo-ref-list">`);
+    for (const r of references) {
+      lines.push(
+        `    <li><a href={${j(r.url)}} target="_blank" rel="noopener noreferrer nofollow">{${j(r.title)}}</a>{" "}<span className="pseo-ref-type">{${j(`(${referenceLabel(r.type)})`)}}</span></li>`
+      );
+    }
+    lines.push(`  </ul>`);
     lines.push(`</section>`);
   }
   if (cta.headline || cta.body) {

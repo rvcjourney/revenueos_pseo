@@ -113,6 +113,87 @@ function buildFixtureResult(keyword) {
   };
 }
 
+// One SerpAPI Google Search request, shared by competitor research and the
+// References search. Returns { data } or { error } — never throws.
+async function querySerpApi(query, logTag) {
+  const apiKey = process.env.SERPAPI_API_KEY;
+  if (!apiKey) {
+    console.error(`${logTag} SERPAPI_API_KEY is not set`);
+    return { error: 'SERPAPI_API_KEY is not set' };
+  }
+
+  const url = `${SERPAPI_URL}?engine=google&q=${encodeURIComponent(query)}&api_key=${apiKey}`;
+
+  let data;
+  try {
+    let res;
+    for (let attempt = 0; ; attempt++) {
+      console.log(`${logTag} querying SerpAPI${attempt > 0 ? ` (retry ${attempt}/${RETRY_DELAYS_MS.length})` : ''}`);
+      res = await fetch(url);
+      if (res.status !== 429 || attempt >= RETRY_DELAYS_MS.length) break;
+      const waitMs = RETRY_DELAYS_MS[attempt];
+      console.log(`${logTag} SerpAPI HTTP 429 (rate limited) — waiting ${waitMs}ms before retry ${attempt + 1}/${RETRY_DELAYS_MS.length}`);
+      await delay(waitMs);
+    }
+
+    const text = await res.text();
+    if (!res.ok) {
+      // SerpAPI's error responses are themselves JSON with an `error` string
+      // (e.g. {"error":"Your account has run out of searches."}) — surface
+      // that instead of just the bare status whenever it's parseable.
+      let serpApiError = null;
+      try {
+        serpApiError = JSON.parse(text)?.error || null;
+      } catch {
+        // non-JSON error body — fall through to the generic message below
+      }
+      const message = serpApiError
+        ? `SerpAPI error (HTTP ${res.status}): ${serpApiError}`
+        : `SerpAPI request failed: HTTP ${res.status}${res.status === 429 ? ' (rate limited, retries exhausted)' : ''}`;
+      console.error(`${logTag} ${message}`);
+      return { error: message };
+    }
+    try {
+      data = JSON.parse(text);
+    } catch (err) {
+      console.error(`${logTag} failed to parse SerpAPI response as JSON:`, err);
+      return { error: `Failed to parse SerpAPI response: ${err.message}` };
+    }
+  } catch (err) {
+    console.error(`${logTag} SerpAPI request threw:`, err);
+    return { error: `SerpAPI request failed: ${err.message}` };
+  }
+
+  // SerpAPI sometimes signals a problem (bad key, out of searches, malformed
+  // query) with an HTTP 200 and an `error` string field, not a non-2xx status
+  // — the same "don't trust the transport status alone" gotcha this codebase
+  // already knows from the MCP bridge's isError/.result inconsistency (§5).
+  if (data?.error) {
+    console.error(`${logTag} SerpAPI returned an error field: ${data.error}`);
+    return { error: `SerpAPI error: ${data.error}` };
+  }
+  return { data };
+}
+
+// Organic results for the References section's neutral-evidence searches
+// (sourceClassifier.referenceSearchQueries()). Returns raw { title, link }
+// candidates only — classification happens in sourceClassifier.js. Never
+// throws; a failed search contributes nothing. Fixture mode spends no search
+// and returns nothing (the fixture's .example URLs are never citable anyway).
+export async function searchReferenceCandidates(queries) {
+  const tag = '[pseo:references]';
+  if (process.env.PSEO_RESEARCH_FIXTURE === 'true') return [];
+  const candidates = [];
+  for (const query of Array.isArray(queries) ? queries : []) {
+    const serp = await querySerpApi(query, tag);
+    if (serp.error) continue;
+    for (const r of Array.isArray(serp.data?.organic_results) ? serp.data.organic_results : []) {
+      if (r?.link) candidates.push({ title: r.title || null, link: r.link });
+    }
+  }
+  return candidates;
+}
+
 // Same shape every time, whatever went wrong — a downstream caller never has
 // to guard against a missing key, only against empty arrays/null within it.
 function emptyResult(keyword, errors) {
@@ -152,66 +233,12 @@ export async function researchCompetitors(keyword) {
     return buildFixtureResult(keyword);
   }
 
-  const apiKey = process.env.SERPAPI_API_KEY;
-  if (!apiKey) {
-    console.error(`${LOG} SERPAPI_API_KEY is not set`);
-    return emptyResult(keyword, ['SERPAPI_API_KEY is not set']);
-  }
-
-  const url = `${SERPAPI_URL}?engine=google&q=${encodeURIComponent(keyword)}&api_key=${apiKey}`;
-
-  let data;
-  try {
-    let res;
-    for (let attempt = 0; ; attempt++) {
-      console.log(`${LOG} querying SerpAPI${attempt > 0 ? ` (retry ${attempt}/${RETRY_DELAYS_MS.length})` : ''}`);
-      res = await fetch(url);
-      if (res.status !== 429 || attempt >= RETRY_DELAYS_MS.length) break;
-      const waitMs = RETRY_DELAYS_MS[attempt];
-      console.log(`${LOG} SerpAPI HTTP 429 (rate limited) — waiting ${waitMs}ms before retry ${attempt + 1}/${RETRY_DELAYS_MS.length}`);
-      await delay(waitMs);
-    }
-
-    const text = await res.text();
-    if (!res.ok) {
-      // SerpAPI's error responses are themselves JSON with an `error` string
-      // (e.g. {"error":"Your account has run out of searches."}) — surface
-      // that instead of just the bare status whenever it's parseable.
-      let serpApiError = null;
-      try {
-        serpApiError = JSON.parse(text)?.error || null;
-      } catch {
-        // non-JSON error body — fall through to the generic message below
-      }
-      const message = serpApiError
-        ? `SerpAPI error (HTTP ${res.status}): ${serpApiError}`
-        : `SerpAPI request failed: HTTP ${res.status}${res.status === 429 ? ' (rate limited, retries exhausted)' : ''}`;
-      console.error(`${LOG} ${message}`);
-      errors.push(message);
-      return emptyResult(keyword, errors);
-    }
-    try {
-      data = JSON.parse(text);
-    } catch (err) {
-      console.error(`${LOG} failed to parse SerpAPI response as JSON:`, err);
-      errors.push(`Failed to parse SerpAPI response: ${err.message}`);
-      return emptyResult(keyword, errors);
-    }
-  } catch (err) {
-    console.error(`${LOG} SerpAPI request threw:`, err);
-    errors.push(`SerpAPI request failed: ${err.message}`);
+  const serp = await querySerpApi(keyword, LOG);
+  if (serp.error) {
+    errors.push(serp.error);
     return emptyResult(keyword, errors);
   }
-
-  // SerpAPI sometimes signals a problem (bad key, out of searches, malformed
-  // query) with an HTTP 200 and an `error` string field, not a non-2xx status
-  // — the same "don't trust the transport status alone" gotcha this codebase
-  // already knows from the MCP bridge's isError/.result inconsistency (§5).
-  if (data?.error) {
-    console.error(`${LOG} SerpAPI returned an error field: ${data.error}`);
-    errors.push(`SerpAPI error: ${data.error}`);
-    return emptyResult(keyword, errors);
-  }
+  const { data } = serp;
 
   const organicResults = Array.isArray(data?.organic_results) ? data.organic_results : [];
   if (!organicResults.length) errors.push('No organic_results in SerpAPI response');
