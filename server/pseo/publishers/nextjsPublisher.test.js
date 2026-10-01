@@ -6,13 +6,13 @@ import { encryptCredential, hasEncryptionKey } from '../../lib/credentialsCrypto
 
 const CONTENT = {
   meta: { title: 'Export Market Selection', description: 'How to pick "the right" market' },
-  answerFirst: '<p>Start with `demand` and ${margins} [STAT: share of exporters].</p>',
+  answerFirst: '<p>Old lead paragraph that must not render.</p>',
   sections: [
-    { heading: 'Why it matters', level: 'h2', bodyHtml: '<p>Body</p>' },
+    { heading: 'Why it matters', level: 'h2', bodyHtml: '<p>Start with `demand` and ${margins} [STAT: share of exporters].</p>' },
     { heading: 'Frequently Asked Questions', level: 'h2', bodyHtml: '<p>dup</p>' },
   ],
   faq: [{ question: 'Which market first?', answerHtml: '<p>The US.</p>' }],
-  cta: { headline: 'Talk to us', body: '<p>Book a call</p>', primaryActionPath: 'Book a call — /contact' },
+  cta: { headline: 'Talk to us', bodyHtml: '<p>Book a call</p>', primaryActionPath: 'Book a call — /contact' },
 };
 
 test('detectNextjsLayout: app, src/app, pages, and non-Next repos', () => {
@@ -31,7 +31,9 @@ test('generateNextjsPage (app router): server component with metadata, safely em
   assert.match(page.code, /export const metadata = /);
   assert.match(page.code, /"canonical": "https:\/\/x.com\/pseo\/export-market-selection"/);
   assert.doesNotMatch(page.code, /\[STAT:/);
-  assert.equal((page.code.match(/Frequently Asked Questions/g) || []).length, 1);
+  assert.equal((page.code.match(/className="pseo-faq"/g) || []).length, 1);
+  assert.equal((page.code.match(/<h2>\{"Frequently Asked Questions"\}<\/h2>/g) || []).length, 1);
+  assert.doesNotMatch(page.code, /Old lead paragraph/);
   assert.match(page.code, /href=\{"\/contact"\}/);
   // backticks / ${ survive only inside JSON string literals, never as raw template syntax
   assert.match(page.code, /"<p>Start with `demand` and \$\{margins\}\.<\/p>"/);

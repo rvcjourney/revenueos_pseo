@@ -410,7 +410,7 @@ export async function publishToGithubTarget({ target, project, entry, content, b
   // reconnect. `techResult` null (detection failed) is never treated as Next.js.
   if (techResult?.technology === 'nextjs') {
     console.log(`${LOG} ${owner}/${repo} is a Next.js app (${techResult.matchedPath}) — publishing as a native Next.js route`);
-    const nextResult = await publishToNextjsTarget({ target, project, entry, content });
+    const nextResult = await publishToNextjsTarget({ target, project, entry, content, siteProfile });
     if (!nextResult.ok) throw new Error(`[nextjs] ${nextResult.message}`);
     return nextResult;
   }

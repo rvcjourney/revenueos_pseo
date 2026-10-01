@@ -9,6 +9,7 @@
 // generated page never imports the site's components itself.
 
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
+import { toTitleCase } from './staticPageRenderer.js';
 
 const ROUTE_PREFIX = 'pseo';
 
@@ -72,24 +73,89 @@ function isFaqHeading(heading) {
   return /frequently asked questions|^faqs?$/i.test(String(heading || '').trim());
 }
 
-const PAGE_CSS = `
-.pseo-page{max-width:48rem;margin:0 auto;padding:7rem 1rem 3rem;line-height:1.7}
-.pseo-page h1{font-size:clamp(1.9rem,4vw,2.6rem);line-height:1.2;margin:0 0 1.25rem}
-.pseo-page h2{font-size:clamp(1.4rem,3vw,1.8rem);margin:2.5rem 0 .75rem}
-.pseo-page h3{font-size:1.2rem;margin:1.75rem 0 .5rem}
-.pseo-page p{margin:0 0 1rem}
-.pseo-page ul,.pseo-page ol{margin:0 0 1rem 1.25rem}
-.pseo-page a{text-decoration:underline}
-.pseo-lead{font-size:1.1rem;font-style:italic;border-left:3px solid currentColor;padding-left:1rem;margin-bottom:2rem;opacity:.9}
-.pseo-faq details{border:1px solid rgba(127,127,127,.3);border-radius:.75rem;padding:.9rem 1.1rem;margin-bottom:.75rem}
-.pseo-faq summary{cursor:pointer;font-weight:600}
-.pseo-references{margin-top:2.5rem}
-.pseo-ref-list{list-style:none;padding:0;margin:0}
-.pseo-ref-list li{margin:0 0 .5rem;line-height:1.5}
-.pseo-ref-type{opacity:.65;font-size:.85em}
-.pseo-cta{margin-top:3rem;padding:2rem;border-radius:1.25rem;border:1px solid rgba(127,127,127,.3)}
-.pseo-cta-button{display:inline-block;margin-top:1rem;padding:.75rem 1.5rem;border-radius:999px;font-weight:700;text-decoration:none!important;border:2px solid currentColor}
+// Same rules and spacing as renderPage.js's buildScopedStyleBlock(), fed from
+// resolveNextjsDesign(). Every rule is scoped to .pseo-page so it outranks a
+// Tailwind preflight reset (which strips list markers, table borders and
+// heading sizes) without touching the rest of the site. Fallbacks are neutral
+// translucent greys so an untokenised site still shows borders and cards on
+// either a light or dark background.
+export function buildPageCss(design = {}) {
+  const accent = design.accentColor || '#27272a';
+  const accentFg = design.accentForegroundColor || '#ffffff';
+  const text = design.textColor || 'inherit';
+  const muted = design.mutedTextColor || 'inherit';
+  const card = design.cardColor || 'rgba(127,127,127,0.06)';
+  const border = design.borderColor || 'rgba(127,127,127,0.25)';
+  const hint = design.radiusHint;
+  const hintRadius = hint === 'sharp' ? '4px' : hint === 'rounded' ? '0.75rem' : null;
+  const cardRadius = design.radius || hintRadius || '0.75rem';
+  const ctaRadius = design.radius || hintRadius || '1.5rem';
+  const buttonRadius = hintRadius || '9999px';
+  const bodyFont = design.bodyFontFamily ? `font-family:${design.bodyFontFamily};` : '';
+  const headingFont = design.headingFontFamily ? `font-family:${design.headingFontFamily};` : '';
+  const background = design.backgroundColor ? `background-color:${design.backgroundColor};` : '';
+  const pageColor = design.textColor ? `color:${design.textColor};` : '';
+
+  return `
+.pseo-page{max-width:72ch;margin:0 auto;padding:7rem 1rem 2rem;line-height:1.6;font-size:1.125rem;${bodyFont}${pageColor}${background}}
+.pseo-page h1,.pseo-page h2,.pseo-page h3,.pseo-page h4{${headingFont}color:${text}}
+.pseo-page h1{font-size:clamp(2rem,4.5vw,3rem);font-weight:700;line-height:1.15;margin:0 0 1rem}
+.pseo-page h2{font-size:clamp(1.4rem,3vw,1.75rem);font-weight:700;line-height:1.25;margin:3rem 0 1.25rem;padding-bottom:.6rem;border-bottom:1px solid ${border}}
+.pseo-page h3{font-size:clamp(1.1rem,2vw,1.3rem);font-weight:600;line-height:1.35;margin:2.25rem 0 .75rem}
+.pseo-page h4{font-size:1.05rem;font-weight:600;line-height:1.4;margin:1.75rem 0 .5rem}
+.pseo-page p{margin:0 0 1.25rem;color:${text}}
+.pseo-page ul,.pseo-page ol{margin:0 0 1.25rem;padding-left:1.5rem}
+.pseo-page ul{list-style:disc}
+.pseo-page ol{list-style:decimal}
+.pseo-page ul ul{list-style:circle}
+.pseo-page li{margin-bottom:.5rem;color:${text}}
+.pseo-page li::marker{color:${accent}}
+.pseo-page a{color:${accent};text-decoration:underline;text-underline-offset:2px}
+.pseo-page a:hover{opacity:.85}
+.pseo-page strong{font-weight:700}
+.pseo-page dl{margin:0 0 1.25rem}
+.pseo-page dt{font-weight:600;margin-top:1rem;color:${text}}
+.pseo-page dd{margin:.25rem 0 0;color:${muted}}
+.pseo-page table{width:100%;border-collapse:collapse;margin:1.75rem 0;font-size:.95rem}
+.pseo-page th,.pseo-page td{border:1px solid ${border};padding:.65rem .9rem;text-align:left;vertical-align:top}
+.pseo-page thead th,.pseo-page tr:first-child th{background:${card};font-weight:700}
+@media (max-width:640px){.pseo-page table{display:block;overflow-x:auto}}
+.pseo-page .pseo-hero{margin-bottom:2.5rem}
+.pseo-page .pseo-back-link{display:inline-flex;align-items:center;gap:.4rem;margin-bottom:1.5rem;font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.1em;color:${accent};text-decoration:none}
+.pseo-page .pseo-back-link:hover{opacity:.8}
+.pseo-page .pseo-hero-meta{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-bottom:1.25rem}
+.pseo-page .pseo-category-pill{font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em;padding:.3rem .9rem;border-radius:9999px;background-color:${card};border:1px solid ${border};color:${accent}}
+.pseo-page .pseo-hero-metaitem{font-size:.75rem;font-weight:500;text-transform:uppercase;letter-spacing:.05em;color:${muted}}
+.pseo-page .pseo-toc{margin:0 0 2.5rem;padding:1.25rem 1.5rem;border:1px solid ${border};border-radius:${cardRadius};background-color:${card}}
+.pseo-page .pseo-toc-title{margin:0 0 .75rem;font-size:.8125rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:${muted}}
+.pseo-page .pseo-toc ul{margin:0;padding-left:1.25rem}
+.pseo-page .pseo-toc li{margin-bottom:.4rem}
+.pseo-page .pseo-toc a{text-decoration:none}
+.pseo-page .pseo-toc a:hover{text-decoration:underline}
+.pseo-page .pseo-faq{margin-bottom:1rem}
+.pseo-page .pseo-faq-item{border:1px solid ${border};border-radius:${cardRadius};background-color:${card};margin-bottom:1rem;overflow:hidden;transition:border-color .15s ease}
+.pseo-page .pseo-faq-item:hover{border-color:${accent}}
+.pseo-page .pseo-faq-item summary{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1.1rem 1.25rem;font-size:1.0625rem;font-weight:600;color:${text};cursor:pointer;list-style:none}
+.pseo-page .pseo-faq-item summary::-webkit-details-marker{display:none}
+.pseo-page .pseo-faq-item summary::after{content:"+";flex-shrink:0;font-size:1.25rem;font-weight:400;line-height:1;color:${accent}}
+.pseo-page .pseo-faq-item[open] summary::after{content:"\\2212"}
+.pseo-page .pseo-faq-answer{padding:0 1.25rem 1.25rem;color:${muted}}
+.pseo-page .pseo-faq-answer p:last-child{margin-bottom:0}
+.pseo-page .pseo-references{margin-top:2.5rem}
+.pseo-page .pseo-ref-list{list-style:none;padding:0;margin:0}
+.pseo-page .pseo-ref-list li{margin:0 0 .5rem;line-height:1.5}
+.pseo-page .pseo-ref-type{color:${muted};opacity:.75;font-size:.85em}
+.pseo-page .pseo-resource-cta{margin-top:2.5rem;padding-top:1.5rem;border-top:1px solid ${border}}
+.pseo-page .pseo-resource-cta p{margin:0;font-size:1rem;color:${muted};line-height:1.7}
+.pseo-page .pseo-resource-cta-button{display:inline-block;padding:.3rem .85rem;margin:0 .15rem;border-radius:${buttonRadius};border:1.5px solid ${accent};font-weight:600;font-size:.9em;line-height:1.5;text-decoration:none;color:${accent};transition:background-color .2s ease,color .2s ease}
+.pseo-page .pseo-resource-cta-button:hover{background-color:${accent};color:${accentFg};opacity:1}
+.pseo-page .pseo-cta{margin-top:3rem;padding:2.75rem 2rem;text-align:center;border:1px solid ${border};border-radius:${ctaRadius};background-color:${card}}
+.pseo-page .pseo-cta h2{margin-top:0;padding-bottom:0;border-bottom:none}
+.pseo-page .pseo-cta-download{color:${muted};font-size:.9375rem;margin-top:.75rem;margin-bottom:0}
+.pseo-page .pseo-cta-button{display:inline-block;margin-top:1rem;padding:.9rem 2.25rem;border-radius:${buttonRadius};font-weight:700;font-size:.9375rem;text-decoration:none;background-color:${accent};color:${accentFg};transition:transform .2s ease,opacity .2s ease}
+.pseo-page .pseo-cta-button:hover{transform:scale(1.03);opacity:.95}
 `.trim();
+}
 
 function buildJsonLd({ content, companyName }) {
   const meta = content?.meta || {};
@@ -122,35 +188,104 @@ function buildJsonLd({ content, companyName }) {
   return blocks.map((b) => JSON.stringify(b).replace(/</g, '\\u003c'));
 }
 
-function buildBody({ content, entry }) {
+const HEADING_LEVELS = ['h2', 'h3', 'h4'];
+
+function humanizeWords(str) {
+  return String(str || '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function isSafeHref(href) {
+  return typeof href === 'string' && /^(https?:\/\/|\/(?!\/))/i.test(href.trim());
+}
+
+// Same structure and order as renderPage.js: header (back link, category /
+// read time / date, H1) → "On this page" → sections → FAQ → conclusion →
+// References → resource CTA → CTA. No lead paragraph (removed per client
+// direction in every renderer).
+function buildBody({ content, entry, siteProfile }) {
   const meta = content?.meta || {};
-  const title = meta.title || entry?.keyword || '';
+  const title = toTitleCase(entry?.keyword) || meta.title || '';
   const sections = (content?.sections || []).filter((s) => !isFaqHeading(s?.heading) && !isReferencesHeading(s?.heading));
   const references = sanitizeReferences(content?.references);
   const faq = (content?.faq || []).filter((f) => f?.question && f?.answerHtml);
   const cta = content?.cta || {};
 
+  const usedIds = new Set();
+  const headingId = (text) => {
+    const base = slugify(text).slice(0, 60) || 'section';
+    let id = base;
+    for (let n = 2; usedIds.has(id); n++) id = `${base}-${n}`;
+    usedIds.add(id);
+    return id;
+  };
+
   const lines = [];
-  lines.push(`<h1>{${j(title)}}</h1>`);
-  if (content?.answerFirst) lines.push(html('div', content.answerFirst, 'pseo-lead'));
-  for (const s of sections) {
-    const level = ['h2', 'h3'].includes(s.level) ? s.level : 'h2';
-    lines.push(`<section>`);
-    if (s.heading) lines.push(`  <${level}>{${j(s.heading)}}</${level}>`);
-    lines.push(`  ${html('div', s.bodyHtml)}`);
-    lines.push(`</section>`);
+
+  // Header block
+  const listingRoute = siteProfile?.blogStructure?.listingRoute;
+  lines.push(`<header className="pseo-hero">`);
+  if (isSafeHref(listingRoute)) {
+    lines.push(`  <a href={${j(listingRoute)}} className="pseo-back-link">{${j(`← All ${humanizeWords(listingRoute.replace(/^\//, ''))}`)}}</a>`);
   }
+  const readTime = `${Math.max(1, Math.round((content?.wordCountEstimate || 0) / 200))} min read`;
+  const date = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+  lines.push(`  <div className="pseo-hero-meta">`);
+  lines.push(`    <span className="pseo-category-pill">{${j(humanizeWords(entry?.page_type) || 'Insights')}}</span>`);
+  lines.push(`    <span className="pseo-hero-metaitem">{${j(readTime)}}</span>`);
+  lines.push(`    <span className="pseo-hero-metaitem">{${j(date)}}</span>`);
+  lines.push(`  </div>`);
+  lines.push(`  <h1>{${j(title)}}</h1>`);
+  lines.push(`</header>`);
+
+  // Sections (ids assigned first so the contents list can link to them)
+  const sectionLines = [];
+  const tocEntries = [];
+  for (const s of sections) {
+    const level = HEADING_LEVELS.includes(s.level) ? s.level : 'h2';
+    sectionLines.push(`<section className="pseo-section">`);
+    if (s.heading) {
+      const id = headingId(s.heading);
+      if (level === 'h2') tocEntries.push({ id, text: s.heading });
+      sectionLines.push(`  <${level} id={${j(id)}}>{${j(s.heading)}}</${level}>`);
+    }
+    sectionLines.push(`  ${html('div', s.bodyHtml)}`);
+    sectionLines.push(`</section>`);
+  }
+
+  // "On this page" — only useful with more than one top-level section.
+  if (tocEntries.length > 1) {
+    lines.push(`<nav className="pseo-toc" aria-label="On this page">`);
+    lines.push(`  <p className="pseo-toc-title">{"On this page"}</p>`);
+    lines.push(`  <ul>`);
+    for (const e of tocEntries) lines.push(`    <li><a href={${j(`#${e.id}`)}}>{${j(e.text)}}</a></li>`);
+    lines.push(`  </ul>`);
+    lines.push(`</nav>`);
+  }
+  lines.push(...sectionLines);
+
   if (faq.length) {
-    lines.push(`<section className="pseo-faq">`);
-    lines.push(`  <h2>Frequently Asked Questions</h2>`);
+    lines.push(`<section className="pseo-faq" aria-label="Frequently Asked Questions">`);
+    lines.push(`  <h2>{"Frequently Asked Questions"}</h2>`);
     for (const f of faq) {
-      lines.push(`  <details>`);
+      lines.push(`  <details className="pseo-faq-item">`);
       lines.push(`    <summary>{${j(f.question)}}</summary>`);
-      lines.push(`    ${html('div', f.answerHtml)}`);
+      lines.push(`    ${html('div', f.answerHtml, 'pseo-faq-answer')}`);
       lines.push(`  </details>`);
     }
     lines.push(`</section>`);
   }
+
+  if (content?.conclusion?.bodyHtml) {
+    lines.push(`<section className="pseo-section" aria-label="Conclusion">`);
+    lines.push(`  <h2>{"Conclusion"}</h2>`);
+    lines.push(`  ${html('div', content.conclusion.bodyHtml)}`);
+    lines.push(`</section>`);
+  }
+
   if (references.length) {
     lines.push(`<section className="pseo-references">`);
     lines.push(`  <h2>{${j(REFERENCES_HEADING)}}</h2>`);
@@ -163,19 +298,73 @@ function buildBody({ content, entry }) {
     lines.push(`  </ul>`);
     lines.push(`</section>`);
   }
-  if (cta.headline || cta.body) {
-    const href = typeof cta.primaryActionPath === 'string' && cta.primaryActionPath.startsWith('/') ? cta.primaryActionPath : '/contact';
-    lines.push(`<section className="pseo-cta">`);
-    if (cta.headline) lines.push(`  <h2>{${j(cta.headline)}}</h2>`);
-    if (cta.body) lines.push(`  ${html('div', cta.body)}`);
-    lines.push(`  <a className="pseo-cta-button" href={${j(href)}}>{${j(cta.primaryActionLabel || 'Get in touch')}}</a>`);
+
+  // Resource CTA — fixed sentence, same as the React/static renderers.
+  const resourceCta = content?.resourceCta;
+  if (resourceCta && typeof resourceCta.title === 'string' && resourceCta.title.trim() && isSafeHref(resourceCta.url)) {
+    lines.push(`<section className="pseo-resource-cta" aria-label="Related resource">`);
+    lines.push(
+      `  <p>{"Want a deeper framework? Explore our "}<a href={${j(resourceCta.url.trim())}} className="pseo-resource-cta-button">{${j(resourceCta.title.trim())}}</a>{"."}</p>`
+    );
     lines.push(`</section>`);
   }
+
+  // CTA — content.cta is { headline, bodyHtml, primaryActionPath, downloadOffer }.
+  const ctaPath = typeof cta.primaryActionPath === 'string' ? cta.primaryActionPath.trim() : '';
+  const href = ctaPath.startsWith('/') && !ctaPath.startsWith('//') && ctaPath !== '/' ? ctaPath : '/contact';
+  lines.push(`<section className="pseo-cta" aria-label="Call to action">`);
+  lines.push(`  <h2>{${j(cta.headline || 'Ready to get started?')}}</h2>`);
+  if (cta.bodyHtml) lines.push(`  ${html('div', cta.bodyHtml)}`);
+  lines.push(`  <a className="pseo-cta-button" href={${j(href)}}>{"Get Started"}</a>`);
+  if (cta.downloadOffer) lines.push(`  <p className="pseo-cta-download">{${j(cta.downloadOffer)}}</p>`);
+  lines.push(`</section>`);
+
   return lines.map((l) => `      ${l}`).join('\n');
 }
 
-// Returns { componentName, filePath, routePath, code }.
-export function generateNextjsPage({ layout, slug, content, entry, companyName, canonicalUrl }) {
+// A CSS value is only carried through if it can't break out of a declaration.
+function safeCssValue(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim();
+  if (!v || v.length > 200 || /[;{}<>\\]|\/\*|expression\(|url\(/i.test(v)) return null;
+  return v;
+}
+
+// The site's existing design data, selected (not re-extracted) from the same
+// two sources the other renderers already use: siteProfile.designProfile
+// (repo theme tokens — renderPage.js) and siteProfile.externalChrome (live
+// site snapshot — staticPageRenderer.js). Repo tokens win per field when both
+// exist. Every field is null when nothing real was captured.
+export function resolveNextjsDesign(siteProfile) {
+  const profile = siteProfile?.designProfile || {};
+  const chrome = siteProfile?.externalChrome || {};
+  const tokens = chrome.designTokens || {};
+  const pick = (...values) => {
+    for (const v of values) {
+      const safe = safeCssValue(v);
+      if (safe) return safe;
+    }
+    return null;
+  };
+  const hint = ['sharp', 'rounded', 'pill'].includes(tokens.borderRadiusHint) ? tokens.borderRadiusHint : null;
+  return {
+    accentColor: pick(profile.colors?.primary, chrome.accentColor),
+    accentForegroundColor: pick(profile.colors?.primaryForeground),
+    textColor: pick(profile.colors?.foreground, tokens.bodyTextColor),
+    mutedTextColor: pick(profile.colors?.mutedForeground),
+    backgroundColor: pick(profile.colors?.background, tokens.backgroundColor),
+    cardColor: pick(profile.colors?.card),
+    borderColor: pick(profile.colors?.border),
+    bodyFontFamily: pick(profile.font?.family, tokens.bodyFontFamily),
+    headingFontFamily: pick(tokens.headingFontFamily, profile.font?.family, tokens.bodyFontFamily),
+    radius: pick(profile.radius?.lg, profile.radius?.base, profile.radius?.md),
+    radiusHint: hint,
+  };
+}
+
+// Returns { componentName, filePath, routePath, code, design }.
+export function generateNextjsPage({ layout, slug, content, entry, companyName, canonicalUrl, siteProfile }) {
+  const design = resolveNextjsDesign(siteProfile);
   const componentName = slugToComponentName(slug);
   const { filePath, routePath } = getNextjsPagePaths(layout, slug);
   const meta = content?.meta || {};
@@ -185,8 +374,8 @@ export function generateNextjsPage({ layout, slug, content, entry, companyName, 
   const scripts = jsonLd
     .map((ld) => `      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ${j(ld)} }} />`)
     .join('\n');
-  const style = `      <style dangerouslySetInnerHTML={{ __html: ${j(PAGE_CSS)} }} />`;
-  const body = buildBody({ content, entry });
+  const style = `      <style dangerouslySetInnerHTML={{ __html: ${j(buildPageCss(design))} }} />`;
+  const body = buildBody({ content, entry, siteProfile });
 
   let code;
   if (layout.routerType === 'app') {
@@ -226,5 +415,5 @@ ${body}
 `;
   }
 
-  return { componentName, filePath, routePath, code };
+  return { componentName, filePath, routePath, code, design };
 }

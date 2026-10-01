@@ -55,9 +55,10 @@ export async function verifyNextjsTarget({ config, token, deps = {} }) {
   return { ...repoCheck, detail: `Next.js ${layout.routerType === 'app' ? 'App Router' : 'Pages Router'} at ${layout.baseDir}/` };
 }
 
-export async function publishToNextjsTarget({ target, project, entry, content, deps = {} }) {
+export async function publishToNextjsTarget({ target, project, entry, content, siteProfile, deps = {} }) {
   const getTree = deps.fetchTree || fetchTree;
   const commit = deps.commitFilesToRepo || commitFilesToRepo;
+  const generatePage = deps.generateNextjsPage || generateNextjsPage;
   const { owner, repo } = target.config || {};
   const branch = target.config?.branch || 'main';
 
@@ -80,11 +81,12 @@ export async function publishToNextjsTarget({ target, project, entry, content, d
 
   const slug = slugify(entry?.keyword || content?.meta?.title);
   const origin = siteOrigin(target.config?.siteUrl || project?.source_url);
-  const { routePath } = generateNextjsPage({ layout, slug, content, entry });
+  const { routePath } = generatePage({ layout, slug, content, entry, siteProfile });
   const url = origin ? `${origin}${routePath}` : null;
-  const page = generateNextjsPage({ layout, slug, content, entry, companyName: project?.company_name, canonicalUrl: url });
+  const page = generatePage({ layout, slug, content, entry, companyName: project?.company_name, canonicalUrl: url, siteProfile });
 
-  console.log(`${LOG} ${owner}/${repo}@${branch} — ${layout.routerType} router, writing ${page.filePath}`);
+  const designFields = Object.entries(page.design || {}).filter(([, v]) => v).map(([k]) => k);
+  console.log(`${LOG} ${owner}/${repo}@${branch} — ${layout.routerType} router, writing ${page.filePath} — design fields: ${designFields.join(', ') || 'none'}`);
 
   let commitSha;
   try {
@@ -104,6 +106,7 @@ export async function publishToNextjsTarget({ target, project, entry, content, d
     filePath: page.filePath,
     routePath,
     url,
+    design: page.design || null,
     message: `Committed ${page.filePath} to ${owner}/${repo}@${branch} (${commitSha.slice(0, 7)}). The site's own deployment pipeline builds it; live status is confirmed independently.`,
   };
 }
