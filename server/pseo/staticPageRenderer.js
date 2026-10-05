@@ -318,6 +318,46 @@ const PSEO_PARAGRAPH_INLINE_STYLE = `font-size:${PSEO_BODY_FONT_SIZE} !important
 // the other two templates in this file already use for list-item spacing.
 const PSEO_LIST_ITEM_INLINE_STYLE = `font-size:${PSEO_BODY_FONT_SIZE} !important;line-height:${PSEO_BODY_LINE_HEIGHT} !important;margin:0 0 0.5rem !important;`;
 
+// Standalone .html pages only (renderStaticHtmlPage) — never the WordPress
+// body (renderContentBodyHtml), which keeps PSEO_PARAGRAPH_SPACING above.
+const STATIC_PARAGRAPH_SPACING = '1.25rem';
+
+// Article spacing and design layer for renderStaticHtmlPage(), appended last
+// in its <style> so it wins over earlier template rules. When the page is
+// wrapped in the host site's chrome, the host stylesheet is loaded too; its
+// element-level rules (e.g. a site-wide `section { padding-block }`, alternating
+// section backgrounds, `a { color: inherit; text-decoration: none }`, large
+// h2 sizes) would otherwise reach the article. Everything here is scoped to
+// the article container so it outranks those element selectors and never
+// touches the host's own header/footer. Colours come from the site's captured
+// tokens; fallbacks are neutral.
+function buildStaticArticleCss(scope, { accent, text, headingFont }) {
+  const linkSel = `${scope} a:not(.pseo-cta-button):not(.pseo-resource-cta-button)`;
+  const textColor = text || 'inherit';
+  return `
+  ${scope} section:not(.pseo-cta) { padding: 0; background: transparent; }
+  ${scope} .pseo-section { margin: 0; }
+  ${scope} p { margin: 0 0 ${STATIC_PARAGRAPH_SPACING}; max-width: none; color: ${textColor}; }
+  ${scope} ul, ${scope} ol { margin: 0 0 ${STATIC_PARAGRAPH_SPACING}; padding-left: 1.5rem; }
+  ${scope} ul { list-style: disc; }
+  ${scope} ol { list-style: decimal; }
+  ${scope} li { margin-bottom: 0.5rem; color: ${textColor}; }
+  ${scope} li::marker { color: ${accent}; }
+  ${scope} h2 { font-size: clamp(1.4rem, 3vw, 1.75rem); font-weight: 700; line-height: 1.25; margin: 3rem 0 1.25rem; padding-bottom: 0.6rem; border-bottom: 1px solid #e2e8f0;${headingFont ? ` font-family: ${headingFont};` : ''} color: ${textColor}; }
+  ${scope} h3 { font-size: clamp(1.1rem, 2vw, 1.3rem); font-weight: 600; line-height: 1.35; margin: 2.25rem 0 0.75rem;${headingFont ? ` font-family: ${headingFont};` : ''} color: ${textColor}; }
+  ${scope} h4 { font-size: 1.05rem; font-weight: 600; line-height: 1.4; margin: 1.75rem 0 0.5rem; color: ${textColor}; }
+  ${scope} .pseo-faq h2, ${scope} .pseo-references h2 { margin-top: 3rem; }
+  ${scope} .pseo-cta h2 { margin-top: 0; padding-bottom: 0; border-bottom: none; }
+  ${linkSel} { color: ${accent}; text-decoration: underline; text-underline-offset: 2px; }
+  ${linkSel}:hover { opacity: 0.85; }
+  ${scope} th, ${scope} td { border: 1px solid #e2e8f0; padding: 0.65rem 0.9rem; text-align: left; vertical-align: top; }
+  ${scope} table p { margin: 0; }
+  @media (max-width: 640px) { ${scope} table { display: block; overflow-x: auto; } }
+  ${scope} .pseo-references ul { list-style: none; padding-left: 0; margin: 0; }
+  ${scope} .pseo-references a { font-weight: 500; }
+`;
+}
+
 // Applies the scoped body-copy sizing directly to every <p>/<li> in a chunk
 // of already-generated HTML (contentWriter.js's own output — lead/section
 // bodies/FAQ answers), rather than relying only on the wrapping container's
@@ -806,6 +846,7 @@ ${stylesheetLinks}
   .pseo-generated-content select,
   .pseo-generated-content textarea,
   .pseo-generated-content button { font: inherit; }
+${buildStaticArticleCss('.pseo-generated-content', { accent: accentColor, text: contentTextColor, headingFont: headingFontFamily })}
 </style>
 </head>
 <body>
@@ -923,6 +964,7 @@ ${renderFaqJsonLd(content.faq)}
   .pseo-resource-cta-button { display: inline-block; padding: 0.3rem 0.85rem; margin: 0 0.15rem; border-radius: 999px; border: 1.5px solid #27272a; color: #27272a; font-weight: 600; font-size: 0.9em; text-decoration: none; cursor: pointer; transition: background-color 0.2s ease, color 0.2s ease; }
   .pseo-resource-cta-button:hover { background-color: #27272a; color: #fff; }
   .pseo-meta { color: #64748b; font-size: 0.85rem; margin-bottom: 0.5rem; }
+${buildStaticArticleCss('.pseo-page', { accent: '#27272a', text: null, headingFont: null })}
 </style>
 </head>
 <body>
