@@ -303,7 +303,9 @@ export function decidePublishVerificationOutcome({ verify, expectedUrl, publishR
         published_at: nowIso,
         verified_at: nowIso,
         generation_status: 'live',
-        generation_error: null,
+        // A non-blocking issue the adapter reported (e.g. WordPress SEO
+        // metadata not saved) — shown on the live entry; null otherwise.
+        generation_error: publishResult.warning || null,
       },
     };
   }

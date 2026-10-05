@@ -945,11 +945,13 @@ test('wordpress/rank math: no SEO values at all — no updateMeta request is mad
   assert.equal(state.rankMathCalls.length, 0);
 });
 
-test('wordpress/rank math: updateMeta rejected (403) — the publish fails with a clear reason and keeps the post id/url', async () => {
+test('wordpress/rank math: updateMeta rejected (403) — the publish still succeeds (post is live) with a short warning', async () => {
   const { fetchImpl } = fakeWordpress({ rankMath: 'forbidden' });
   const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
 
-  assert.equal(result.success, false);
+  assert.equal(result.success, true);
+  assert.equal(result.warning, 'SEO metadata not saved (Rank Math: HTTP 403).');
+  assert.equal(result.seoMeta.status, 'failed');
   assert.equal(result.deploymentId, 209);
   assert.equal(result.url, 'https://myshop.example/x/');
   assert.match(result.message, /Rank Math SEO metadata .* was NOT saved/);
@@ -957,11 +959,12 @@ test('wordpress/rank math: updateMeta rejected (403) — the publish fails with 
   assert.match(result.message, /Re-publish to retry/);
 });
 
-test('wordpress/rank math: updateMeta network error — the publish fails, never throws', async () => {
+test('wordpress/rank math: updateMeta network error — the publish succeeds with a warning, never throws', async () => {
   const { fetchImpl } = fakeWordpress({ rankMath: 'network' });
   const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
 
-  assert.equal(result.success, false);
+  assert.equal(result.success, true);
+  assert.equal(result.warning, 'SEO metadata not saved (Rank Math: endpoint unreachable).');
   assert.match(result.message, /socket hang up/);
 });
 
@@ -975,7 +978,7 @@ test('wordpress/rank math: Rank Math not active (rest_no_route) — publish stil
   assert.equal(state.pageFetches.length, 0, 'no read-back when nothing was saved');
 });
 
-test('wordpress/rank math: WordPress returns no post id — the metadata cannot be saved, so the publish fails', async () => {
+test('wordpress/rank math: WordPress returns no post id — the metadata cannot be saved; the publish succeeds with a warning', async () => {
   const fetchImpl = async (url) => {
     if (url.includes('/posts?slug=')) return jsonRes(200, []);
     if (url.includes('/categories')) return jsonRes(200, [{ id: 3 }]);
@@ -983,7 +986,9 @@ test('wordpress/rank math: WordPress returns no post id — the metadata cannot 
   };
   const result = await deployToWordpressTarget({ target: rmTarget(), entry: { keyword: 'x' }, content: { ...SAMPLE_CONTENT, meta: RM_META }, fetchImpl });
 
-  assert.equal(result.success, false);
+  assert.equal(result.success, true);
+  assert.equal(result.url, 'https://myshop.example/x/');
+  assert.match(result.warning, /SEO metadata not saved/);
   assert.match(result.message, /no post ID/);
 });
 

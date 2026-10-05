@@ -235,7 +235,7 @@ async function saveRankMathMeta({ siteUrl, headers, postId, meta, fetchImpl }) {
       fetchImpl,
     }));
   } catch (err) {
-    return { status: 'failed', detail: `could not reach the Rank Math endpoint: ${err.message}` };
+    return { status: 'failed', detail: `could not reach the Rank Math endpoint: ${err.message}`, short: 'endpoint unreachable' };
   }
   if (res.ok) return { status: 'saved', detail: 'saved via rankmath/v1/updateMeta' };
 
@@ -248,7 +248,7 @@ async function saveRankMathMeta({ siteUrl, headers, postId, meta, fetchImpl }) {
   if (res.status === 404 && body?.code === 'rest_no_route') {
     return { status: 'skipped', detail: 'Rank Math REST endpoint not found on this site (Rank Math not active)' };
   }
-  return { status: 'failed', detail: `rankmath/v1/updateMeta returned HTTP ${res.status}${body?.message ? `: ${body.message}` : ''}` };
+  return { status: 'failed', detail: `rankmath/v1/updateMeta returned HTTP ${res.status}${body?.message ? `: ${body.message}` : ''}`, short: `HTTP ${res.status}` };
 }
 
 function decodeHtmlEntities(text) {
@@ -435,17 +435,19 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
     return { success: true, provider: 'wordpress', deploymentId: postId, url, filePath: null, message: postMessage };
   }
 
-  // Rank Math SEO metadata is part of the publish: a failed write fails the
-  // publish (the post itself is live — a retry updates it in place and
-  // re-sends the metadata) instead of silently leaving Rank Math's defaults.
+  // Rank Math SEO metadata never blocks the publish: the post itself is live,
+  // so a failed write (e.g. a security firewall blocking updateMeta) returns
+  // success with a short `warning`, which is shown on the live entry. A
+  // re-publish updates the post in place and re-sends the metadata.
   const fieldNames = Object.keys(rankMathMeta).join(', ');
   if (!postId) {
     return {
-      success: false,
+      success: true,
       provider: 'wordpress',
       deploymentId: null,
       url,
       filePath: null,
+      warning: 'SEO metadata not saved (Rank Math: no post ID returned).',
       message: `${postMessage} But WordPress returned no post ID, so the Rank Math SEO metadata (${fieldNames}) could not be saved.`,
     };
   }
@@ -453,11 +455,13 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
   console.log(`${LOG} rank math metadata — postId=${postId} status=${saved.status} fields=${fieldNames} (${saved.detail})`);
   if (saved.status === 'failed') {
     return {
-      success: false,
+      success: true,
       provider: 'wordpress',
       deploymentId: postId,
       url,
       filePath: null,
+      seoMeta: saved,
+      warning: `SEO metadata not saved (Rank Math: ${saved.short}).`,
       message: `${postMessage} Post ${postId} is published${url ? ` at ${url}` : ''}, but its Rank Math SEO metadata (${fieldNames}) was NOT saved — ${saved.detail}. Re-publish to retry.`,
     };
   }

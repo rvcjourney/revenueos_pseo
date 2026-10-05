@@ -206,6 +206,10 @@ function EntryRow({
       {entry.generation_status === 'failed' && entry.generation_error && (
         <p className="text-xs text-red-600 mt-2 break-words">{entry.generation_error}</p>
       )}
+      {/* Live, with a non-blocking publish warning (e.g. SEO metadata not saved). */}
+      {entry.generation_status === 'live' && entry.generation_error && (
+        <p className="text-xs text-amber-600 mt-2 break-words">{entry.generation_error}</p>
+      )}
       {/* 'committed' (ambiguous — timed out, inconclusive) and
           'verification_failed' (definitive — a reproduced 404/routing
           error) are worded distinctly so the user isn't left guessing which
