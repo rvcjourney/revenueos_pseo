@@ -363,6 +363,7 @@ export async function analyzeAndRunPseo({
   deploymentConfig,
   deploymentToken,
   wordCountTarget,
+  contentPreferences,
 }) {
   const res = await fetch('/api/pseo/analyze-and-run', {
     method: 'POST',
@@ -382,6 +383,8 @@ export async function analyzeAndRunPseo({
       // default behavior" convention applies exactly as it does for every
       // other optional field here.
       wordCountTarget: wordCountTarget || undefined,
+      // Page images — omitted when nothing was chosen (default behavior).
+      contentPreferences: contentPreferences || undefined,
     }),
   });
   const data = await res.json();

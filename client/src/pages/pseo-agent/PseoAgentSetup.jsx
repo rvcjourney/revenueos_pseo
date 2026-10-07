@@ -81,6 +81,20 @@ const WORD_COUNT_PRESETS = [
   { key: '1800-2500', label: '1,800–2,500', min: 1800, max: 2500 },
 ];
 
+// Page images. null (nothing chosen) = default behavior (no images); the
+// server re-validates (server/pseo/contentPreferences.js). Placement is
+// chosen by the pipeline, never by the user.
+const IMAGE_COUNT_OPTIONS = [
+  { count: 0, label: 'No images' },
+  { count: 1, label: '1 image' },
+  { count: 2, label: '2 images' },
+];
+
+function buildContentPreferences(imageCount) {
+  if (imageCount === null) return undefined;
+  return { images: imageCount === 0 ? { mode: 'none', count: 0 } : { mode: 'custom', count: imageCount } };
+}
+
 // Turns the selector's own UI state into either a validated { min, max }
 // target to send, or a validation error — `null` selection (no pill
 // chosen) is valid and means "use PSEO Agent's own default behavior,"
@@ -132,6 +146,7 @@ export default function PseoAgentSetup() {
   const [wordCountOption, setWordCountOption] = useState(null);
   const [customMinWords, setCustomMinWords] = useState('');
   const [customMaxWords, setCustomMaxWords] = useState('');
+  const [imageCount, setImageCount] = useState(null);
 
   const [hostingMethod, setHostingMethod] = useState('none');
   const [deployForms, setDeployForms] = useState(EMPTY_DEPLOYMENT_FORMS);
@@ -194,6 +209,7 @@ export default function PseoAgentSetup() {
         token: token.trim(),
         pagesToGenerate,
         wordCountTarget,
+        contentPreferences: buildContentPreferences(imageCount),
         ...deploymentFields,
       });
       if (!result?.project?.id) throw new Error('Analysis started but no project was created — check the server logs.');
@@ -462,6 +478,32 @@ export default function PseoAgentSetup() {
                   {wordCountOption
                     ? 'A target range for each generated page — not an exact word-count promise.'
                     : `Defaults to a concise ~1,000–1,200 words per page. Maximum allowed: ${WORD_COUNT_ABSOLUTE_MAX.toLocaleString()} words.`}
+                </p>
+              </div>
+
+              <div className="border-t border-gray-100 pt-5">
+                <span className="block text-sm font-medium text-gray-700 mb-1.5">Images</span>
+                <div className="flex flex-wrap gap-2">
+                  {IMAGE_COUNT_OPTIONS.map((o) => (
+                    <button
+                      type="button"
+                      key={o.count}
+                      disabled={submitting}
+                      onClick={() => setImageCount(imageCount === o.count ? null : o.count)}
+                      className={`px-3 py-1.5 rounded-[6px] text-sm font-medium border transition-colors disabled:opacity-50 ${
+                        imageCount === o.count
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+                      }`}
+                    >
+                      {o.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-gray-400 mt-1.5">
+                  {imageCount
+                    ? 'Images are placed automatically where they fit the article best.'
+                    : 'Defaults to no images per page.'}
                 </p>
               </div>
 

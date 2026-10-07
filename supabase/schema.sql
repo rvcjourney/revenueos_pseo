@@ -381,3 +381,8 @@ create index if not exists lpb_pseo_contact_requests_created_at_idx on lpb_pseo_
 -- structured jsonb/status column in this file (application code is the
 -- single source of truth for validity, not the schema).
 alter table lpb_pseo_entries add column if not exists word_count_target jsonb;
+
+-- Content presentation preferences (page images): null = default behavior
+-- (no images). Validated by server/pseo/contentPreferences.js, e.g.
+-- {"images":{"mode":"none","count":0}} or {"images":{"mode":"custom","count":2}}.
+alter table lpb_projects add column if not exists content_preferences jsonb;

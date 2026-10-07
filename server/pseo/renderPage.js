@@ -2,6 +2,7 @@ import path from 'node:path';
 import { toTitleCase } from './staticPageRenderer.js';
 import { resolveColorExpr } from './themeResolution.js';
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
+import { placeImagesInSections } from './imagePlacement.js';
 
 // Re-exported for backward compatibility — this module's own tests
 // (renderPage.test.js) and any other existing importer keep working
@@ -813,7 +814,9 @@ ${backLinkTsx}${metaRowTsx}
   // section that looks like a redundant FAQ heading is dropped here rather
   // than rendered a second time.
   const FAQ_HEADING_RE = /frequently asked questions|^faqs?$/i;
-  const allSections = Array.isArray(content?.sections) ? content.sections : [];
+  // Generated page images (content.images) are placed before filtering, so
+  // their section indexes match what the image planner saw.
+  const allSections = placeImagesInSections(Array.isArray(content?.sections) ? content.sections : [], content?.images);
   // AI-written "References"/"Sources" sections are dropped too — the fixed
   // References section (content.references, below) is the only one rendered.
   const sections = allSections.filter((s) => !FAQ_HEADING_RE.test((s?.heading || '').trim()) && !isReferencesHeading(s?.heading));

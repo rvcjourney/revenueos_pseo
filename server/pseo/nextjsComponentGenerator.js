@@ -9,6 +9,7 @@
 // generated page never imports the site's components itself.
 
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
+import { placeImagesInSections } from './imagePlacement.js';
 import { toTitleCase } from './staticPageRenderer.js';
 
 const ROUTE_PREFIX = 'pseo';
@@ -209,7 +210,7 @@ function isSafeHref(href) {
 function buildBody({ content, entry, siteProfile }) {
   const meta = content?.meta || {};
   const title = toTitleCase(entry?.keyword) || meta.title || '';
-  const sections = (content?.sections || []).filter((s) => !isFaqHeading(s?.heading) && !isReferencesHeading(s?.heading));
+  const sections = placeImagesInSections(content?.sections || [], content?.images).filter((s) => !isFaqHeading(s?.heading) && !isReferencesHeading(s?.heading));
   const references = sanitizeReferences(content?.references);
   const faq = (content?.faq || []).filter((f) => f?.question && f?.answerHtml);
   const cta = content?.cta || {};

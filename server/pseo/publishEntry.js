@@ -13,6 +13,8 @@ import { getVerifiedSourceTarget, getVerifiedDeploymentTarget, publishViaTarget 
 import { deriveExpectedLiveUrl, verifyPageLive, verifyPageRemoved } from './liveCheck.js';
 import { isStopRequested } from './runCancellation.js';
 import { resolveWordCountTarget } from './wordCountTarget.js';
+import { resolveImageCount } from './contentPreferences.js';
+import { generatePageImages } from './pageImages.js';
 import { analyzePreviousPage, buildRegenerationRevisionNotes } from './regenerateAnalysis.js';
 import { removePageFromRepo } from './publishPage.js';
 import { removePageFromGithubTarget } from './publishers/githubTargetPublisher.js';
@@ -96,6 +98,9 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
   const siteProfile = await readSiteProfile(project);
   const wordCountTarget = resolveWordCountTarget(entry.word_count_target);
 
+  const imageCount = resolveImageCount(project);
+  console.log(`${logTag} image configuration — ${imageCount === null ? 'default (no images)' : imageCount === 0 ? 'none' : `${imageCount} image(s)`}`);
+
   if (!regenerate && entry.generated_content) {
     console.log(`${logTag} using saved content (no Claude calls) — entryId=${entry.id}`);
     // A plain, cheap Supabase read (no Claude) — added so the SEO Validation
@@ -107,10 +112,11 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     // seoValidation.js's entity-level checks that depend on it simply don't
     // run, same "where applicable" degradation as everywhere else.
     const companyData = await loadCompanyData(project.id);
+    const content = await reconcileSavedImages({ project, entry, content: entry.generated_content, imageCount, aiConfig, companyData, logTag });
     return {
       siteProfile,
       blueprint: entry.page_blueprint,
-      content: entry.generated_content,
+      content,
       usedSavedContent: true,
       companyDataText: companyData,
       knowledgeBase: null,
@@ -187,6 +193,14 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     content.references = [];
   }
 
+  // Page images — only when the project explicitly asks for them; runs
+  // after the article exists. Never fails generation (pageImages.js).
+  if (imageCount > 0) {
+    const { images, imageGeneration } = await generatePageImages({ project, entry, content, aiConfig, count: imageCount, companyContext: imageCompanyContext(companyDataText), logTag });
+    content.images = images;
+    content.imageGeneration = imageGeneration;
+  }
+
   const { error: saveError } = await supabase
     .from('lpb_pseo_entries')
     .update({ page_blueprint: blueprint, generated_content: content, last_edited_at: new Date().toISOString() })
@@ -201,6 +215,34 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
   }
 
   return { siteProfile, blueprint, content, usedSavedContent: false, companyDataText, knowledgeBase, wordCountTarget };
+}
+
+function imageCompanyContext(companyData) {
+  return String(companyData || '').replace(/\s+/g, ' ').trim().slice(0, 400) || null;
+}
+
+// Saved-content path (publish / Retry Page — never /rerender, which doesn't
+// come through here): brings the saved images in line with an EXPLICIT
+// project image setting. Fills images that are missing (also the retry path
+// after a failed/partial generation) and drops extras when the count was
+// lowered. Default (no setting) → saved content untouched. Saved back to
+// generated_content so re-render shows exactly what was published.
+async function reconcileSavedImages({ project, entry, content, imageCount, aiConfig, companyData, logTag }) {
+  if (imageCount === null || !content) return content;
+  const existing = Array.isArray(content.images) ? content.images : [];
+  if (existing.length === imageCount && (imageCount === 0 || content.imageGeneration?.status === 'complete' || !content.imageGeneration)) return content;
+  let next;
+  if (existing.length > imageCount) {
+    console.log(`${logTag} image count lowered to ${imageCount} — keeping ${imageCount} of ${existing.length} saved image(s)`);
+    next = { ...content, images: existing.slice(0, imageCount), imageGeneration: { ...(content.imageGeneration || {}), requested: imageCount, generated: imageCount, status: 'complete', updatedAt: new Date().toISOString() } };
+  } else {
+    console.log(`${logTag} saved content has ${existing.length} of ${imageCount} image(s) — generating the missing one(s)`);
+    const { images, imageGeneration } = await generatePageImages({ project, entry, content, aiConfig, count: imageCount, companyContext: imageCompanyContext(companyData), existing, logTag });
+    next = { ...content, images, imageGeneration };
+  }
+  const { error } = await supabase.from('lpb_pseo_entries').update({ generated_content: next }).eq('id', entry.id);
+  if (error) console.error(`${logTag} saving reconciled images failed:`, error);
+  return next;
 }
 
 // Fetches every OTHER published/scheduled entry for this project, shaped for

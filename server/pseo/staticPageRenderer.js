@@ -29,6 +29,7 @@
 
 import { sanitizeCapturedHtml } from './websiteSnapshot.js';
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
+import { placeImagesInSections } from './imagePlacement.js';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -404,7 +405,7 @@ export function renderContentBodyHtml(content = {}) {
   // value here also stops showing it the next time this page is
   // re-rendered/republished.
   const leadHtml = '';
-  const sectionsHtml = filterFaqLikeSections(content.sections)
+  const sectionsHtml = filterFaqLikeSections(placeImagesInSections(content.sections, content.images))
     .map((s) => {
       const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
       return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${applyBodyFontSize(stripStatMarkers(s.bodyHtml || ''))}\n</section>`;
@@ -590,7 +591,7 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
   const fileSlug = slugifyForFile(entry?.keyword || title);
   const canonicalTag = canonicalUrl ? `<link rel="canonical" href="${escapeHtml(canonicalUrl)}" />` : '';
 
-  const sectionsHtml = filterFaqLikeSections(content.sections)
+  const sectionsHtml = filterFaqLikeSections(placeImagesInSections(content.sections, content.images))
     .map((s) => {
       const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
       return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${stripStatMarkers(s.bodyHtml || '')}\n</section>`;

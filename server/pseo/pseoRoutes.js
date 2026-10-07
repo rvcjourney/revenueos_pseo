@@ -18,6 +18,7 @@ import { deployViaVpsService, checkLive } from '../lib/deploy.js';
 import { runExclusiveForProject } from '../lib/githubSync.js';
 import { getContentForEntry, publishEntry, publishViaConnectedTargets, loadCompanyData, buildAiConfig, deletePseoEntry } from './publishEntry.js';
 import { validateWordCountTarget, ABSOLUTE_MAX_WORDS } from './wordCountTarget.js';
+import { validateContentPreferences } from './contentPreferences.js';
 import { AI_MODELS, AI_PROVIDERS, validateProviderModel } from '../lib/aiProvider.js';
 import { runScheduledPublishes } from './scheduler.js';
 import { isAdminUser } from '../lib/admin.js';
@@ -285,6 +286,38 @@ router.patch('/projects/:id/ai-config', async (req, res) => {
 
   console.log(`[pseo:ai-config] updated — projectId=${id} aiProvider=${aiProvider} aiModel=${aiModel || '(default)'}`);
   res.json({ project });
+});
+
+// Saves a validated contentPreferences value on the project. Returns
+// { ok } or { ok: false, missingColumn } when the
+// lpb_projects.content_preferences migration hasn't been applied yet.
+async function saveContentPreferences(projectId, userId, value) {
+  const { data, error } = await supabase
+    .from('lpb_projects')
+    .update({ content_preferences: value })
+    .eq('id', projectId)
+    .eq('user_id', userId)
+    .select('id')
+    .maybeSingle();
+  if (error) {
+    const missingColumn = error.code === 'PGRST204' || error.code === '42703' || /content_preferences/.test(error.message || '');
+    console.error(`[pseo:content-preferences] save failed — projectId=${projectId}${missingColumn ? ' (column missing: apply supabase/schema.sql)' : ''}:`, error.message);
+    return { ok: false, missingColumn, notFound: false };
+  }
+  return { ok: Boolean(data), missingColumn: false, notFound: !data };
+}
+
+// PATCH /api/pseo/projects/:id/content-preferences — body { contentPreferences }
+// (null clears it back to default behavior). Applies to pages generated or
+// published after the change; re-render never generates images.
+router.patch('/projects/:id/content-preferences', async (req, res) => {
+  const result = validateContentPreferences(req.body?.contentPreferences ?? null);
+  if (!result.valid) return res.status(400).json({ error: `contentPreferences: ${result.error}` });
+  const saved = await saveContentPreferences(req.params.id, req.user.id, result.value);
+  if (saved.missingColumn) return res.status(500).json({ error: 'Image settings need a database update (lpb_projects.content_preferences) — apply supabase/schema.sql.' });
+  if (!saved.ok) return res.status(404).json({ error: 'project not found' });
+  console.log(`[pseo:content-preferences] updated — projectId=${req.params.id} value=${JSON.stringify(result.value)}`);
+  res.json({ contentPreferences: result.value });
 });
 
 // POST /api/pseo/plans — body { projectId }
@@ -2583,6 +2616,7 @@ router.post('/analyze-and-run', async (req, res) => {
     aiModel,
     resourcePageUrl,
     wordCountTarget,
+    contentPreferences,
   } = req.body || {};
   if (!websiteUrl) return res.status(400).json({ error: 'websiteUrl is required' });
   const methodError = validatePublishMethod(method);
@@ -2594,6 +2628,11 @@ router.post('/analyze-and-run', async (req, res) => {
   // valid and means every entry this run creates keeps the original default
   // behavior; an explicitly-provided but malformed value is rejected
   // outright rather than silently clamped/ignored.
+  const contentPreferencesResult = validateContentPreferences(contentPreferences ?? null);
+  if (!contentPreferencesResult.valid) {
+    return res.status(400).json({ error: `contentPreferences: ${contentPreferencesResult.error}`, stage: 'content-preferences' });
+  }
+
   let validatedWordCountTarget = null;
   if (wordCountTarget != null) {
     const wctResult = validateWordCountTarget(wordCountTarget);
@@ -2724,6 +2763,19 @@ router.post('/analyze-and-run', async (req, res) => {
   }
   console.log(`[pseo:analyze-and-run] project created — projectId=${project.id}`);
 
+  // Content preferences (page images) — saved separately so a database
+  // without the content_preferences column yet still creates the project.
+  const preferenceWarnings = [];
+  if (contentPreferencesResult.value) {
+    const saved = await saveContentPreferences(project.id, req.user.id, contentPreferencesResult.value);
+    if (saved.ok) {
+      project.content_preferences = contentPreferencesResult.value;
+      console.log(`[pseo:analyze-and-run] image configuration saved — ${JSON.stringify(contentPreferencesResult.value)}`);
+    } else {
+      preferenceWarnings.push('Image settings were not saved (database update pending) — pages will be generated without images.');
+    }
+  }
+
   // --- Step 3: save the already-verified target against this project. This
   // re-verifies (cheap, read-only) rather than trusting the check above
   // blindly across the time it took to create the project — negligible cost
@@ -2836,7 +2888,7 @@ router.post('/analyze-and-run', async (req, res) => {
       project,
       publishTarget: serializePublishTarget(saveResult.target),
       deploymentTarget: serializePublishTarget(deploymentTargetResult),
-      warnings: [...snapshotWarnings, ...deployWarnings],
+      warnings: [...snapshotWarnings, ...deployWarnings, ...preferenceWarnings],
     });
   }
 
@@ -2847,7 +2899,7 @@ router.post('/analyze-and-run', async (req, res) => {
       project,
       publishTarget: serializePublishTarget(saveResult.target),
       deploymentTarget: serializePublishTarget(deploymentTargetResult),
-      warnings: [...snapshotWarnings, ...deployWarnings],
+      warnings: [...snapshotWarnings, ...deployWarnings, ...preferenceWarnings],
     });
   }
 
@@ -2898,7 +2950,7 @@ router.post('/analyze-and-run', async (req, res) => {
     plan,
     entries: insertedEntries,
     inputAnalysis,
-    warnings: [...snapshotWarnings, ...deployWarnings],
+    warnings: [...snapshotWarnings, ...deployWarnings, ...preferenceWarnings],
   });
 });
 
