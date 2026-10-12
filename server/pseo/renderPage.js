@@ -3,6 +3,7 @@ import { toTitleCase } from './staticPageRenderer.js';
 import { resolveColorExpr } from './themeResolution.js';
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
+import { isDefaultPresentation, hasSidebar, buildTocNavHtml, buildCtaCardHtml, buildFloatingCtaHtml, buildLayoutCss } from './pageLayout.js';
 
 // Re-exported for backward compatibility — this module's own tests
 // (renderPage.test.js) and any other existing importer keep working
@@ -966,11 +967,43 @@ ${ctaDownloadTsx}        </section>`;
     .filter(Boolean)
     .join('\n');
 
-  const mainTsx = `      <main className="pseo-content" style=${containerStyleTsx}>
+  let mainTsx = `      <main className="pseo-content" style=${containerStyleTsx}>
 ${heroTsx}
 
 ${tocTsx}${tocTsx ? '\n\n' : ''}${sectionsTsx}${sectionsTsx ? '\n\n' : ''}${faqTsx}${faqTsx ? '\n\n' : ''}${conclusionTsx}${conclusionTsx ? '\n\n' : ''}${referencesTsx}${referencesTsx ? '\n\n' : ''}${resourceCtaTsx}${resourceCtaTsx ? '\n\n' : ''}${ctaTsx}
       </main>`;
+
+  // Content preferences (TOC / CTA placement) — content.presentation is
+  // resolved per publish (pageLayout.js); default keeps mainTsx above as-is.
+  const presentation = content?.presentation || null;
+  if (!isDefaultPresentation(presentation)) {
+    const interactive = presentation.ctaMode === 'interactive';
+    const sidebar = hasSidebar(presentation);
+    const ctaForCards = { ...cta, primaryActionPath };
+    const html = (value, className) => `        <div${className ? ` className="${className}"` : ''} dangerouslySetInnerHTML={{ __html: ${jsExpr(value)} }} />`;
+    let endCtaTsx = ctaTsx;
+    if (presentation.cta === 'sidebar') endCtaTsx = '';
+    else if (presentation.cta === 'floating') endCtaTsx = interactive ? html(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', includeBody: false, buttonLabel: ctaLabel })) : '';
+    else if (interactive) endCtaTsx = html(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', buttonLabel: ctaLabel }));
+    const articleTsx = [sidebar || presentation.toc === 'none' ? '' : tocTsx, sectionsTsx, faqTsx, conclusionTsx, referencesTsx, resourceCtaTsx, endCtaTsx].filter(Boolean).join('\n\n');
+    const asideHtml = sidebar ? buildTocNavHtml(tocEntries) + (presentation.cta === 'sidebar' ? buildCtaCardHtml(ctaForCards, { interactive, buttonLabel: ctaLabel }) : '') : '';
+    const bodyTsx = sidebar
+      ? `        <div className="pseo-layout-shell"><div className="pseo-layout pseo-layout--${presentation.toc === 'right' ? 'right' : 'left'}">
+        <aside className="pseo-aside" dangerouslySetInnerHTML={{ __html: ${jsExpr(asideHtml)} }} />
+        <div className="pseo-main">
+${articleTsx}
+        </div></div></div>`
+      : articleTsx;
+    const accent = siteProfile?.designProfile?.colors?.primary || '#27272a';
+    const layoutCss = `${sidebar ? '.pseo-content:has(.pseo-layout){max-width:1200px !important}\n' : ''}${buildLayoutCss('.pseo-content', { accent })}`;
+    const floatingTsx = presentation.cta === 'floating' ? `\n${html(buildFloatingCtaHtml(ctaForCards, ctaLabel))}` : '';
+    mainTsx = `      <main className="pseo-content" style=${containerStyleTsx}>
+        <style dangerouslySetInnerHTML={{ __html: ${jsExpr(layoutCss)} }} />
+${heroTsx}
+
+${bodyTsx}${floatingTsx}
+      </main>`;
+  }
 
   // <Helmet> stays a sibling ahead of <Layout>, not nested inside it — since
   // HelmetProvider is already at the site's app root, Helmet works from

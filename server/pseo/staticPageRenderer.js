@@ -30,6 +30,7 @@
 import { sanitizeCapturedHtml } from './websiteSnapshot.js';
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
+import { isDefaultPresentation, hasSidebar, makeHeadingIdFactory, buildTocNavHtml, buildCtaCardHtml, buildFloatingCtaHtml, wrapWithSidebar, buildLayoutCss } from './pageLayout.js';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -426,7 +427,54 @@ export function renderContentBodyHtml(content = {}) {
   // belt-and-suspenders layer (covers anything applyBodyFontSize() didn't
   // touch, e.g. FAQ answer <p>s not routed through it) — never the sole
   // mechanism, since it alone can lose to a more specific theme selector.
-  return `<div style="${PSEO_CONTENT_INLINE_STYLE}">\n${body}\n</div>`;
+  // WordPress has no TOC by default, so only a sidebar or an interactive CTA
+  // changes this output; everything else keeps the existing body as-is.
+  const presentation = content.presentation || null;
+  if (isDefaultPresentation(presentation) || (!hasSidebar(presentation) && presentation.ctaMode !== 'interactive')) {
+    return `<div style="${PSEO_CONTENT_INLINE_STYLE}">\n${body}\n</div>`;
+  }
+  return renderWordpressPresentation(content, presentation);
+}
+
+// WordPress body with a TOC/CTA layout. WordPress only owns the post body
+// (the theme owns everything around it), so the layout is self-contained:
+// one root element, a scoped style block with !important and a reset for
+// theme wrappers that would break position:sticky — applied only on pages
+// containing this root (pageLayout.js buildLayoutCss hardened mode). The
+// floating CTA is never requested here: contentPreferences.js blocks it for
+// WordPress and resolvePresentation() downgrades it.
+const WP_ROOT_ID = 'pseo-wp-root';
+function renderWordpressPresentation(content, presentation) {
+  const interactive = presentation.ctaMode === 'interactive';
+  const sidebar = hasSidebar(presentation);
+  const nextId = makeHeadingIdFactory();
+  const tocEntries = [];
+  const sectionsHtml = filterFaqLikeSections(placeImagesInSections(content.sections, content.images))
+    .map((s) => {
+      const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
+      const id = nextId(s.heading);
+      if (level === 'h2') tocEntries.push({ id, text: s.heading });
+      return `<section class="pseo-section">\n<${level} id="${escapeHtml(id)}">${escapeHtml(s.heading)}</${level}>\n${applyBodyFontSize(stripStatMarkers(s.bodyHtml || ''))}\n</section>`;
+    })
+    .join('\n');
+  let endCta = buildCtaHtml(content.cta);
+  if (presentation.cta === 'sidebar') endCta = '';
+  else if (interactive) endCta = buildCtaCardHtml(content.cta, { interactive, className: 'pseo-cta-interactive' });
+  const articleBody = [
+    sectionsHtml,
+    renderFaqHtml(content.faq),
+    buildConclusionHtml(content.conclusion),
+    renderReferencesHtml(content.references),
+    buildResourceCtaHtml(content.resourceCta),
+    endCta,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  const inner = sidebar
+    ? wrapWithSidebar(presentation.toc, buildTocNavHtml(tocEntries) + (presentation.cta === 'sidebar' ? buildCtaCardHtml(content.cta, { interactive }) : ''), articleBody)
+    : articleBody;
+  const css = buildLayoutCss(`#${WP_ROOT_ID}`, { hardened: true });
+  return `<div id="${WP_ROOT_ID}" style="${PSEO_CONTENT_INLINE_STYLE}">\n<style>${css}</style>\n${inner}\n</div>`;
 }
 
 // siteProfile.externalChrome is only usable when there's at least a header,
@@ -591,14 +639,14 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
   const fileSlug = slugifyForFile(entry?.keyword || title);
   const canonicalTag = canonicalUrl ? `<link rel="canonical" href="${escapeHtml(canonicalUrl)}" />` : '';
 
-  const sectionsHtml = filterFaqLikeSections(placeImagesInSections(content.sections, content.images))
+  let sectionsHtml = filterFaqLikeSections(placeImagesInSections(content.sections, content.images))
     .map((s) => {
       const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
       return `<section class="pseo-section">\n<${level}>${escapeHtml(s.heading)}</${level}>\n${stripStatMarkers(s.bodyHtml || '')}\n</section>`;
     })
     .join('\n');
 
-  const ctaHtml = content.cta
+  let ctaHtml = content.cta
     ? `
     <section class="pseo-cta">
       ${content.cta.headline ? `<h2>${escapeHtml(content.cta.headline)}</h2>` : ''}
@@ -611,14 +659,54 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
   // — one final section, after FAQ, immediately before the CTA above.
   // Reuses buildConclusionHtml() rather than a third hand-copied version of
   // the same markup (renderContentBodyHtml() above already uses it too).
-  const conclusionHtml = buildConclusionHtml(content.conclusion);
+  let conclusionHtml = buildConclusionHtml(content.conclusion);
 
   // Resource-Based CTA feature, Phase 2 — placed between the conclusion and
   // the existing company/contact CTA in BOTH templates below (the
   // chrome-wrapped branch and the fallback-generic branch both reuse this
   // one value, same as ctaHtml/conclusionHtml above).
-  const resourceCtaHtml = buildResourceCtaHtml(content.resourceCta);
-  const referencesHtml = renderReferencesHtml(content.references);
+  let resourceCtaHtml = buildResourceCtaHtml(content.resourceCta);
+  let referencesHtml = renderReferencesHtml(content.references);
+  let faqHtml = renderFaqHtml(content.faq);
+
+  // Content preferences (TOC / CTA placement) — content.presentation is
+  // resolved per publish by publishEntry.js (pageLayout.js). Default keeps
+  // every piece above exactly as it was.
+  const presentation = content.presentation || null;
+  let floatingCtaHtml = '';
+  let presentationCss = () => '';
+  if (!isDefaultPresentation(presentation)) {
+    const interactive = presentation.ctaMode === 'interactive';
+    const sidebar = hasSidebar(presentation);
+    let articleSections = sectionsHtml;
+    const tocEntries = [];
+    if (sidebar) {
+      const nextId = makeHeadingIdFactory();
+      articleSections = filterFaqLikeSections(placeImagesInSections(content.sections, content.images))
+        .map((s) => {
+          const level = ['h2', 'h3', 'h4'].includes(s.level) ? s.level : 'h2';
+          const id = nextId(s.heading);
+          if (level === 'h2') tocEntries.push({ id, text: s.heading });
+          return `<section class="pseo-section">\n<${level} id="${escapeHtml(id)}">${escapeHtml(s.heading)}</${level}>\n${stripStatMarkers(s.bodyHtml || '')}\n</section>`;
+        })
+        .join('\n');
+    }
+    let endCta = ctaHtml;
+    if (presentation.cta === 'sidebar') endCta = '';
+    else if (presentation.cta === 'floating') endCta = interactive ? buildCtaCardHtml(content.cta, { interactive, className: 'pseo-cta-interactive', includeBody: false }) : '';
+    else if (interactive) endCta = buildCtaCardHtml(content.cta, { interactive, className: 'pseo-cta-interactive' });
+    if (presentation.cta === 'floating') floatingCtaHtml = buildFloatingCtaHtml(content.cta);
+    const articleBody = [articleSections, faqHtml, conclusionHtml, referencesHtml, resourceCtaHtml, endCta].filter(Boolean).join('\n');
+    if (sidebar) {
+      const aside = buildTocNavHtml(tocEntries) + (presentation.cta === 'sidebar' ? buildCtaCardHtml(content.cta, { interactive }) : '');
+      sectionsHtml = wrapWithSidebar(presentation.toc, aside, articleBody);
+    } else {
+      sectionsHtml = articleBody;
+    }
+    faqHtml = conclusionHtml = referencesHtml = resourceCtaHtml = ctaHtml = '';
+    presentationCss = (scope, accent) =>
+      `\n${sidebar ? `  ${scope}:has(.pseo-layout) { max-width: 1200px; }\n` : ''}${buildLayoutCss(scope, { accent })}`;
+  }
 
   const publishedAt = new Date().toISOString();
   const articleJsonLd = {
@@ -847,7 +935,7 @@ ${stylesheetLinks}
   .pseo-generated-content select,
   .pseo-generated-content textarea,
   .pseo-generated-content button { font: inherit; }
-${buildStaticArticleCss('.pseo-generated-content', { accent: accentColor, text: contentTextColor, headingFont: headingFontFamily })}
+${buildStaticArticleCss('.pseo-generated-content', { accent: accentColor, text: contentTextColor, headingFont: headingFontFamily })}${presentationCss('.pseo-generated-content', accentColor)}
 </style>
 </head>
 <body>
@@ -857,12 +945,12 @@ ${headerHtml}
     <h1>${escapeHtml(h1Title)}</h1>
   </div>
   ${sectionsHtml}
-  ${renderFaqHtml(content.faq)}
+  ${faqHtml}
   ${conclusionHtml}
   ${referencesHtml}
   ${resourceCtaHtml}
   ${ctaHtml}
-</main>
+</main>${floatingCtaHtml}
 ${footerHtml}
 </body>
 </html>`;
@@ -965,7 +1053,7 @@ ${renderFaqJsonLd(content.faq)}
   .pseo-resource-cta-button { display: inline-block; padding: 0.3rem 0.85rem; margin: 0 0.15rem; border-radius: 999px; border: 1.5px solid #27272a; color: #27272a; font-weight: 600; font-size: 0.9em; text-decoration: none; cursor: pointer; transition: background-color 0.2s ease, color 0.2s ease; }
   .pseo-resource-cta-button:hover { background-color: #27272a; color: #fff; }
   .pseo-meta { color: #64748b; font-size: 0.85rem; margin-bottom: 0.5rem; }
-${buildStaticArticleCss('.pseo-page', { accent: '#27272a', text: null, headingFont: null })}
+${buildStaticArticleCss('.pseo-page', { accent: '#27272a', text: null, headingFont: null })}${presentationCss('.pseo-page', '#27272a')}
 </style>
 </head>
 <body>
@@ -975,12 +1063,12 @@ ${buildStaticArticleCss('.pseo-page', { accent: '#27272a', text: null, headingFo
     <h1>${escapeHtml(h1Title)}</h1>
   </div>
   ${sectionsHtml}
-  ${renderFaqHtml(content.faq)}
+  ${faqHtml}
   ${conclusionHtml}
   ${referencesHtml}
   ${resourceCtaHtml}
   ${ctaHtml}
-</main>
+</main>${floatingCtaHtml}
 </body>
 </html>`;
 

@@ -9,6 +9,7 @@ import PseoAgentSetup from './pages/PseoAgentSetup.jsx';
 import PseoAgentSelectWebsite from './pages/PseoAgentSelectWebsite.jsx';
 import PseoAgentAddPages from './pages/PseoAgentAddPages.jsx';
 import PseoAgentReview from './pages/PseoAgentReview.jsx';
+import PseoAgentPreferences from './pages/PseoAgentPreferences.jsx';
 import PseoAgentRun from './pages/PseoAgentRun.jsx';
 import PseoAgentConnections from './pages/PseoAgentConnections.jsx';
 import PseoAgentPublishedPages from './pages/PseoAgentPublishedPages.jsx';
@@ -84,6 +85,14 @@ export default function App() {
           element={
             <RequireAuth>
               <PseoAgentAddPages />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/projects/:id/preferences"
+          element={
+            <RequireAuth>
+              <PseoAgentPreferences />
             </RequireAuth>
           }
         />

@@ -100,7 +100,21 @@ export function resolveSlots(sections, plannerItems, count) {
       slots.push({ ...f, fromPlanner: false, plan: null });
     }
   }
-  return slots.sort((a, b) => a.sectionIndex - b.sectionIndex);
+  // Still short (more images requested than sections can take): a second
+  // image in the same section, at a paragraph at least 2 away from the
+  // first, longest sections first. Never two images at the same point.
+  if (slots.length < count) {
+    const bySize = [...candidates].sort((a, b) => b.paragraphs - a.paragraphs);
+    for (const c of bySize) {
+      for (let p = c.paragraphs; p >= c.minParagraph && slots.length < count; p--) {
+        const sameSection = slots.filter((x) => x.sectionIndex === c.sectionIndex);
+        if (sameSection.some((x) => Math.abs(x.afterParagraph - p) < 2)) continue;
+        slots.push({ sectionIndex: c.sectionIndex, sectionHeading: c.heading, afterParagraph: p, fromPlanner: false, plan: null });
+      }
+      if (slots.length >= count) break;
+    }
+  }
+  return slots.sort((a, b) => a.sectionIndex - b.sectionIndex || a.afterParagraph - b.afterParagraph);
 }
 
 function escapeAttr(value) {

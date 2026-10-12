@@ -112,6 +112,29 @@ export async function fetchPublishTargets(projectId) {
   return data;
 }
 
+// Content Preferences page — saved preferences plus what the project's
+// verified publishing method supports ({ contentPreferences, publishMethod,
+// capabilities }).
+export async function fetchContentPreferences(projectId) {
+  const res = await fetch(`${API_BASE}/api/pseo/projects/${encodeURIComponent(projectId)}/content-preferences`, { headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load content preferences');
+  return data;
+}
+
+// Saves preferences (null = all defaults). Validated and capability-checked
+// server-side; never starts generation.
+export async function saveContentPreferences(projectId, contentPreferences) {
+  const res = await fetch(`${API_BASE}/api/pseo/projects/${encodeURIComponent(projectId)}/content-preferences`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ contentPreferences }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to save content preferences');
+  return data;
+}
+
 // Connects (or replaces) a project's publishing target for any supported
 // method (github/vercel/vps/wordpress) — verifies before saving; the
 // credential is never returned back to any client once saved.

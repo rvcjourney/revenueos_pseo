@@ -36,9 +36,75 @@ function paragraphTexts(html) {
   return out;
 }
 
-// Rules shared by the planner prompt and the deterministic fallback prompt.
-const VISUAL_RULES =
-  'Clean, modern B2B editorial illustration or photograph-style scene; one clear focal point; restrained palette; 16:9 landscape. The image must contain no text, letters, numbers, labels, logos, watermarks, charts with values, dashboards or UI screenshots, and no identifiable real people or brands; avoid generic stock-photo office scenes and people posing.';
+// Approved image strategy (manager requirement + the approved prompt):
+//  - image 1 = the keyword / industry ANCHOR: a premium editorial image that
+//    immediately communicates the primary keyword, industry and business
+//    context;
+//  - images 2-4 = CONCEPT images: a key process, framework or takeaway from
+//    the section they sit in, told through engaging visual storytelling
+//    (never a text-heavy flowchart or stock-style picture).
+// The planner only chooses placements and describes each scene; the final
+// Gemini prompt is assembled here from these fixed templates, so every image
+// carries the same quality and safety rules.
+const SHARED_STYLE = `Style:
+premium B2B editorial photography mixed with sophisticated commercial
+illustration, realistic materials, cinematic but professional lighting,
+modern industrial environment, high-end corporate design, intelligent and
+credible rather than flashy.
+
+Composition:
+wide horizontal 16:9 composition, strong visual focal point, clean
+negative space, suitable for placement inside a professional B2B blog.`;
+
+const NO_TEXT_OR_BRANDS =
+  'All screens, panels and surfaces must be free of text, numbers and brand emblems; vehicles, machines and products must be generic designs without real brand grilles, logos or badges.';
+
+export function buildAnchorImagePrompt({ keyword, industry, scene }) {
+  const sector = industry || 'the relevant industry';
+  return `Create a premium editorial B2B marketing image for an article about
+"${keyword}".
+
+Show ${scene || `a modern, real ${sector} environment that immediately communicates "${keyword}"`}.
+Include a small group of professional B2B decision-makers or specialists
+engaged with the work in that environment where it fits naturally.
+
+Subtly communicate the business context of the article through elegant data
+points, connection lines or interface-style visual elements integrated
+naturally into the scene.
+
+The ${sector} must be immediately recognizable.
+
+${SHARED_STYLE}
+
+Avoid:
+generic office scenes, handshake imagery, generic businessmen,
+generic laptops, stock-photo aesthetics, excessive holograms,
+futuristic sci-fi interfaces, cartoon characters, fake logos,
+watermarks, readable text and unnecessary decorative elements.
+
+${NO_TEXT_OR_BRANDS}`;
+}
+
+export function buildConceptImagePrompt({ title, heading, industry, concept, scene }) {
+  const sector = industry || 'the relevant industry';
+  return `Create a premium editorial B2B visual for the article "${title}" that
+explains this idea from the section "${heading}": ${concept || heading}.
+
+Show ${scene || `a realistic ${sector} business scene that makes this idea tangible`}.
+Tell the idea through engaging visual storytelling in a realistic ${sector}
+business context: real environments, relevant people, objects and subtle
+data or interface elements, rather than a diagram.
+
+${SHARED_STYLE}
+
+Avoid:
+text-heavy flowcharts, boxes-and-arrows diagrams, generic stock imagery,
+plain factory photos, handshake imagery, generic businessmen, generic laptops,
+cartoon characters, excessive holograms, fake statistics, fake logos,
+watermarks, readable text and unnecessary decorative elements.
+
+${NO_TEXT_OR_BRANDS}`;
+}
 
 export function buildPlannerPrompt({ entry, content, companyName, companyContext, count }) {
   const sections = Array.isArray(content?.sections) ? content.sections : [];
@@ -51,7 +117,7 @@ export function buildPlannerPrompt({ entry, content, companyName, companyContext
       return `[${c.sectionIndex}] ${c.level.toUpperCase()} "${c.heading}" — image allowed after paragraph ${c.minParagraph}..${c.paragraphs}\n${paras}`;
     })
     .join('\n');
-  return `You are the art director for a B2B article. Choose exactly ${count} place(s) in the article where an image genuinely helps the reader, and write each image's generation prompt and alt text.
+  return `You are the art director for a B2B article. Plan exactly ${count} image(s) for it.
 
 Article keyword: "${entry?.keyword || ''}"
 H1: "${content?.meta?.title || entry?.keyword || ''}"
@@ -60,66 +126,97 @@ Company: ${companyName || 'not specified'}${companyContext ? ` — ${companyCont
 Sections you may use (index, heading, paragraphs; an image is inserted AFTER the chosen complete paragraph):
 ${outline}
 
-Placement rules: pick the sections where a visual best explains the idea (a problem, a process, a comparison, the setting), not simply the first ones. Use ${count > 1 ? 'different sections that are not next to each other' : 'one section'}. Only use the indexes and paragraph ranges listed above.
-Each prompt (60-110 words) must visually communicate that section's specific idea for this company's audience. ${VISUAL_RULES}
-Alt text: under 125 characters, describes what the image shows and how it relates to the section; no keyword stuffing, no numbers or claims.
+Roles:
+- Image 1 has role "anchor": the keyword/industry image. Place it early in the article (in the first third, after the answer-first lead). Its scene must immediately communicate the primary keyword, the industry and the business context.
+${count > 1 ? `- Images 2-${count} have role "concept": each visualizes a key process, framework or takeaway from the section it sits in, through engaging visual storytelling (real environments, relevant people, subtle data/interface elements). Never a text-heavy flowchart, a plain factory photo or generic stock imagery.
+- Use different sections, spread across the article; avoid adjacent sections where possible.
+` : ''}Only use the indexes and paragraph ranges listed above.
+
+For every image give:
+- "scene": 30-70 words describing what the image shows (people, setting, objects, mood), with no text, numbers, logos or brand names in it;
+- "concept": for concept images, the idea from the section it explains (one sentence);
+- "alt": under 125 characters, describing what the image shows and how it relates to the article; no keyword stuffing, no numbers or claims.
+Also give "industry": the industry/sector of this article in 1-4 words.
 
 Return ONLY JSON:
-{"images":[{"sectionIndex":<number>,"afterParagraph":<number>,"purpose":"<why this image belongs here>","prompt":"...","alt":"..."}]}`;
+{"industry":"...","images":[{"role":"anchor|concept","sectionIndex":<number>,"afterParagraph":<number>,"purpose":"<why this image belongs here>","concept":"...","scene":"...","alt":"..."}]}`;
 }
 
-function parsePlannerJson(text) {
+export function parsePlannerJson(text) {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start === -1 || end <= start) throw new Error('planner response had no JSON object');
   const parsed = JSON.parse(text.slice(start, end + 1));
   if (!Array.isArray(parsed?.images)) throw new Error('planner response has no images array');
-  return parsed.images.map((i) => ({
+  const industry = String(parsed.industry || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const items = parsed.images.map((i) => ({
+    role: i?.role === 'anchor' ? 'anchor' : 'concept',
     sectionIndex: Number(i?.sectionIndex),
     afterParagraph: Number(i?.afterParagraph),
     purpose: String(i?.purpose || '').trim().slice(0, 300),
-    prompt: String(i?.prompt || '').trim().slice(0, 1500),
+    concept: String(i?.concept || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+    scene: String(i?.scene || '').replace(/\s+/g, ' ').trim().slice(0, 700),
     alt: String(i?.alt || '').replace(/\s+/g, ' ').trim().slice(0, 140),
   }));
+  return { industry, items };
 }
 
-// Deterministic prompt/alt for a slot the planner did not cover.
-function fallbackPlan(content, entry, section) {
-  const topic = content?.meta?.title || entry?.keyword || 'the article topic';
-  const heading = section?.heading || topic;
-  const text = htmlToText(section?.bodyHtml).slice(0, 300);
+// Final prompt/alt/purpose for one slot. The earliest image is always the
+// anchor; the planner's scene is used when it planned that slot.
+function finalizeSlot({ slot, role, content, entry, industry, sections }) {
+  const keyword = entry?.keyword || content?.meta?.title || 'the article topic';
+  const title = content?.meta?.title || keyword;
+  const section = sections[slot.sectionIndex];
+  const heading = section?.heading || title;
+  const plan = slot.plan && slot.plan.role === role ? slot.plan : null;
+  if (role === 'anchor') {
+    return {
+      role,
+      purpose: plan?.purpose || `Establish the topic and industry of "${keyword}"`,
+      prompt: buildAnchorImagePrompt({ keyword, industry, scene: plan?.scene }),
+      alt: (plan?.alt || `${industry ? `${industry} ` : ''}business setting illustrating ${keyword}`).slice(0, 125),
+    };
+  }
+  const concept = plan?.concept || htmlToText(section?.bodyHtml).slice(0, 220) || heading;
   return {
-    purpose: `Illustrate "${heading}"`,
-    prompt: `Editorial illustration for an article about ${topic}, visualizing the section "${heading}": ${text} ${VISUAL_RULES}`,
-    alt: `Illustration for ${heading}`.slice(0, 125),
+    role,
+    purpose: plan?.purpose || `Visualize the key idea of "${heading}"`,
+    prompt: buildConceptImagePrompt({ title, heading, industry, concept, scene: plan?.scene }),
+    alt: (plan?.alt || `Visual explaining ${heading}`).slice(0, 125),
   };
 }
 
 // Returns resolved slots (exactly `count` when the article has room), each
-// with purpose/prompt/alt — from the planner where valid, else fallback.
-export async function planImages({ entry, content, aiConfig, companyName, companyContext, count, logTag = LOG, deps = {} }) {
+// with role/purpose/prompt/alt. Planner failure → deterministic placement
+// and template prompts, never a failed article.
+export async function planImages({ entry, content, aiConfig, companyName, companyContext, count, logTag = LOG, deps = {}, hasAnchor = false }) {
   const sections = Array.isArray(content?.sections) ? content.sections : [];
   let plannerItems = [];
+  let industry = '';
   try {
     const text = await (deps.generateText || generateText)({
       prompt: buildPlannerPrompt({ entry, content, companyName, companyContext, count }),
-      maxTokens: 1500,
+      maxTokens: 1800,
       provider: aiConfig?.provider,
       model: aiConfig?.model,
       stage: 'image-planning',
     });
-    plannerItems = parsePlannerJson(text).filter((i) => i.prompt && i.alt);
+    ({ industry, items: plannerItems } = parsePlannerJson(text));
+    plannerItems = plannerItems.filter((i) => i.scene && i.alt);
+    // Anchor first so it gets the earliest valid placement.
+    plannerItems.sort((a, b) => (a.role === 'anchor' ? -1 : 0) - (b.role === 'anchor' ? -1 : 0));
   } catch (err) {
-    console.warn(`${logTag} image planner failed — using deterministic placement: ${err.message}`);
+    console.warn(`${logTag} image planner failed — using deterministic placement and template prompts: ${err.message}`);
   }
-  const slots = resolveSlots(sections, plannerItems, count).map((slot) => ({
+  const resolved = resolveSlots(sections, plannerItems, count);
+  const slots = resolved.map((slot, index) => ({
     sectionIndex: slot.sectionIndex,
     sectionHeading: slot.sectionHeading,
     afterParagraph: slot.afterParagraph,
     placementSource: slot.fromPlanner ? 'planner' : 'fallback',
-    ...(slot.plan ? { purpose: slot.plan.purpose, prompt: slot.plan.prompt, alt: slot.plan.alt } : fallbackPlan(content, entry, sections[slot.sectionIndex])),
+    ...finalizeSlot({ slot, role: index === 0 && !hasAnchor ? 'anchor' : 'concept', content, entry, industry, sections }),
   }));
-  console.log(`${logTag} image planner result — requested=${count} planned=${slots.length} ${slots.map((s) => `[#${s.sectionIndex} "${s.sectionHeading}" after p${s.afterParagraph} ${s.placementSource}]`).join(' ')}`);
+  console.log(`${logTag} image planner result — requested=${count} planned=${slots.length} industry="${industry || 'n/a'}" ${slots.map((s) => `[${s.role} #${s.sectionIndex} "${s.sectionHeading}" after p${s.afterParagraph} ${s.placementSource}]`).join(' ')}`);
   return slots;
 }
 
@@ -164,7 +261,7 @@ export async function generatePageImages({ project, entry, content, aiConfig, co
     console.warn(`${logTag} no section can take an image (needs a complete paragraph outside lists/tables) — skipping`);
     return { images: kept, imageGeneration: status(kept, ['no suitable section for an image']) };
   }
-  const slots =await planImages({ entry, content: planningContent, aiConfig, companyName: project?.company_name, companyContext, count: needed, logTag, deps });
+  const slots = await planImages({ entry, content: planningContent, aiConfig, companyName: project?.company_name, companyContext, count: needed, logTag, deps, hasAnchor: kept.length > 0 });
 
   const ai = deps.generateImage ? null : createGeminiClient();
   const makeImage = deps.generateImage || ((req) => generateOneImage(ai, req));
@@ -172,6 +269,11 @@ export async function generatePageImages({ project, entry, content, aiConfig, co
   const slug = slugifyForFile(entry?.keyword || content?.meta?.title || 'page');
   const images = [...kept];
   const errors = [];
+  if (slots.length < needed) {
+    const msg = `only ${slots.length} suitable place(s) in this article for ${needed} requested image(s)`;
+    errors.push(msg);
+    console.warn(`${logTag} ${msg}`);
+  }
   for (const slot of slots) {
     const started = Date.now();
     console.log(`${logTag} image generation started — section #${slot.sectionIndex} "${slot.sectionHeading}" model=${GEMINI_MODEL}`);
@@ -194,6 +296,7 @@ export async function generatePageImages({ project, entry, content, aiConfig, co
         sectionHeading: slot.sectionHeading,
         afterParagraph: slot.afterParagraph,
         placementSource: slot.placementSource,
+        role: slot.role,
         purpose: slot.purpose,
         prompt: slot.prompt,
         alt: slot.alt,

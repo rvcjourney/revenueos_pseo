@@ -10,6 +10,7 @@
 
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
+import { isDefaultPresentation, hasSidebar, buildTocNavHtml, buildCtaCardHtml, buildFloatingCtaHtml, buildLayoutCss } from './pageLayout.js';
 import { toTitleCase } from './staticPageRenderer.js';
 
 const ROUTE_PREFIX = 'pseo';
@@ -258,6 +259,7 @@ function buildBody({ content, entry, siteProfile }) {
   }
 
   // "On this page" — only useful with more than one top-level section.
+  const headerEnd = lines.length;
   if (tocEntries.length > 1) {
     lines.push(`<nav className="pseo-toc" aria-label="On this page">`);
     lines.push(`  <p className="pseo-toc-title">{"On this page"}</p>`);
@@ -266,6 +268,7 @@ function buildBody({ content, entry, siteProfile }) {
     lines.push(`  </ul>`);
     lines.push(`</nav>`);
   }
+  const tocEnd = lines.length;
   lines.push(...sectionLines);
 
   if (faq.length) {
@@ -313,12 +316,44 @@ function buildBody({ content, entry, siteProfile }) {
   // CTA — content.cta is { headline, bodyHtml, primaryActionPath, downloadOffer }.
   const ctaPath = typeof cta.primaryActionPath === 'string' ? cta.primaryActionPath.trim() : '';
   const href = ctaPath.startsWith('/') && !ctaPath.startsWith('//') && ctaPath !== '/' ? ctaPath : '/contact';
+  const ctaStart = lines.length;
   lines.push(`<section className="pseo-cta" aria-label="Call to action">`);
   lines.push(`  <h2>{${j(cta.headline || 'Ready to get started?')}}</h2>`);
   if (cta.bodyHtml) lines.push(`  ${html('div', cta.bodyHtml)}`);
   lines.push(`  <a className="pseo-cta-button" href={${j(href)}}>{"Get Started"}</a>`);
   if (cta.downloadOffer) lines.push(`  <p className="pseo-cta-download">{${j(cta.downloadOffer)}}</p>`);
   lines.push(`</section>`);
+
+  // Content preferences (TOC / CTA placement) — content.presentation is
+  // resolved per publish (pageLayout.js); default returns the lines above.
+  const presentation = content?.presentation || null;
+  if (!isDefaultPresentation(presentation)) {
+    const interactive = presentation.ctaMode === 'interactive';
+    const sidebar = hasSidebar(presentation);
+    const ctaForCards = { ...cta, primaryActionPath: href };
+    const raw = (value, className) => `<div${className ? ` className="${className}"` : ''} dangerouslySetInnerHTML={{ __html: ${j(value)} }} />`;
+    const header = lines.slice(0, headerEnd);
+    const tocLines = sidebar || presentation.toc === 'none' ? [] : lines.slice(headerEnd, tocEnd);
+    const middle = lines.slice(tocEnd, ctaStart);
+    let ctaLines = lines.slice(ctaStart);
+    if (presentation.cta === 'sidebar') ctaLines = [];
+    else if (presentation.cta === 'floating') ctaLines = interactive ? [raw(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', includeBody: false, buttonLabel: 'Get Started' }))] : [];
+    else if (interactive) ctaLines = [raw(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', buttonLabel: 'Get Started' }))];
+    const article = [...tocLines, ...middle, ...ctaLines];
+    const accent = resolveNextjsDesign(siteProfile)?.accentColor || '#27272a';
+    const css = `${sidebar ? '.pseo-page:has(.pseo-layout){max-width:1200px !important}\n' : ''}${buildLayoutCss('.pseo-page', { accent })}`;
+    const out = [`<style dangerouslySetInnerHTML={{ __html: ${j(css)} }} />`, ...header];
+    if (sidebar) {
+      const asideHtml = buildTocNavHtml(tocEntries) + (presentation.cta === 'sidebar' ? buildCtaCardHtml(ctaForCards, { interactive, buttonLabel: 'Get Started' }) : '');
+      out.push(`<div className="pseo-layout-shell"><div className="pseo-layout pseo-layout--${presentation.toc === 'right' ? 'right' : 'left'}">`);
+      out.push(`<aside className="pseo-aside" dangerouslySetInnerHTML={{ __html: ${j(asideHtml)} }} />`);
+      out.push(`<div className="pseo-main">`, ...article, `</div></div></div>`);
+    } else {
+      out.push(...article);
+    }
+    if (presentation.cta === 'floating') out.push(raw(buildFloatingCtaHtml(ctaForCards, 'Get Started')));
+    return out.map((l) => `      ${l}`).join('\n');
+  }
 
   return lines.map((l) => `      ${l}`).join('\n');
 }

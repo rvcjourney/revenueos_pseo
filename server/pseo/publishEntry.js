@@ -13,8 +13,10 @@ import { getVerifiedSourceTarget, getVerifiedDeploymentTarget, publishViaTarget 
 import { deriveExpectedLiveUrl, verifyPageLive, verifyPageRemoved } from './liveCheck.js';
 import { isStopRequested } from './runCancellation.js';
 import { resolveWordCountTarget } from './wordCountTarget.js';
-import { resolveImageCount } from './contentPreferences.js';
+import { resolveImageCount, readContentPreferences } from './contentPreferences.js';
 import { generatePageImages } from './pageImages.js';
+import { generateInteractiveCta } from './interactiveCta.js';
+import { resolvePresentation, isDefaultPresentation } from './pageLayout.js';
 import { analyzePreviousPage, buildRegenerationRevisionNotes } from './regenerateAnalysis.js';
 import { removePageFromRepo } from './publishPage.js';
 import { removePageFromGithubTarget } from './publishers/githubTargetPublisher.js';
@@ -96,7 +98,7 @@ export function buildAiConfig(project) {
 export async function getContentForEntry({ project, entry, regenerate, logTag, revisionNotes, shouldStop = () => isStopRequested(project.id) }) {
   const aiConfig = buildAiConfig(project);
   const siteProfile = await readSiteProfile(project);
-  const wordCountTarget = resolveWordCountTarget(entry.word_count_target);
+  const wordCountTarget = resolveWordCountTarget(effectiveWordCountTarget(entry, project));
 
   const imageCount = resolveImageCount(project);
   console.log(`${logTag} image configuration — ${imageCount === null ? 'default (no images)' : imageCount === 0 ? 'none' : `${imageCount} image(s)`}`);
@@ -112,7 +114,8 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     // seoValidation.js's entity-level checks that depend on it simply don't
     // run, same "where applicable" degradation as everywhere else.
     const companyData = await loadCompanyData(project.id);
-    const content = await reconcileSavedImages({ project, entry, content: entry.generated_content, imageCount, aiConfig, companyData, logTag });
+    const withImages = await reconcileSavedImages({ project, entry, content: entry.generated_content, imageCount, aiConfig, companyData, logTag });
+    const content = await reconcileSavedInteractiveCta({ project, entry, content: withImages, siteProfile, aiConfig, companyData, logTag });
     return {
       siteProfile,
       blueprint: entry.page_blueprint,
@@ -201,6 +204,12 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     content.imageGeneration = imageGeneration;
   }
 
+  // Interactive AI CTA — only when explicitly chosen; questions use only the
+  // verified company context and real site pages (interactiveCta.js).
+  if (readContentPreferences(project)?.cta?.mode === 'interactive' && content.cta) {
+    content.cta.interactive = await generateInteractiveCta({ entry, content, siteProfile, companyContext: companyDataText, aiConfig, logTag });
+  }
+
   const { error: saveError } = await supabase
     .from('lpb_pseo_entries')
     .update({ page_blueprint: blueprint, generated_content: content, last_edited_at: new Date().toISOString() })
@@ -215,6 +224,25 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
   }
 
   return { siteProfile, blueprint, content, usedSavedContent: false, companyDataText, knowledgeBase, wordCountTarget };
+}
+
+// Word count: the page's own value (set at planning/review time) wins;
+// otherwise the project's saved content preference; otherwise the default.
+// Both go through the same wordCountTarget.js resolution.
+export function effectiveWordCountTarget(entry, project) {
+  return entry?.word_count_target ?? readContentPreferences(project)?.wordCountTarget ?? null;
+}
+
+// Saved-content path: an explicitly requested interactive CTA that this
+// page doesn't have yet is generated once and saved (re-render never comes
+// through here). No setting / standard → content untouched.
+async function reconcileSavedInteractiveCta({ project, entry, content, siteProfile, aiConfig, companyData, logTag }) {
+  if (readContentPreferences(project)?.cta?.mode !== 'interactive' || !content?.cta || content.cta.interactive !== undefined) return content;
+  const interactive = await generateInteractiveCta({ entry, content, siteProfile, companyContext: companyData, aiConfig, logTag });
+  const next = { ...content, cta: { ...content.cta, interactive } };
+  const { error } = await supabase.from('lpb_pseo_entries').update({ generated_content: next }).eq('id', entry.id);
+  if (error) console.error(`${logTag} saving interactive CTA failed:`, error);
+  return next;
 }
 
 function imageCompanyContext(companyData) {
@@ -584,11 +612,20 @@ export async function publishViaConnectedTargets({ project, entry, content, blue
   const sourceTarget = await getVerifiedSourceTarget(project.id);
   const deploymentTarget = project.source_url ? await getVerifiedDeploymentTarget(project.id) : null;
 
+  // Content preferences (TOC / CTA placement), resolved against the
+  // authoritative publishing method for THIS publish and handed to the
+  // renderers on the content object (never saved). Default → content as-is.
+  const method = deploymentTarget?.method || sourceTarget?.method || null;
+  const presentation = resolvePresentation(project, method, content);
+  for (const note of presentation.notes) console.log(`${logTag} presentation — ${note}`);
+  const renderContent = isDefaultPresentation(presentation) ? content : { ...content, presentation };
+  if (renderContent !== content) console.log(`${logTag} presentation — method=${method} toc=${presentation.toc} cta=${presentation.cta} mode=${presentation.ctaMode}`);
+
   if (deploymentTarget) {
-    return publishToDeploymentTarget({ sourceTarget, deploymentTarget, project, entry, content, blueprint, siteProfile, logTag });
+    return publishToDeploymentTarget({ sourceTarget, deploymentTarget, project, entry, content: renderContent, blueprint, siteProfile, logTag });
   }
   if (sourceTarget) {
-    return publishToVerifiedTarget({ target: sourceTarget, project, entry, content, blueprint, siteProfile, logTag });
+    return publishToVerifiedTarget({ target: sourceTarget, project, entry, content: renderContent, blueprint, siteProfile, logTag });
   }
   return null;
 }
@@ -662,7 +699,7 @@ export async function publishEntry({ project, entry, regenerate, logTag, feedbac
     const analysisSiteProfile = await readSiteProfile(project);
     const analysisCompanyData = await loadCompanyData(project.id);
     const analysisExistingPages = await fetchExistingPublishedPages(project.id, entry.id);
-    const analysisWordCountTarget = resolveWordCountTarget(entry.word_count_target);
+    const analysisWordCountTarget = resolveWordCountTarget(effectiveWordCountTarget(entry, project));
     const { automaticNotes } = analyzePreviousPage({
       entry,
       project,

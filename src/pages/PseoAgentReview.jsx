@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useParams, useLocation, useNavigate } from 'react-router-dom';
-import { Loader2, CheckSquare, Square, Pencil, Trash2, Plus, ChevronDown, ChevronRight, ListChecks } from 'lucide-react';
+import { useParams, useLocation, useNavigate, Link } from 'react-router-dom';
+import { Loader2, CheckSquare, Square, Pencil, Trash2, Plus, ChevronDown, ChevronRight, ListChecks, ArrowLeft } from 'lucide-react';
 import { fetchProjects, fetchPseoPlans, updatePseoEntry, addPseoEntry, removePseoEntry, finalizeKeywordsPseo } from '../api.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../components/ui/Card.jsx';
@@ -9,6 +9,7 @@ import Button from '../components/ui/Button.jsx';
 import Badge from '../components/ui/Badge.jsx';
 import Skeleton from '../components/ui/Skeleton.jsx';
 import Alert, { InlineError } from '../components/ui/Alert.jsx';
+import { readSavedSelection, writeSavedSelection } from '../lib/contentPreferences.js';
 
 // The MANDATORY keyword-review gate — no page is ever generated or
 // published without the user explicitly finalizing a keyword list here
@@ -128,6 +129,14 @@ const INPUT_TYPE_LABEL = {
   problem_solution_question: 'Problem / Question / Intent',
 };
 
+function sessionStorageOrNull() {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function PseoAgentReview() {
   const { id: projectId } = useParams();
   const location = useLocation();
@@ -137,7 +146,13 @@ export default function PseoAgentReview() {
   const [plan, setPlan] = useState(location.state?.plan || null);
   const [entries, setEntries] = useState(location.state?.entries || null); // null = still loading
   const [inputAnalysis] = useState(location.state?.inputAnalysis || null);
-  const [selectedIds, setSelectedIds] = useState(() => new Set((location.state?.entries || []).map((e) => e.id)));
+  // Selection survives going back to Content Preferences and returning
+  // (sessionStorage, per plan); defaults to every candidate.
+  const [selectedIds, setSelectedIds] = useState(() => {
+    const ids = (location.state?.entries || []).map((e) => e.id);
+    const saved = location.state?.plan ? readSavedSelection(sessionStorageOrNull(), location.state.plan.id, ids) : null;
+    return new Set(saved || ids);
+  });
   const [loadError, setLoadError] = useState('');
 
   const [savingId, setSavingId] = useState(null);
@@ -174,7 +189,8 @@ export default function PseoAgentReview() {
         }
         setPlan(reviewPlan);
         setEntries(reviewPlan.entries);
-        setSelectedIds(new Set(reviewPlan.entries.map((e) => e.id)));
+        const ids = reviewPlan.entries.map((e) => e.id);
+        setSelectedIds(new Set(readSavedSelection(sessionStorageOrNull(), reviewPlan.id, ids) || ids));
       } catch (err) {
         if (!cancelled) setLoadError(err.message);
       }
@@ -183,6 +199,10 @@ export default function PseoAgentReview() {
       cancelled = true;
     };
   }, [projectId, entries]);
+
+  useEffect(() => {
+    if (plan?.id && entries) writeSavedSelection(sessionStorageOrNull(), plan.id, selectedIds);
+  }, [plan, entries, selectedIds]);
 
   function toggleSelected(entryId) {
     setSelectedIds((prev) => {
@@ -303,6 +323,11 @@ export default function PseoAgentReview() {
               <h1 className="text-xl font-bold text-gray-900 tracking-tight">Review Keywords</h1>
             </div>
             {companyName && <p className="text-sm text-gray-500 mb-1 pl-10">{companyName}</p>}
+            <p className="text-xs mb-2 pl-10">
+              <Link to={`/projects/${projectId}/preferences`} state={location.state} className="inline-flex items-center gap-1 text-accent hover:text-accent-hover font-medium">
+                <ArrowLeft className="w-3.5 h-3.5" /> Content preferences
+              </Link>
+            </p>
             {inputAnalysis?.type && (
               <p className="text-xs text-gray-400 mb-3 pl-10">
                 Input type: <span className="font-medium text-gray-600">{INPUT_TYPE_LABEL[inputAnalysis.type] || inputAnalysis.type}</span>

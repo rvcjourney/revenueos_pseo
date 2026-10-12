@@ -18,7 +18,7 @@ import { deployViaVpsService, checkLive } from '../lib/deploy.js';
 import { runExclusiveForProject } from '../lib/githubSync.js';
 import { getContentForEntry, publishEntry, publishViaConnectedTargets, loadCompanyData, buildAiConfig, deletePseoEntry } from './publishEntry.js';
 import { validateWordCountTarget, ABSOLUTE_MAX_WORDS } from './wordCountTarget.js';
-import { validateContentPreferences } from './contentPreferences.js';
+import { validateContentPreferences, readContentPreferences, presentationCapabilities, checkPreferencesSupported } from './contentPreferences.js';
 import { AI_MODELS, AI_PROVIDERS, validateProviderModel } from '../lib/aiProvider.js';
 import { runScheduledPublishes } from './scheduler.js';
 import { isAdminUser } from '../lib/admin.js';
@@ -31,6 +31,8 @@ import {
   verifyTargetCredentials,
   SUPPORTED_METHODS,
   DEPLOYMENT_METHODS,
+  getVerifiedSourceTarget,
+  getVerifiedDeploymentTarget,
 } from './publishTargets.js';
 // startAutoRun() (plans a fresh calendar AND runs it, fire-and-forget, in one
 // step) is no longer called from this file — POST /analyze-and-run now stops
@@ -307,18 +309,54 @@ async function saveContentPreferences(projectId, userId, value) {
   return { ok: Boolean(data), missingColumn: false, notFound: !data };
 }
 
-// PATCH /api/pseo/projects/:id/content-preferences — body { contentPreferences }
-// (null clears it back to default behavior). Applies to pages generated or
-// published after the change; re-render never generates images.
-router.patch('/projects/:id/content-preferences', async (req, res) => {
+// The project's authoritative publishing method — the verified deployment
+// target (vercel/vps/wordpress) when one is connected, else the verified
+// source target (github) — same precedence as publishViaConnectedTargets().
+async function resolvePublishMethod(project) {
+  const deployment = project.source_url ? await getVerifiedDeploymentTarget(project.id) : null;
+  if (deployment) return deployment.method;
+  return (await getVerifiedSourceTarget(project.id))?.method || null;
+}
+
+// GET /api/pseo/projects/:id/content-preferences — the saved preferences
+// plus what the project's publishing method supports (drives which options
+// the Content Preferences page enables).
+router.get('/projects/:id/content-preferences', async (req, res) => {
+  const { data: project, error } = await supabase.from('lpb_projects').select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
+  if (error || !project) return res.status(404).json({ error: 'project not found' });
+  const method = await resolvePublishMethod(project);
+  res.json({ contentPreferences: readContentPreferences(project), publishMethod: method, capabilities: presentationCapabilities(method) });
+});
+
+// PUT /api/pseo/projects/:id/content-preferences — body { contentPreferences }
+// (null/"default" values keep existing behavior). Validated, checked against
+// the publishing method's capabilities (never trusting the UI), saved on the
+// project, and the word count is applied to this project's pages that have
+// not started yet. Never starts generation — only finalize-keywords does.
+async function handleSaveContentPreferences(req, res) {
   const result = validateContentPreferences(req.body?.contentPreferences ?? null);
   if (!result.valid) return res.status(400).json({ error: `contentPreferences: ${result.error}` });
-  const saved = await saveContentPreferences(req.params.id, req.user.id, result.value);
-  if (saved.missingColumn) return res.status(500).json({ error: 'Image settings need a database update (lpb_projects.content_preferences) — apply supabase/schema.sql.' });
+  const { data: project, error } = await supabase.from('lpb_projects').select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
+  if (error || !project) return res.status(404).json({ error: 'project not found' });
+  const method = await resolvePublishMethod(project);
+  const unsupported = checkPreferencesSupported(result.value, method);
+  if (unsupported) return res.status(400).json({ error: unsupported });
+  const saved = await saveContentPreferences(project.id, req.user.id, result.value);
+  if (saved.missingColumn) return res.status(500).json({ error: 'Content preferences need a database update (lpb_projects.content_preferences) — apply supabase/schema.sql.' });
   if (!saved.ok) return res.status(404).json({ error: 'project not found' });
-  console.log(`[pseo:content-preferences] updated — projectId=${req.params.id} value=${JSON.stringify(result.value)}`);
-  res.json({ contentPreferences: result.value });
-});
+  const wordCountTarget = result.value?.wordCountTarget ?? null;
+  const { error: wcError } = await supabase
+    .from('lpb_pseo_entries')
+    .update({ word_count_target: wordCountTarget })
+    .eq('project_id', project.id)
+    .eq('user_id', req.user.id)
+    .eq('generation_status', 'idle');
+  if (wcError) console.error('[pseo:content-preferences] applying word count to unstarted pages failed:', wcError.message);
+  console.log(`[pseo:content-preferences] saved — projectId=${project.id} method=${method || 'none'} value=${JSON.stringify(result.value)}`);
+  res.json({ contentPreferences: result.value, publishMethod: method, capabilities: presentationCapabilities(method) });
+}
+router.put('/projects/:id/content-preferences', handleSaveContentPreferences);
+router.patch('/projects/:id/content-preferences', handleSaveContentPreferences);
 
 // POST /api/pseo/plans — body { projectId }
 // Generates the next monthly PSEO plan for a project: pulls stored company

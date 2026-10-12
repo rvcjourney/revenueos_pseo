@@ -1,44 +1,147 @@
+import { validateWordCountTarget } from './wordCountTarget.js';
+
 // Per-project content presentation preferences (lpb_projects.content_preferences,
-// jsonb, nullable). Same contract as wordCountTarget.js: absent/null means
-// "keep the existing default behavior"; an explicit value is validated
-// strictly and rejected (never clamped) when malformed.
+// jsonb, nullable). Same contract as wordCountTarget.js: absent/null/"default"
+// means "keep the existing production behavior" for that setting; an explicit
+// value is validated strictly and rejected (never clamped) when malformed.
 //
-// Shape (only `images` exists today):
-//   { images: { mode: 'none', count: 0 } }
-//   { images: { mode: 'custom', count: 1 | 2 } }
-// No `images` key → default behavior (no images, exactly as before).
+// Shape (every key optional):
+//   {
+//     images: { mode: 'default' | 'none' | 'custom', count?: 1..4 },
+//     toc:    { placement: 'default' | 'left' | 'right' | 'none' },
+//     cta:    { placement: 'default' | 'end' | 'sidebar' | 'floating',
+//               mode: 'default' | 'standard' | 'interactive' },
+//     wordCountTarget: { min, max } | null      // wordCountTarget.js rules
+//   }
+// Older stored values ({ images: { mode: 'none', count: 0 } } /
+// { images: { mode: 'custom', count: 1|2 } }) remain valid.
 
-export const MAX_PAGE_IMAGES = 2;
+export const MAX_PAGE_IMAGES = 4;
+export const TOC_PLACEMENTS = ['default', 'left', 'right', 'none'];
+export const CTA_PLACEMENTS = ['default', 'end', 'sidebar', 'floating'];
+export const CTA_MODES = ['default', 'standard', 'interactive'];
+const TOP_LEVEL_KEYS = ['images', 'toc', 'cta', 'wordCountTarget'];
 
-export function validateContentPreferences(input) {
-  if (input === undefined || input === null) return { valid: true, value: null };
-  if (typeof input !== 'object' || Array.isArray(input)) return { valid: false, error: 'must be an object' };
-  const unknown = Object.keys(input).filter((k) => k !== 'images');
-  if (unknown.length) return { valid: false, error: `unknown field(s): ${unknown.join(', ')}` };
-  if (input.images === undefined || input.images === null) return { valid: true, value: null };
+function onlyKeys(obj, allowed, label) {
+  const extra = Object.keys(obj).filter((k) => !allowed.includes(k));
+  return extra.length ? `${label} has unknown field(s): ${extra.join(', ')}` : null;
+}
 
-  const images = input.images;
-  if (typeof images !== 'object' || Array.isArray(images)) return { valid: false, error: 'images must be an object' };
-  const extra = Object.keys(images).filter((k) => k !== 'mode' && k !== 'count');
-  if (extra.length) return { valid: false, error: `images has unknown field(s): ${extra.join(', ')}` };
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function validateImages(images) {
+  if (!isPlainObject(images)) return { error: 'images must be an object' };
+  const extra = onlyKeys(images, ['mode', 'count'], 'images');
+  if (extra) return { error: extra };
   const { mode, count } = images;
-  if (!Number.isInteger(count)) return { valid: false, error: 'images.count must be an integer' };
+  if (mode === 'default') {
+    if (count !== undefined && count !== null) return { error: 'images.count must be omitted when images.mode is "default"' };
+    return { value: null };
+  }
+  if (!Number.isInteger(count)) return { error: 'images.count must be an integer' };
   if (mode === 'none') {
-    if (count !== 0) return { valid: false, error: 'images.count must be 0 when images.mode is "none"' };
-    return { valid: true, value: { images: { mode: 'none', count: 0 } } };
+    if (count !== 0) return { error: 'images.count must be 0 when images.mode is "none"' };
+    return { value: { mode: 'none', count: 0 } };
   }
   if (mode === 'custom') {
-    if (count < 1 || count > MAX_PAGE_IMAGES) return { valid: false, error: `images.count must be between 1 and ${MAX_PAGE_IMAGES} when images.mode is "custom"` };
-    return { valid: true, value: { images: { mode: 'custom', count } } };
+    if (count < 1 || count > MAX_PAGE_IMAGES) return { error: `images.count must be between 1 and ${MAX_PAGE_IMAGES} when images.mode is "custom"` };
+    return { value: { mode: 'custom', count } };
   }
-  return { valid: false, error: 'images.mode must be "none" or "custom"' };
+  return { error: 'images.mode must be "default", "none" or "custom"' };
+}
+
+function validateChoice(obj, label, key, allowed) {
+  if (!isPlainObject(obj)) return { error: `${label} must be an object` };
+  const value = obj[key] ?? 'default';
+  if (!allowed.includes(value)) return { error: `${label}.${key} must be one of: ${allowed.join(', ')}` };
+  return { value };
+}
+
+// Returns { valid, value } where value is the normalized object with every
+// "default" dropped (null when nothing explicit remains), or { valid:false, error }.
+export function validateContentPreferences(input) {
+  if (input === undefined || input === null) return { valid: true, value: null };
+  if (!isPlainObject(input)) return { valid: false, error: 'must be an object' };
+  const extra = onlyKeys(input, TOP_LEVEL_KEYS, 'contentPreferences');
+  if (extra) return { valid: false, error: extra };
+  const out = {};
+
+  if (input.images !== undefined && input.images !== null) {
+    const r = validateImages(input.images);
+    if (r.error) return { valid: false, error: r.error };
+    if (r.value) out.images = r.value;
+  }
+  if (input.toc !== undefined && input.toc !== null) {
+    const bad = onlyKeys(input.toc, ['placement'], 'toc');
+    if (isPlainObject(input.toc) && bad) return { valid: false, error: bad };
+    const r = validateChoice(input.toc, 'toc', 'placement', TOC_PLACEMENTS);
+    if (r.error) return { valid: false, error: r.error };
+    if (r.value !== 'default') out.toc = { placement: r.value };
+  }
+  if (input.cta !== undefined && input.cta !== null) {
+    const bad = isPlainObject(input.cta) && onlyKeys(input.cta, ['placement', 'mode'], 'cta');
+    if (bad) return { valid: false, error: bad };
+    const p = validateChoice(input.cta, 'cta', 'placement', CTA_PLACEMENTS);
+    if (p.error) return { valid: false, error: p.error };
+    const m = validateChoice(input.cta, 'cta', 'mode', CTA_MODES);
+    if (m.error) return { valid: false, error: m.error };
+    const cta = {};
+    if (p.value !== 'default') cta.placement = p.value;
+    if (m.value !== 'default') cta.mode = m.value;
+    if (Object.keys(cta).length) out.cta = cta;
+  }
+  if (input.wordCountTarget !== undefined && input.wordCountTarget !== null) {
+    const r = validateWordCountTarget(input.wordCountTarget);
+    if (!r.valid) return { valid: false, error: `wordCountTarget: ${r.error}` };
+    out.wordCountTarget = r.value ?? input.wordCountTarget;
+  }
+  return { valid: true, value: Object.keys(out).length ? out : null };
+}
+
+// Stored value → normalized object (or null). A stored value that no longer
+// validates is treated as unset rather than breaking generation.
+export function readContentPreferences(project) {
+  const r = validateContentPreferences(project?.content_preferences ?? null);
+  return r.valid ? r.value : null;
 }
 
 // How many images a page of this project should have, or null when the
-// project never chose (default behavior). A stored value that no longer
-// validates is treated as unset rather than breaking generation.
+// project never chose (default behavior: no images).
 export function resolveImageCount(project) {
-  const result = validateContentPreferences(project?.content_preferences ?? null);
-  if (!result.valid || !result.value) return null;
-  return result.value.images.count;
+  const prefs = readContentPreferences(project);
+  return prefs?.images ? prefs.images.count : null;
+}
+
+// ---- Publishing-method capability rules (enforced server-side) ----
+//
+// `method` is the project's authoritative publishing method — the verified
+// DEPLOYMENT target's method when one is connected, else the verified
+// SOURCE target's ('github'). WordPress only controls the post body inside
+// the theme: the sidebar TOC/CTA are rendered with a self-contained,
+// hardened layout (pageLayout.js), but a viewport-fixed floating CTA is not
+// reliable inside theme wrappers (and conflicts with site-wide floating
+// buttons), so it is blocked there. Every other method supports everything.
+export function presentationCapabilities(method) {
+  const wordpress = method === 'wordpress';
+  return {
+    method: method || null,
+    toc: { default: true, left: true, right: true, none: true },
+    ctaPlacement: { default: true, end: true, sidebar: true, floating: !wordpress },
+    ctaMode: { default: true, standard: true, interactive: true },
+    reasons: wordpress ? { floating: 'WordPress themes control fixed positioning around the post body, so a floating CTA is not reliable there. Use the sidebar or end-of-article placement.' } : {},
+  };
+}
+
+// Returns null when every explicit choice is supported by `method`, else a
+// user-facing error naming the unsupported option.
+export function checkPreferencesSupported(prefs, method) {
+  if (!prefs) return null;
+  const caps = presentationCapabilities(method);
+  if (prefs.toc && !caps.toc[prefs.toc.placement]) return `TOC placement "${prefs.toc.placement}" is not supported for ${method}.`;
+  if (prefs.cta?.placement && !caps.ctaPlacement[prefs.cta.placement]) {
+    return caps.reasons[prefs.cta.placement] || `CTA placement "${prefs.cta.placement}" is not supported for ${method}.`;
+  }
+  return null;
 }

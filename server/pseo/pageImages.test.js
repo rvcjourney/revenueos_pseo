@@ -36,13 +36,13 @@ const figures = (html) => (html.match(/<figure class=\\?"pseo-figure/g) || []).l
 
 // ---- configuration ----
 
-test('contentPreferences: null/absent = default; none/custom 1-2 valid; everything else rejected', () => {
+test('contentPreferences: null/absent = default; none/custom 1-4 valid; everything else rejected', () => {
   assert.deepEqual(validateContentPreferences(undefined), { valid: true, value: null });
   assert.deepEqual(validateContentPreferences({}), { valid: true, value: null });
   assert.deepEqual(validateContentPreferences({ images: { mode: 'none', count: 0 } }).value, { images: { mode: 'none', count: 0 } });
-  assert.deepEqual(validateContentPreferences({ images: { mode: 'custom', count: 2 } }).value, { images: { mode: 'custom', count: 2 } });
+  for (const n of [1, 2, 3, 4]) assert.deepEqual(validateContentPreferences({ images: { mode: 'custom', count: n } }).value, { images: { mode: 'custom', count: n } });
   for (const bad of [
-    { images: { mode: 'custom', count: 3 } },
+    { images: { mode: 'custom', count: 5 } },
     { images: { mode: 'custom', count: 0 } },
     { images: { mode: 'custom', count: 1.5 } },
     { images: { mode: 'custom', count: '1' } },
@@ -121,6 +121,13 @@ test('renderers: exactly one / two figures, after the answer-first content, in W
 async function fakeImageBuffer() {
   return sharp({ create: { width: 1344, height: 768, channels: 3, background: '#335577' } }).png().toBuffer();
 }
+const PLANNER_OUTPUT = JSON.stringify({
+  industry: 'industrial B2B services',
+  images: [
+    { role: 'concept', sectionIndex: 3, afterParagraph: 1, purpose: 'Explain the process', concept: 'how the lead process works', scene: 'Operators mapping each outreach step across a plant floor', alt: 'Team mapping outreach steps on a plant floor' },
+    { role: 'anchor', sectionIndex: 1, afterParagraph: 2, purpose: 'Set the industry context', scene: 'A plant team reviewing qualified accounts beside a production line', alt: 'Plant team reviewing qualified accounts' },
+  ],
+});
 function fakeDeps({ plannerText, failOn = [] } = {}) {
   const calls = { planner: 0, images: [], uploads: [] };
   const png = fakeImageBuffer();
@@ -129,7 +136,7 @@ function fakeDeps({ plannerText, failOn = [] } = {}) {
     deps: {
       generateText: async () => {
         calls.planner++;
-        return plannerText ?? JSON.stringify({ images: [{ sectionIndex: 3, afterParagraph: 1, purpose: 'Explain the process', prompt: 'A clean process illustration', alt: 'Process illustration' }, { sectionIndex: 1, afterParagraph: 2, purpose: 'Show the problem', prompt: 'A clear problem illustration', alt: 'Problem illustration' }] });
+        return plannerText ?? PLANNER_OUTPUT;
       },
       generateImage: async ({ prompt }) => {
         calls.images.push(prompt);
@@ -148,8 +155,9 @@ function fakeDeps({ plannerText, failOn = [] } = {}) {
   };
 }
 const RUN = { project: { id: 'p1', company_name: 'Acme' }, entry: { id: 'e1', keyword: 'B2B Lead Generation' }, content: CONTENT };
+const positions = (images) => images.map((i) => `${i.sectionIndex}:${i.afterParagraph}`);
 
-test('generatePageImages: 1 image → one planner call, exactly one generation + upload, full metadata', async () => {
+test('generatePageImages: 1 image → one planner call, exactly one anchor image generated + uploaded, full metadata', async () => {
   const { calls, deps } = fakeDeps();
   const { images, imageGeneration } = await generatePageImages({ ...RUN, count: 1, deps });
   assert.equal(calls.planner, 1);
@@ -160,33 +168,66 @@ test('generatePageImages: 1 image → one planner call, exactly one generation +
   const meta = await sharp(calls.uploads[0].buf).metadata();
   // Smaller than 1600x900 → not enlarged; the real size is what gets recorded.
   assert.equal(`${meta.format} ${meta.width}x${meta.height}`, 'webp 1344x768');
-  assert.equal(`${images[0].width}x${images[0].height}`, '1344x768');
-  for (const k of ['id', 'sectionIndex', 'sectionHeading', 'afterParagraph', 'purpose', 'prompt', 'alt', 'url', 'storagePath', 'fileName', 'width', 'height', 'model', 'createdAt']) assert.ok(images[0][k] !== undefined && images[0][k] !== '', k);
-  assert.equal(images[0].sectionIndex, 3);
-  assert.match(images[0].storagePath, /^pseo\/p1\/e1\/b2b-lead-generation-how-it-works\.webp$/);
+  for (const k of ['id', 'sectionIndex', 'sectionHeading', 'afterParagraph', 'role', 'purpose', 'prompt', 'alt', 'url', 'storagePath', 'fileName', 'width', 'height', 'model', 'createdAt']) assert.ok(images[0][k] !== undefined && images[0][k] !== '', k);
+  assert.equal(images[0].role, 'anchor');
+  assert.equal(images[0].sectionIndex, 1);
+  assert.match(images[0].storagePath, /^pseo\/p1\/e1\/b2b-lead-generation-why-it-fails\.webp$/);
 });
 
-test('generatePageImages: 2 images → two distinct sections, exactly two generations, both stored', async () => {
+test('roles: the first image is the keyword/industry anchor, the rest are concept images, built from the approved prompt templates', async () => {
   const { calls, deps } = fakeDeps();
-  const { images, imageGeneration } = await generatePageImages({ ...RUN, count: 2, deps });
-  assert.equal(calls.images.length, 2);
-  assert.equal(calls.uploads.length, 2);
-  assert.deepEqual(images.map((i) => i.sectionIndex), [1, 3]);
-  assert.equal(imageGeneration.status, 'complete');
-  assert.equal(figures(renderContentBodyHtml({ ...CONTENT, images })), 2);
+  const { images } = await generatePageImages({ ...RUN, count: 2, deps });
+  assert.deepEqual(images.map((i) => i.role), ['anchor', 'concept']);
+  const [anchorPrompt, conceptPrompt] = calls.images;
+  assert.match(anchorPrompt, /^Create a premium editorial B2B marketing image for an article about\n"B2B Lead Generation"/);
+  assert.match(anchorPrompt, /A plant team reviewing qualified accounts/);
+  assert.match(anchorPrompt, /The industrial B2B services must be immediately recognizable/);
+  assert.match(conceptPrompt, /explains this idea from the section "How it works": how the lead process works/);
+  assert.match(conceptPrompt, /text-heavy flowcharts/);
+  for (const p of calls.images) {
+    assert.match(p, /free of text, numbers and brand emblems/);
+    assert.match(p, /wide horizontal 16:9 composition/);
+  }
 });
 
-test('generatePageImages: invalid planner output → deterministic fallback, still exactly the requested count', async () => {
+for (const n of [3, 4]) {
+  test(`generatePageImages: ${n} images requested → exactly ${n} generated at distinct positions`, async () => {
+    const { calls, deps } = fakeDeps();
+    const { images, imageGeneration } = await generatePageImages({ ...RUN, count: n, deps });
+    assert.equal(calls.images.length, n);
+    assert.equal(images.length, n);
+    assert.equal(new Set(positions(images)).size, n);
+    assert.equal(imageGeneration.status, 'complete');
+    assert.deepEqual(imageGeneration.errors, []);
+    assert.equal(images.filter((i) => i.role === 'anchor').length, 1);
+    assert.equal(figures(renderContentBodyHtml({ ...CONTENT, images })), n);
+  });
+}
+
+test('not enough places for the requested count → shortfall reported accurately (never claims all succeeded)', async () => {
+  const { calls, deps } = fakeDeps({ plannerText: '{"images":[]}' });
+  const content = { meta: { title: 't' }, sections: [{ heading: 'A', bodyHtml: '<p>answer</p><p>more</p>' }, { heading: 'B', bodyHtml: '<p>b</p>' }] };
+  const { images, imageGeneration } = await generatePageImages({ ...RUN, content, count: 4, deps });
+  assert.equal(images.length, 2);
+  assert.equal(calls.images.length, 2);
+  assert.equal(imageGeneration.status, 'partial');
+  assert.equal(imageGeneration.requested, 4);
+  assert.equal(imageGeneration.generated, 2);
+  assert.match(imageGeneration.errors.join(' '), /only 2 suitable place\(s\) in this article for 4 requested image\(s\)/);
+});
+
+test('generatePageImages: invalid planner output → deterministic fallback, still exactly the requested count, anchor first', async () => {
   const { calls, deps } = fakeDeps({ plannerText: 'not json at all' });
   const { images } = await generatePageImages({ ...RUN, count: 2, deps });
   assert.equal(calls.images.length, 2);
   assert.equal(images.length, 2);
   assert.ok(images.every((i) => i.placementSource === 'fallback'));
   assert.notEqual(images[0].sectionIndex, images[1].sectionIndex);
+  assert.deepEqual(images.map((i) => i.role), ['anchor', 'concept']);
 });
 
 test('generatePageImages: one of two images fails → the successful one is kept, status partial, error recorded', async () => {
-  const { calls, deps } = fakeDeps({ failOn: ['problem'] });
+  const { calls, deps } = fakeDeps({ failOn: ['qualified accounts'] });
   const { images, imageGeneration } = await generatePageImages({ ...RUN, count: 2, deps });
   assert.equal(calls.images.length, 3, 'one retry for the failing image');
   assert.equal(images.length, 1);
@@ -196,20 +237,21 @@ test('generatePageImages: one of two images fails → the successful one is kept
 });
 
 test('generatePageImages: every image fails → article untouched, no images, status failed', async () => {
-  const { deps } = fakeDeps({ failOn: ['illustration'] });
+  const { deps } = fakeDeps({ failOn: ['Create a premium'] });
   const { images, imageGeneration } = await generatePageImages({ ...RUN, count: 1, deps });
   assert.deepEqual(images, []);
   assert.equal(imageGeneration.status, 'failed');
   assert.equal(figures(renderContentBodyHtml({ ...CONTENT, images })), 0);
 });
 
-test('generatePageImages: existing images are kept; only the missing one is generated (retry path)', async () => {
+test('generatePageImages: saved images are reused; only the missing one is generated (retry path)', async () => {
   const { calls, deps } = fakeDeps();
   const existing = [img(1, 1)];
   const { images } = await generatePageImages({ ...RUN, count: 2, existing, deps });
   assert.equal(calls.images.length, 1);
   assert.equal(images.length, 2);
   assert.equal(images[0].url, existing[0].url);
+  assert.equal(images[1].role, 'concept', 'an existing image already fills the anchor slot');
   const again = fakeDeps();
   const done = await generatePageImages({ ...RUN, count: 2, existing: images, deps: again.deps });
   assert.equal(again.calls.planner + again.calls.images.length, 0, 'complete → no planner or Gemini call');
@@ -225,11 +267,13 @@ test('generatePageImages: no section can take an image → no planner/Gemini cal
   assert.equal(imageGeneration.status, 'failed');
 });
 
-test('planner prompt: built from the real article structure, asks for structured placement only', () => {
+test('planner prompt: built from the real article structure, asks for roles and structured placement only', () => {
   const prompt = buildPlannerPrompt({ entry: RUN.entry, content: CONTENT, companyName: 'Acme', count: 2 });
   assert.match(prompt, /\[3\] H2 "How it works" — image allowed after paragraph 1\.\.2/);
   assert.match(prompt, /\[0\] H2 "What is it" — image allowed after paragraph 2\.\.2/);
   assert.match(prompt, /answer-first lead/);
+  assert.match(prompt, /role "anchor": the keyword\/industry image/);
+  assert.match(prompt, /role "concept": each visualizes a key process, framework or takeaway/);
   assert.doesNotMatch(prompt, /Table only|Frequently Asked/);
-  assert.match(prompt, /"sectionIndex":<number>,"afterParagraph":<number>/);
+  assert.match(prompt, /"role":"anchor\|concept","sectionIndex":<number>,"afterParagraph":<number>/);
 });
