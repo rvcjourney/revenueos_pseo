@@ -114,9 +114,10 @@ export default function PseoAgentAddPages() {
         pagesToGenerate,
       });
 
-      // Same mandatory keyword-review gate Mode 1 uses — nothing generates
-      // or publishes until the user finalizes their selection there.
-      navigate(`/projects/${projectId}/review`, {
+      // Same order as a new setup: Content Preferences (pre-filled with this
+      // project's saved preferences) → keyword review → finalize. Nothing
+      // generates or publishes until the user finalizes their selection.
+      navigate(`/projects/${projectId}/preferences`, {
         state: { project, plan: result.plan, entries: result.entries },
       });
     } catch (err) {

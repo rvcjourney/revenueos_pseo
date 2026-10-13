@@ -34,6 +34,13 @@ test('Setup: only after a successful (awaited) Analyze & Run does it navigate â€
   assert.doesNotMatch(setup, /wordCount|WORD_COUNT/, 'word count moved to Content Preferences');
 });
 
+test('Add New Page (existing project): new keyword batch opens Content Preferences, then keyword review', () => {
+  const addPages = read('src/pages/PseoAgentAddPages.jsx');
+  const submit = between(addPages, 'const result = await planNextPseoBatch(', '} catch (err) {');
+  assert.match(submit, /navigate\(`\/projects\/\$\{projectId\}\/preferences`/);
+  assert.doesNotMatch(addPages, /navigate\(`\/projects\/\$\{projectId\}\/review`/);
+});
+
 test('Content Preferences: route registered; Continue saves then opens keyword review; never starts generation', () => {
   assert.match(app, /path="\/projects\/:id\/preferences"/);
   const cont = between(prefs, 'async function handleContinue()', '\n  }\n');
