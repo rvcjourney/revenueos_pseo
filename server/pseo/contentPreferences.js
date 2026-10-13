@@ -8,17 +8,22 @@ import { validateWordCountTarget } from './wordCountTarget.js';
 // Shape (every key optional):
 //   {
 //     images: { mode: 'default' | 'none' | 'custom', count?: 1..4 },
-//     toc:    { placement: 'default' | 'left' | 'right' | 'none' },
-//     cta:    { placement: 'default' | 'end' | 'sidebar' | 'floating',
+//     toc:    { placement: 'default' | 'left' | 'right' },
+//     cta:    { placement: 'default' | 'end' | 'floating',
 //               mode: 'default' | 'standard' | 'interactive' },
 //     wordCountTarget: { min, max } | null      // wordCountTarget.js rules
 //   }
 // Older stored values ({ images: { mode: 'none', count: 0 } } /
-// { images: { mode: 'custom', count: 1|2 } }) remain valid.
+// { images: { mode: 'custom', count: 1|2 } }) remain valid. Two retired
+// options are only accepted when READING stored values (never when saving):
+//   toc 'none'     → default (the renderer's existing TOC behavior)
+//   cta 'sidebar'  → 'end'   (the sidebar is reserved for the TOC)
 
 export const MAX_PAGE_IMAGES = 4;
-export const TOC_PLACEMENTS = ['default', 'left', 'right', 'none'];
-export const CTA_PLACEMENTS = ['default', 'end', 'sidebar', 'floating'];
+export const TOC_PLACEMENTS = ['default', 'left', 'right'];
+export const CTA_PLACEMENTS = ['default', 'end', 'floating'];
+const LEGACY_TOC = { none: 'default' };
+const LEGACY_CTA_PLACEMENT = { sidebar: 'end' };
 export const CTA_MODES = ['default', 'standard', 'interactive'];
 const TOP_LEVEL_KEYS = ['images', 'toc', 'cta', 'wordCountTarget'];
 
@@ -52,16 +57,18 @@ function validateImages(images) {
   return { error: 'images.mode must be "default", "none" or "custom"' };
 }
 
-function validateChoice(obj, label, key, allowed) {
+function validateChoice(obj, label, key, allowed, legacy = null) {
   if (!isPlainObject(obj)) return { error: `${label} must be an object` };
-  const value = obj[key] ?? 'default';
+  const raw = obj[key] ?? 'default';
+  const value = legacy && Object.prototype.hasOwnProperty.call(legacy, raw) ? legacy[raw] : raw;
   if (!allowed.includes(value)) return { error: `${label}.${key} must be one of: ${allowed.join(', ')}` };
   return { value };
 }
 
 // Returns { valid, value } where value is the normalized object with every
 // "default" dropped (null when nothing explicit remains), or { valid:false, error }.
-export function validateContentPreferences(input) {
+// `allowLegacy` maps retired options (stored values only — see above).
+export function validateContentPreferences(input, { allowLegacy = false } = {}) {
   if (input === undefined || input === null) return { valid: true, value: null };
   if (!isPlainObject(input)) return { valid: false, error: 'must be an object' };
   const extra = onlyKeys(input, TOP_LEVEL_KEYS, 'contentPreferences');
@@ -76,14 +83,14 @@ export function validateContentPreferences(input) {
   if (input.toc !== undefined && input.toc !== null) {
     const bad = onlyKeys(input.toc, ['placement'], 'toc');
     if (isPlainObject(input.toc) && bad) return { valid: false, error: bad };
-    const r = validateChoice(input.toc, 'toc', 'placement', TOC_PLACEMENTS);
+    const r = validateChoice(input.toc, 'toc', 'placement', TOC_PLACEMENTS, allowLegacy ? LEGACY_TOC : null);
     if (r.error) return { valid: false, error: r.error };
     if (r.value !== 'default') out.toc = { placement: r.value };
   }
   if (input.cta !== undefined && input.cta !== null) {
     const bad = isPlainObject(input.cta) && onlyKeys(input.cta, ['placement', 'mode'], 'cta');
     if (bad) return { valid: false, error: bad };
-    const p = validateChoice(input.cta, 'cta', 'placement', CTA_PLACEMENTS);
+    const p = validateChoice(input.cta, 'cta', 'placement', CTA_PLACEMENTS, allowLegacy ? LEGACY_CTA_PLACEMENT : null);
     if (p.error) return { valid: false, error: p.error };
     const m = validateChoice(input.cta, 'cta', 'mode', CTA_MODES);
     if (m.error) return { valid: false, error: m.error };
@@ -103,7 +110,7 @@ export function validateContentPreferences(input) {
 // Stored value → normalized object (or null). A stored value that no longer
 // validates is treated as unset rather than breaking generation.
 export function readContentPreferences(project) {
-  const r = validateContentPreferences(project?.content_preferences ?? null);
+  const r = validateContentPreferences(project?.content_preferences ?? null, { allowLegacy: true });
   return r.valid ? r.value : null;
 }
 
@@ -119,7 +126,7 @@ export function resolveImageCount(project) {
 // `method` is the project's authoritative publishing method — the verified
 // DEPLOYMENT target's method when one is connected, else the verified
 // SOURCE target's ('github'). WordPress only controls the post body inside
-// the theme: the sidebar TOC/CTA are rendered with a self-contained,
+// the theme: the sidebar TOC is rendered with a self-contained,
 // hardened layout (pageLayout.js), but a viewport-fixed floating CTA is not
 // reliable inside theme wrappers (and conflicts with site-wide floating
 // buttons), so it is blocked there. Every other method supports everything.
@@ -127,10 +134,10 @@ export function presentationCapabilities(method) {
   const wordpress = method === 'wordpress';
   return {
     method: method || null,
-    toc: { default: true, left: true, right: true, none: true },
-    ctaPlacement: { default: true, end: true, sidebar: true, floating: !wordpress },
+    toc: { default: true, left: true, right: true },
+    ctaPlacement: { default: true, end: true, floating: !wordpress },
     ctaMode: { default: true, standard: true, interactive: true },
-    reasons: wordpress ? { floating: 'WordPress themes control fixed positioning around the post body, so a floating CTA is not reliable there. Use the sidebar or end-of-article placement.' } : {},
+    reasons: wordpress ? { floating: 'WordPress themes control fixed positioning around the post body, so a floating CTA is not reliable there. Use the end-of-article placement.' } : {},
   };
 }
 

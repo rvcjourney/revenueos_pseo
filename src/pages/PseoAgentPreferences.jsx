@@ -23,7 +23,6 @@ import {
   formFromPreferences,
   unsupportedReason,
   buildContentPreferences,
-  ctaPlacementHint,
 } from '../lib/contentPreferences.js';
 
 const METHOD_LABEL = { github: 'GitHub', vercel: 'Vercel', vps: 'VPS', wordpress: 'WordPress' };
@@ -122,7 +121,6 @@ export default function PseoAgentPreferences() {
     );
   }
 
-  const hint = ctaPlacementHint(form);
   const floatingReason = unsupportedReason(capabilities, 'ctaPlacement', 'floating');
 
   return (
@@ -177,14 +175,13 @@ export default function PseoAgentPreferences() {
                 <SectionLabel icon={MousePointerClick}>CTA placement</SectionLabel>
                 <SegmentedControl options={withAvailability(CTA_PLACEMENT_OPTIONS, 'ctaPlacement')} value={form.ctaPlacement} onChange={set('ctaPlacement')} disabled={saving} />
                 {error.field === 'ctaPlacement' && <InlineError>{error.message}</InlineError>}
-                {hint && <p className="text-xs text-gray-500 mt-1.5">{hint}</p>}
                 {floatingReason && <p className="text-xs text-gray-400 mt-1.5">Sticky floating CTA is unavailable: {floatingReason}</p>}
 
                 <span className="block text-xs font-medium text-gray-600 mt-4 mb-1.5">CTA type</span>
                 <SegmentedControl options={CTA_MODE_OPTIONS} value={form.ctaMode} onChange={set('ctaMode')} disabled={saving} />
                 <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
                   {form.ctaMode === 'interactive'
-                    ? "Adds a few questions based on the article and your company's services; each answer links to the matching page on your site. If we can't verify enough about your services or pages, the standard CTA is used instead."
+                    ? "Adds a few questions based on the article and your company's verified services; every answer opens your website's contact page. If we can't verify your services or find your contact page, the standard CTA is used instead."
                     : 'The standard call to action with your configured message and destination.'}
                 </p>
               </div>

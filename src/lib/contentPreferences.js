@@ -62,12 +62,10 @@ export const TOC_OPTIONS = [
   { value: 'default', label: 'Default' },
   { value: 'left', label: 'Left sidebar' },
   { value: 'right', label: 'Right sidebar' },
-  { value: 'none', label: 'No TOC' },
 ];
 export const CTA_PLACEMENT_OPTIONS = [
   { value: 'default', label: 'Default' },
   { value: 'end', label: 'End of article' },
-  { value: 'sidebar', label: 'Sticky sidebar — follows TOC' },
   { value: 'floating', label: 'Sticky floating CTA' },
 ];
 export const CTA_MODE_OPTIONS = [
@@ -95,8 +93,11 @@ export function formFromPreferences(prefs) {
     ...DEFAULT_FORM,
     imageMode: prefs?.images?.mode === 'none' ? 'none' : prefs?.images?.mode === 'custom' ? 'custom' : 'default',
     imageCount: prefs?.images?.mode === 'custom' && Number.isInteger(prefs.images.count) ? prefs.images.count : 1,
-    toc: prefs?.toc?.placement || 'default',
-    ctaPlacement: prefs?.cta?.placement || 'default',
+    // Retired options saved by older versions: No TOC → Default (the site's
+    // existing behavior), sidebar CTA → end of article. Same mapping as the
+    // backend (server/pseo/contentPreferences.js).
+    toc: ['left', 'right'].includes(prefs?.toc?.placement) ? prefs.toc.placement : 'default',
+    ctaPlacement: prefs?.cta?.placement === 'sidebar' ? 'end' : ['end', 'floating'].includes(prefs?.cta?.placement) ? prefs.cta.placement : 'default',
     ctaMode: prefs?.cta?.mode === 'interactive' ? 'interactive' : 'standard',
     wordCountOption: wc.option,
     customMinWords: wc.customMin,
@@ -133,16 +134,6 @@ export function buildContentPreferences(form, capabilities) {
   if (Object.keys(cta).length) out.cta = cta;
   if (wc.value) out.wordCountTarget = wc.value;
   return { value: Object.keys(out).length ? out : null, error: null };
-}
-
-// Sidebar CTA without a sidebar TOC is accepted (the backend places it at
-// the end of the article); this is the hint shown under the CTA options.
-export function ctaPlacementHint(form) {
-  if (form.ctaPlacement === 'sidebar' && form.toc !== 'left' && form.toc !== 'right') {
-    return 'The sidebar CTA follows a left or right TOC. With this TOC choice it will appear at the end of the article.';
-  }
-  if (form.ctaPlacement === 'sidebar') return `The CTA will sit in the ${form.toc} sidebar, under the table of contents.`;
-  return '';
 }
 
 // ---- Keyword selection kept across back/forward navigation ----

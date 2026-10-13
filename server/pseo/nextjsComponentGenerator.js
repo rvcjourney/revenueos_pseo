@@ -314,13 +314,20 @@ function buildBody({ content, entry, siteProfile }) {
   }
 
   // CTA — content.cta is { headline, bodyHtml, primaryActionPath, downloadOffer }.
+  // A destination resolved at publish time (publishEntry.js
+  // withContactDestination) is authoritative: the verified contact page, or
+  // no link at all when none could be verified. Content published without
+  // that step keeps the existing fallback.
   const ctaPath = typeof cta.primaryActionPath === 'string' ? cta.primaryActionPath.trim() : '';
-  const href = ctaPath.startsWith('/') && !ctaPath.startsWith('//') && ctaPath !== '/' ? ctaPath : '/contact';
+  const href =
+    cta.destinationVerified === undefined
+      ? ctaPath.startsWith('/') && !ctaPath.startsWith('//') && ctaPath !== '/' ? ctaPath : '/contact'
+      : cta.destinationVerified ? ctaPath : null;
   const ctaStart = lines.length;
   lines.push(`<section className="pseo-cta" aria-label="Call to action">`);
   lines.push(`  <h2>{${j(cta.headline || 'Ready to get started?')}}</h2>`);
   if (cta.bodyHtml) lines.push(`  ${html('div', cta.bodyHtml)}`);
-  lines.push(`  <a className="pseo-cta-button" href={${j(href)}}>{"Get Started"}</a>`);
+  if (href) lines.push(`  <a className="pseo-cta-button" href={${j(href)}}>{"Get Started"}</a>`);
   if (cta.downloadOffer) lines.push(`  <p className="pseo-cta-download">{${j(cta.downloadOffer)}}</p>`);
   lines.push(`</section>`);
 
@@ -333,29 +340,32 @@ function buildBody({ content, entry, siteProfile }) {
     const ctaForCards = { ...cta, primaryActionPath: href };
     const raw = (value, className) => `<div${className ? ` className="${className}"` : ''} dangerouslySetInnerHTML={{ __html: ${j(value)} }} />`;
     const header = lines.slice(0, headerEnd);
-    const tocLines = sidebar || presentation.toc === 'none' ? [] : lines.slice(headerEnd, tocEnd);
+    const tocLines = sidebar ? [] : lines.slice(headerEnd, tocEnd);
     const middle = lines.slice(tocEnd, ctaStart);
+    // One CTA only: floating replaces the end CTA (interactive questions stay
+    // at the end without a second button). The sidebar holds the TOC only.
     let ctaLines = lines.slice(ctaStart);
-    if (presentation.cta === 'sidebar') ctaLines = [];
-    else if (presentation.cta === 'floating') ctaLines = interactive ? [raw(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', includeBody: false, buttonLabel: 'Get Started' }))] : [];
+    if (presentation.cta === 'floating') ctaLines = interactive ? [raw(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', includeBody: false, includeButton: false }))] : [];
     else if (interactive) ctaLines = [raw(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', buttonLabel: 'Get Started' }))];
     const article = [...tocLines, ...middle, ...ctaLines];
     const accent = resolveNextjsDesign(siteProfile)?.accentColor || '#27272a';
     const css = `${sidebar ? '.pseo-page:has(.pseo-layout){max-width:1200px !important}\n' : ''}${buildLayoutCss('.pseo-page', { accent })}`;
     const out = [`<style dangerouslySetInnerHTML={{ __html: ${j(css)} }} />`, ...header];
     if (sidebar) {
-      const asideHtml = buildTocNavHtml(tocEntries) + (presentation.cta === 'sidebar' ? buildCtaCardHtml(ctaForCards, { interactive, buttonLabel: 'Get Started' }) : '');
+      const asideHtml = buildTocNavHtml(tocEntries);
       out.push(`<div className="pseo-layout-shell"><div className="pseo-layout pseo-layout--${presentation.toc === 'right' ? 'right' : 'left'}">`);
       out.push(`<aside className="pseo-aside" dangerouslySetInnerHTML={{ __html: ${j(asideHtml)} }} />`);
       out.push(`<div className="pseo-main">`, ...article, `</div></div></div>`);
     } else {
       out.push(...article);
     }
-    if (presentation.cta === 'floating') out.push(raw(buildFloatingCtaHtml(ctaForCards, 'Get Started')));
-    return out.map((l) => `      ${l}`).join('\n');
+    // The floating CTA goes after </main> (see generateNextjsPage) so no
+    // article wrapper can constrain its fixed positioning.
+    const afterMain = presentation.cta === 'floating' ? raw(buildFloatingCtaHtml(ctaForCards, 'Get Started')) : '';
+    return { body: out.map((l) => `      ${l}`).join('\n'), afterMain };
   }
 
-  return lines.map((l) => `      ${l}`).join('\n');
+  return { body: lines.map((l) => `      ${l}`).join('\n'), afterMain: '' };
 }
 
 // A CSS value is only carried through if it can't break out of a declaration.
@@ -411,7 +421,7 @@ export function generateNextjsPage({ layout, slug, content, entry, companyName, 
     .map((ld) => `      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ${j(ld)} }} />`)
     .join('\n');
   const style = `      <style dangerouslySetInnerHTML={{ __html: ${j(buildPageCss(design))} }} />`;
-  const body = buildBody({ content, entry, siteProfile });
+  const { body, afterMain } = buildBody({ content, entry, siteProfile });
 
   let code;
   if (layout.routerType === 'app') {
@@ -420,12 +430,15 @@ export function generateNextjsPage({ layout, slug, content, entry, companyName, 
 export const metadata = ${JSON.stringify(metadata, null, 2)};
 
 export default function ${componentName}() {
-  return (
+  return (${afterMain ? `
+    <>` : ''}
     <main className="pseo-page">
 ${style}
 ${scripts}
 ${body}
-    </main>
+    </main>${afterMain ? `
+    ${afterMain}
+    </>` : ''}
   );
 }
 `;
@@ -444,7 +457,8 @@ ${canonicalUrl ? `        <link rel="canonical" href={${j(canonicalUrl)}} />\n` 
 ${style}
 ${scripts}
 ${body}
-      </main>
+      </main>${afterMain ? `
+      ${afterMain}` : ''}
     </>
   );
 }

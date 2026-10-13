@@ -944,7 +944,12 @@ ${faqItems
 
   const validPaths = buildValidPathSet(siteProfile);
   const cta = content?.cta || {};
-  const primaryActionPath = resolveCtaPath(cta.primaryActionPath, validPaths);
+  // A destination resolved at publish time (publishEntry.js
+  // withContactDestination) is authoritative: the verified contact page, or
+  // no link at all when none could be verified. Content published without
+  // that step keeps the existing route-based resolution.
+  const primaryActionPath =
+    cta.destinationVerified === undefined ? resolveCtaPath(cta.primaryActionPath, validPaths) : cta.destinationVerified ? cta.primaryActionPath : null;
   const ctaLabel = 'Get Started';
   const ctaBodyTsx = cta.bodyHtml
     ? `          <div dangerouslySetInnerHTML={{ __html: ${jsExpr(cta.bodyHtml)} }} />\n`
@@ -957,8 +962,7 @@ ${faqItems
   // detected-token-with-fallback pattern as everything else in that block.
   const ctaTsx = `        <section className="pseo-cta" aria-label="Call to action">
           <h2>{${jsExpr(cta.headline || 'Ready to get started?')}}</h2>
-${ctaBodyTsx}          <a href={${jsExpr(primaryActionPath)}} className="pseo-cta-button">{${jsExpr(ctaLabel)}}</a>
-${ctaDownloadTsx}        </section>`;
+${ctaBodyTsx}${primaryActionPath ? `          <a href={${jsExpr(primaryActionPath)}} className="pseo-cta-button">{${jsExpr(ctaLabel)}}</a>\n` : ''}${ctaDownloadTsx}        </section>`;
 
   const scriptTags = [
     faqSchema ? `        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: ${jsExpr(safeJsonLd(faqSchema))} }} />` : null,
@@ -981,12 +985,13 @@ ${tocTsx}${tocTsx ? '\n\n' : ''}${sectionsTsx}${sectionsTsx ? '\n\n' : ''}${faqT
     const sidebar = hasSidebar(presentation);
     const ctaForCards = { ...cta, primaryActionPath };
     const html = (value, className) => `        <div${className ? ` className="${className}"` : ''} dangerouslySetInnerHTML={{ __html: ${jsExpr(value)} }} />`;
+    // One CTA only: floating replaces the end CTA (interactive questions stay
+    // at the end without a second button). The sidebar holds the TOC only.
     let endCtaTsx = ctaTsx;
-    if (presentation.cta === 'sidebar') endCtaTsx = '';
-    else if (presentation.cta === 'floating') endCtaTsx = interactive ? html(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', includeBody: false, buttonLabel: ctaLabel })) : '';
+    if (presentation.cta === 'floating') endCtaTsx = interactive ? html(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', includeBody: false, includeButton: false })) : '';
     else if (interactive) endCtaTsx = html(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', buttonLabel: ctaLabel }));
-    const articleTsx = [sidebar || presentation.toc === 'none' ? '' : tocTsx, sectionsTsx, faqTsx, conclusionTsx, referencesTsx, resourceCtaTsx, endCtaTsx].filter(Boolean).join('\n\n');
-    const asideHtml = sidebar ? buildTocNavHtml(tocEntries) + (presentation.cta === 'sidebar' ? buildCtaCardHtml(ctaForCards, { interactive, buttonLabel: ctaLabel }) : '') : '';
+    const articleTsx = [sidebar ? '' : tocTsx, sectionsTsx, faqTsx, conclusionTsx, referencesTsx, resourceCtaTsx, endCtaTsx].filter(Boolean).join('\n\n');
+    const asideHtml = sidebar ? buildTocNavHtml(tocEntries) : '';
     const bodyTsx = sidebar
       ? `        <div className="pseo-layout-shell"><div className="pseo-layout pseo-layout--${presentation.toc === 'right' ? 'right' : 'left'}">
         <aside className="pseo-aside" dangerouslySetInnerHTML={{ __html: ${jsExpr(asideHtml)} }} />
@@ -996,13 +1001,15 @@ ${articleTsx}
       : articleTsx;
     const accent = siteProfile?.designProfile?.colors?.primary || '#27272a';
     const layoutCss = `${sidebar ? '.pseo-content:has(.pseo-layout){max-width:1200px !important}\n' : ''}${buildLayoutCss('.pseo-content', { accent })}`;
+    // The floating CTA sits outside <main> (a sibling in the page fragment),
+    // so no article wrapper can constrain its fixed positioning.
     const floatingTsx = presentation.cta === 'floating' ? `\n${html(buildFloatingCtaHtml(ctaForCards, ctaLabel))}` : '';
     mainTsx = `      <main className="pseo-content" style=${containerStyleTsx}>
         <style dangerouslySetInnerHTML={{ __html: ${jsExpr(layoutCss)} }} />
 ${heroTsx}
 
-${bodyTsx}${floatingTsx}
-      </main>`;
+${bodyTsx}
+      </main>${floatingTsx}`;
   }
 
   // <Helmet> stays a sibling ahead of <Layout>, not nested inside it — since

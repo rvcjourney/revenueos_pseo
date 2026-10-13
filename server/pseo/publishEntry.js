@@ -3,7 +3,7 @@ import { readSiteProfile } from './readSite.js';
 import { researchCompetitors, searchReferenceCandidates } from './competitorResearch.js';
 import { buildCitableSources, selectTopReferences, referenceSearchQueries, MAX_REFERENCES } from './sourceClassifier.js';
 import { planPage } from './pagePlanner.js';
-import { writePageContent } from './contentWriter.js';
+import { writePageContent, resolveContactDestination } from './contentWriter.js';
 import { renderPageTsx } from './renderPage.js';
 import { publishPage } from './publishPage.js';
 import { extractKnowledgeBase } from './knowledgeExtraction.js';
@@ -243,6 +243,25 @@ async function reconcileSavedInteractiveCta({ project, entry, content, siteProfi
   const { error } = await supabase.from('lpb_pseo_entries').update({ generated_content: next }).eq('id', entry.id);
   if (error) console.error(`${logTag} saving interactive CTA failed:`, error);
   return next;
+}
+
+// Applies the resolved contact destination to a COPY of the content (never
+// saved): the CTA button and every interactive answer use the same verified
+// contact page. No interest/answer value is appended — no destination form
+// has a verified mechanism for consuming one. Unverified → path null, so
+// renderers show the CTA text without a link and resolvePresentation()
+// drops the floating/interactive variants (they need a destination).
+export function withContactDestination(content, destination) {
+  if (!content?.cta) return content;
+  const path = destination?.verified ? destination.path : null;
+  const cta = { ...content.cta, primaryActionPath: path, destinationVerified: Boolean(path) };
+  if (Array.isArray(cta.interactive?.questions)) {
+    cta.interactive = {
+      ...cta.interactive,
+      questions: cta.interactive.questions.map((q) => ({ ...q, choices: (q.choices || []).map((c) => ({ ...c, path })) })),
+    };
+  }
+  return { ...content, cta };
 }
 
 function imageCompanyContext(companyData) {
@@ -616,10 +635,20 @@ export async function publishViaConnectedTargets({ project, entry, content, blue
   // authoritative publishing method for THIS publish and handed to the
   // renderers on the content object (never saved). Default → content as-is.
   const method = deploymentTarget?.method || sourceTarget?.method || null;
-  const presentation = resolvePresentation(project, method, content);
+  // Every CTA (end, floating, interactive answers) points at the website's
+  // verified contact page — resolved here, per publish, so previously saved
+  // pages are corrected on re-render without regenerating their content.
+  let destinationContent = content;
+  if (project.source_url && content?.cta) {
+    const destination = await resolveContactDestination({ siteUrl: project.source_url, siteProfile });
+    if (destination.verified) console.log(`${logTag} CTA destination — verified contact page ${destination.path} (${destination.source})`);
+    else console.warn(`${logTag} CTA destination — ${destination.reason}; CTA is shown without a link`);
+    destinationContent = withContactDestination(content, destination);
+  }
+  const presentation = resolvePresentation(project, method, destinationContent);
   for (const note of presentation.notes) console.log(`${logTag} presentation — ${note}`);
-  const renderContent = isDefaultPresentation(presentation) ? content : { ...content, presentation };
-  if (renderContent !== content) console.log(`${logTag} presentation — method=${method} toc=${presentation.toc} cta=${presentation.cta} mode=${presentation.ctaMode}`);
+  const renderContent = isDefaultPresentation(presentation) ? destinationContent : { ...destinationContent, presentation };
+  if (!isDefaultPresentation(presentation)) console.log(`${logTag} presentation — method=${method} toc=${presentation.toc} cta=${presentation.cta} mode=${presentation.ctaMode}`);
 
   if (deploymentTarget) {
     return publishToDeploymentTarget({ sourceTarget, deploymentTarget, project, entry, content: renderContent, blueprint, siteProfile, logTag });

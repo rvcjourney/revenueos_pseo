@@ -458,8 +458,7 @@ function renderWordpressPresentation(content, presentation) {
     })
     .join('\n');
   let endCta = buildCtaHtml(content.cta);
-  if (presentation.cta === 'sidebar') endCta = '';
-  else if (interactive) endCta = buildCtaCardHtml(content.cta, { interactive, className: 'pseo-cta-interactive' });
+  if (interactive) endCta = buildCtaCardHtml(content.cta, { interactive, className: 'pseo-cta-interactive' });
   const articleBody = [
     sectionsHtml,
     renderFaqHtml(content.faq),
@@ -471,7 +470,7 @@ function renderWordpressPresentation(content, presentation) {
     .filter(Boolean)
     .join('\n');
   const inner = sidebar
-    ? wrapWithSidebar(presentation.toc, buildTocNavHtml(tocEntries) + (presentation.cta === 'sidebar' ? buildCtaCardHtml(content.cta, { interactive }) : ''), articleBody)
+    ? wrapWithSidebar(presentation.toc, buildTocNavHtml(tocEntries), articleBody)
     : articleBody;
   const css = buildLayoutCss(`#${WP_ROOT_ID}`, { hardened: true });
   return `<div id="${WP_ROOT_ID}" style="${PSEO_CONTENT_INLINE_STYLE}">\n<style>${css}</style>\n${inner}\n</div>`;
@@ -691,15 +690,29 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
         })
         .join('\n');
     }
+    // One CTA only: floating replaces the end-of-article CTA (interactive
+    // questions stay at the end, without a second button).
     let endCta = ctaHtml;
-    if (presentation.cta === 'sidebar') endCta = '';
-    else if (presentation.cta === 'floating') endCta = interactive ? buildCtaCardHtml(content.cta, { interactive, className: 'pseo-cta-interactive', includeBody: false }) : '';
+    if (presentation.cta === 'floating') endCta = interactive ? buildCtaCardHtml(content.cta, { interactive, className: 'pseo-cta-interactive', includeBody: false, includeButton: false }) : '';
     else if (interactive) endCta = buildCtaCardHtml(content.cta, { interactive, className: 'pseo-cta-interactive' });
     if (presentation.cta === 'floating') floatingCtaHtml = buildFloatingCtaHtml(content.cta);
     const articleBody = [articleSections, faqHtml, conclusionHtml, referencesHtml, resourceCtaHtml, endCta].filter(Boolean).join('\n');
     if (sidebar) {
-      const aside = buildTocNavHtml(tocEntries) + (presentation.cta === 'sidebar' ? buildCtaCardHtml(content.cta, { interactive }) : '');
-      sectionsHtml = wrapWithSidebar(presentation.toc, aside, articleBody);
+      // The site-wrapped template has <base href="https://site/">, which
+      // resolves "#id" against the homepage. Link to this page's own public
+      // path instead (from the canonical URL); a one-line progressive
+      // enhancement keeps the visitor's exact URL (query string included).
+      const baseHref = usableExternalChrome(siteProfile)?.assetBaseUrl || null;
+      let pageHref = '';
+      if (baseHref) {
+        try {
+          pageHref = new URL(canonicalUrl).pathname;
+        } catch {
+          console.warn('[pseo:static-renderer] sidebar TOC: page has a <base href> but no canonical URL — TOC links rely on the in-page script');
+        }
+        floatingCtaHtml += `\n<script>document.querySelectorAll('.pseo-toc-nav a[href*="#"]').forEach(function(a){var h=a.getAttribute('href');a.setAttribute('href',location.pathname+location.search+h.slice(h.indexOf('#')));});</script>`;
+      }
+      sectionsHtml = wrapWithSidebar(presentation.toc, buildTocNavHtml(tocEntries, { pageHref }), articleBody);
     } else {
       sectionsHtml = articleBody;
     }

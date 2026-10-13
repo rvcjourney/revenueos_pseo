@@ -27,13 +27,19 @@ export function resolvePresentation(project, method, content) {
     notes.push(`CTA "${cta}" not supported for ${method} — placed at end of article`);
     cta = 'end';
   }
-  if (cta === 'sidebar' && toc !== 'left' && toc !== 'right') {
-    notes.push('sidebar CTA needs a left/right sidebar TOC — placed at end of article');
+  // A floating button or interactive answers need somewhere real to go:
+  // content.cta.primaryActionPath is the verified contact destination
+  // (contentWriter.js resolveContactDestination, applied per publish) or
+  // null when none could be verified.
+  const hasDestination = Boolean(safeHref(content?.cta?.primaryActionPath));
+  if (cta === 'floating' && !hasDestination) {
+    notes.push('floating CTA needs a verified contact destination — none found, showing the end-of-article CTA without a link');
     cta = 'end';
   }
   let ctaMode = 'standard';
   if (prefs.cta?.mode === 'interactive') {
-    if (validInteractive(content?.cta?.interactive)) ctaMode = 'interactive';
+    if (!hasDestination) notes.push('interactive CTA needs a verified contact destination — none found, using standard CTA');
+    else if (validInteractive(content?.cta?.interactive)) ctaMode = 'interactive';
     else notes.push('interactive CTA requested but no verified questions are saved for this page — using standard CTA');
   }
   return { toc, cta, ctaMode, notes };
@@ -89,9 +95,13 @@ function safeHref(href) {
   }
 }
 
-export function buildTocNavHtml(entries) {
+// `pageHref`: prefix for each fragment link. Empty (plain "#id") unless the
+// page has a <base href> pointing elsewhere (static site-wrapped pages),
+// where "#id" would resolve against the base (the site homepage) — then the
+// page's own public path keeps every link on this article.
+export function buildTocNavHtml(entries, { pageHref = '' } = {}) {
   if (!Array.isArray(entries) || !entries.length) return '';
-  const items = entries.map((e) => `<li><a href="#${escapeHtml(e.id)}">${escapeHtml(e.text)}</a></li>`).join('');
+  const items = entries.map((e) => `<li><a href="${escapeHtml(pageHref)}#${escapeHtml(e.id)}">${escapeHtml(e.text)}</a></li>`).join('');
   return `<nav class="pseo-toc-nav" aria-label="On this page"><p class="pseo-toc-title">On this page</p><ol>${items}</ol></nav>`;
 }
 
@@ -115,9 +125,9 @@ export function buildInteractiveHtml(interactive) {
 // The CTA as a compact card (sidebar) or a full end-of-article card when
 // interactive. `bodyHtml` is the already-generated CTA body from the
 // pipeline's own content (contentWriter.js), never LLM HTML from this step.
-export function buildCtaCardHtml(cta, { interactive = false, buttonLabel = 'Learn more', className = 'pseo-cta-card', includeBody = true } = {}) {
+export function buildCtaCardHtml(cta, { interactive = false, buttonLabel = 'Learn more', className = 'pseo-cta-card', includeBody = true, includeButton = true } = {}) {
   if (!cta) return '';
-  const href = safeHref(cta.primaryActionPath);
+  const href = includeButton ? safeHref(cta.primaryActionPath) : null;
   return `<div class="${className}">${cta.headline ? `<p class="pseo-cta-card-title">${escapeHtml(cta.headline)}</p>` : ''}${includeBody && cta.bodyHtml ? `<div class="pseo-cta-card-body">${cta.bodyHtml}</div>` : ''}${interactive ? buildInteractiveHtml(cta.interactive) : ''}${href ? `<a class="pseo-cta-card-button" href="${escapeHtml(href)}">${escapeHtml(buttonLabel)}</a>` : ''}</div>`;
 }
 
@@ -129,7 +139,8 @@ export function buildFloatingCtaHtml(cta, buttonLabel = 'Learn more') {
   return `<a class="pseo-floating-cta" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
 }
 
-// Wraps the article in the sidebar layout. `asideHtml` = TOC (+ CTA card).
+// Wraps the article in the sidebar layout. `asideHtml` = the TOC only (the
+// sidebar is reserved for it; the CTA is placed separately).
 export function wrapWithSidebar(side, asideHtml, mainHtml) {
   return `<div class="pseo-layout-shell"><div class="pseo-layout pseo-layout--${side === 'right' ? 'right' : 'left'}"><aside class="pseo-aside">${asideHtml}</aside><div class="pseo-main">${mainHtml}</div></div></div>`;
 }
@@ -169,8 +180,18 @@ ${s('.pseo-cta-question')}{margin:.9rem 0${i}}
 ${s('.pseo-cta-q')}{margin:0 0 .45rem${i};font-weight:600${i};font-size:.95rem${i}}
 ${s('.pseo-cta-choices')}{display:flex${i};flex-wrap:wrap${i};gap:.4rem${i};margin:0${i};padding:0${i};list-style:none${i}}
 ${s('.pseo-cta-choices.pseo-cta-choices a')}{display:inline-block${i};padding:.35rem .8rem${i};border:1.5px solid ${accent}${i};border-radius:9999px${i};color:${accent}${i};font-size:.85rem${i};font-weight:600${i};text-decoration:none${i}}
-${s('a.pseo-floating-cta.pseo-floating-cta')}{position:fixed${i};left:1.25rem${i};bottom:1.25rem${i};z-index:9999${i};padding:.85rem 1.4rem${i};border-radius:9999px${i};background:${accent}${i};color:#fff${i};font-weight:700${i};font-size:.95rem${i};text-decoration:none${i};box-shadow:0 8px 24px rgba(0,0,0,.18)${i}}
+${s('h2[id], h3[id], h4[id]')}{scroll-margin-top:6rem${i}}
 @container (max-width: 860px){${s('.pseo-layout, .pseo-layout--left, .pseo-layout--right')}{grid-template-columns:minmax(0,1fr)${i}}${s('.pseo-layout--right > .pseo-aside')}{order:0${i}}${s('.pseo-aside')}{position:static${i};max-height:none${i}}}
-@media (max-width: 640px){${s('a.pseo-floating-cta.pseo-floating-cta')}{left:1rem${i};right:1rem${i};text-align:center${i}}}
+${buildFloatingCtaCss(accent)}`;
+}
+
+// The floating CTA is placed OUTSIDE the article container (a fixed element
+// must not depend on, or be clipped by, the article's wrappers), so its rules
+// are not scoped to the article — the class is unique to this pipeline, and
+// the positioning declarations are !important so host-site link styles
+// cannot turn it back into an inline link.
+export function buildFloatingCtaCss(accent = '#27272a') {
+  return `a.pseo-floating-cta.pseo-floating-cta{position:fixed !important;left:1.25rem !important;right:auto !important;bottom:1.25rem !important;top:auto !important;z-index:2147483000 !important;display:inline-block !important;max-width:calc(100vw - 2.5rem);padding:.85rem 1.4rem;border-radius:9999px;background:${accent};color:#fff;font-weight:700;font-size:.95rem;line-height:1.3;text-decoration:none;box-shadow:0 8px 24px rgba(0,0,0,.18)}
+@media (max-width: 640px){a.pseo-floating-cta.pseo-floating-cta{left:1rem !important;right:1rem !important;text-align:center}}
 `;
 }

@@ -196,6 +196,84 @@ function normalizeActionPath(rawPath, validPaths) {
   return '/';
 }
 
+// ---- Verified contact destination (every CTA variant) ----
+//
+// The single rule set for where a CTA (end-of-article, floating, interactive
+// answers) sends the visitor: the website's verified contact page. Applied
+// per publish (publishEntry.js withContactDestination), so saved pages are
+// corrected on re-render without regenerating their content.
+//  1. Contact pages the site itself links to whose PATH is a contact path.
+//  2. Otherwise common contact paths, then linked pages whose link text is
+//     only a contact phrase ("Contact us", "Get in touch" — not "Contact
+//     Research"). Both must also differ from the homepage HTML (a
+//     single-page app answers 200 for any path) and mention contact.
+//  3. Verified = same site, HTTP 2xx after redirects, and not the homepage.
+// Nothing verifiable → { path: null }: the CTA keeps its text but has no
+// link (never the homepage), and the reason is logged by the caller.
+const CONTACT_PATH_RE = /(^|\/)(contact(-us)?|get-in-touch|enquir(y|e)|inquir(y|e))(\.html?)?\/?$/i;
+const CONTACT_TITLE_RE = /^\s*(contact(\s+(us|me|sales|the team))?|get in touch|talk to us|enquire(\s+now)?|enquiry|inquire(\s+now)?|inquiry)\s*[.!]?\s*$/i;
+const COMMON_CONTACT_PATHS = ['/contact', '/contact-us', '/contact.html', '/contact-us.html', '/get-in-touch'];
+const CONTACT_CACHE_TTL_MS = 10 * 60 * 1000;
+const contactCache = new Map();
+
+function sameSite(a, b) {
+  const strip = (h) => h.replace(/^www\./i, '').toLowerCase();
+  return strip(a) === strip(b);
+}
+
+export function contactCandidates(siteProfile) {
+  const pages = (Array.isArray(siteProfile?.existingPages) ? siteProfile.existingPages : []).filter(
+    (p) => typeof p?.path === 'string' && p.path.startsWith('/') && !p.path.startsWith('//') && p.path !== '/'
+  );
+  const linked = [...new Set(pages.filter((p) => CONTACT_PATH_RE.test(p.path.split(/[?#]/)[0])).map((p) => p.path))];
+  const guessed = COMMON_CONTACT_PATHS.filter((p) => !linked.includes(p));
+  const titled = [...new Set(pages.filter((p) => CONTACT_TITLE_RE.test(p.title || '')).map((p) => p.path))].filter((p) => !linked.includes(p) && !guessed.includes(p));
+  return { linked, guessed, titled };
+}
+
+async function fetchPage(url, fetchImpl) {
+  try {
+    const res = await fetchImpl(url, { redirect: 'follow', signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'PSEO-Agent-LinkCheck/1.0' } });
+    const html = res.ok ? await res.text() : '';
+    return { ok: res.ok, status: res.status, finalUrl: res.url || url, html };
+  } catch (err) {
+    return { ok: false, status: 0, finalUrl: url, html: '', error: err.message };
+  }
+}
+
+export async function resolveContactDestination({ siteUrl, siteProfile, fetchImpl = fetch, useCache = true }) {
+  let origin;
+  try {
+    origin = new URL(siteUrl);
+  } catch {
+    return { path: null, verified: false, reason: 'project has no valid website URL' };
+  }
+  const key = origin.origin;
+  const hit = useCache && contactCache.get(key);
+  if (hit && Date.now() - hit.at < CONTACT_CACHE_TTL_MS) return hit.result;
+
+  const { linked, guessed, titled } = contactCandidates(siteProfile);
+  let homeHtml = null;
+  let result = null;
+  for (const [source, paths] of [['site link', linked], ['common path', guessed], ['site link text', titled]]) {
+    for (const path of paths) {
+      const page = await fetchPage(new URL(path, origin).toString(), fetchImpl);
+      const final = new URL(page.finalUrl);
+      if (!page.ok || !sameSite(final.hostname, origin.hostname) || final.pathname === '/' || final.pathname === '') continue;
+      if (source !== 'site link') {
+        if (homeHtml === null) homeHtml = (await fetchPage(origin.toString(), fetchImpl)).html;
+        if (!page.html || page.html === homeHtml || !/contact|get in touch|enquir|inquir/i.test(page.html)) continue;
+      }
+      result = { path: final.pathname + final.search, verified: true, source, checkedUrl: final.toString() };
+      break;
+    }
+    if (result) break;
+  }
+  if (!result) result = { path: null, verified: false, reason: `no contact page could be verified on ${origin.hostname} (checked ${linked.length + titled.length} linked and ${guessed.length} common path(s))` };
+  contactCache.set(key, { at: Date.now(), result });
+  return result;
+}
+
 // Resource-Based CTA feature, Phase 2. Every real, known resource URL for
 // this project — the single source of truth resourceCta is re-validated
 // against below, same "never trust the blueprint's own claim" principle as
