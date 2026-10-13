@@ -695,7 +695,7 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
     let endCta = ctaHtml;
     if (presentation.cta === 'floating') endCta = interactive ? buildCtaCardHtml(content.cta, { interactive, className: 'pseo-cta-interactive', includeBody: false, includeButton: false }) : '';
     else if (interactive) endCta = buildCtaCardHtml(content.cta, { interactive, className: 'pseo-cta-interactive' });
-    if (presentation.cta === 'floating') floatingCtaHtml = buildFloatingCtaHtml(content.cta);
+    if (presentation.cta === 'floating') floatingCtaHtml = buildFloatingCtaHtml(content.cta, 'Learn more', { side: presentation.toc === 'left' ? 'right' : 'left' });
     const articleBody = [articleSections, faqHtml, conclusionHtml, referencesHtml, resourceCtaHtml, endCta].filter(Boolean).join('\n');
     if (sidebar) {
       // The site-wrapped template has <base href="https://site/">, which

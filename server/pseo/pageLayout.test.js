@@ -150,6 +150,17 @@ test('floating CTA: one fixed button OUTSIDE the article container, unscoped CSS
   }
 });
 
+test('sticky TOC + floating CTA: TOC sticks below a site header (6rem); floating goes bottom-right when the TOC is on the left, bottom-left otherwise', () => {
+  for (const name of ['static', 'react', 'next']) {
+    const left = RENDERERS[name](withPresentation({ toc: { placement: 'left' }, cta: { placement: 'floating' } }, 'github'));
+    assert.match(left, /pseo-floating-cta pseo-floating-cta--right/, `${name} left TOC → CTA right`);
+    assert.match(left, /pseo-aside\{position:sticky;top:6rem/, `${name} sticky offset`);
+    const right = RENDERERS[name](withPresentation({ toc: { placement: 'right' }, cta: { placement: 'floating' } }, 'github'));
+    assert.doesNotMatch(right, /class(Name)?=\\?"pseo-floating-cta pseo-floating-cta--right/, `${name} right TOC → CTA left`);
+    assert.equal(count(right, /class(Name)?=\\?"pseo-floating-cta\\?"/g), 1, `${name} right TOC → plain (left) floating`);
+  }
+});
+
 test('floating + interactive: questions stay at the end WITHOUT a second button; floating is the only CTA button', () => {
   const out = RENDERERS.static(withPresentation({ cta: { placement: 'floating', mode: 'interactive' } }, 'github'));
   assert.match(out, /pseo-cta-questions/);

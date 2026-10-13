@@ -361,7 +361,7 @@ function buildBody({ content, entry, siteProfile }) {
     }
     // The floating CTA goes after </main> (see generateNextjsPage) so no
     // article wrapper can constrain its fixed positioning.
-    const afterMain = presentation.cta === 'floating' ? raw(buildFloatingCtaHtml(ctaForCards, 'Get Started')) : '';
+    const afterMain = presentation.cta === 'floating' ? raw(buildFloatingCtaHtml(ctaForCards, 'Get Started', { side: presentation.toc === 'left' ? 'right' : 'left' })) : '';
     return { body: out.map((l) => `      ${l}`).join('\n'), afterMain };
   }
 

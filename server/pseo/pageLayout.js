@@ -131,12 +131,14 @@ export function buildCtaCardHtml(cta, { interactive = false, buttonLabel = 'Lear
   return `<div class="${className}">${cta.headline ? `<p class="pseo-cta-card-title">${escapeHtml(cta.headline)}</p>` : ''}${includeBody && cta.bodyHtml ? `<div class="pseo-cta-card-body">${cta.bodyHtml}</div>` : ''}${interactive ? buildInteractiveHtml(cta.interactive) : ''}${href ? `<a class="pseo-cta-card-button" href="${escapeHtml(href)}">${escapeHtml(buttonLabel)}</a>` : ''}</div>`;
 }
 
-export function buildFloatingCtaHtml(cta, buttonLabel = 'Learn more') {
+// `side`: the floating button sits on the side away from a left TOC so the
+// two sticky elements never overlap (default bottom-left).
+export function buildFloatingCtaHtml(cta, buttonLabel = 'Learn more', { side = 'left' } = {}) {
   const href = safeHref(cta?.primaryActionPath);
   if (!href) return '';
   const headline = String(cta?.headline || '').trim();
   const label = headline && headline.length <= 40 ? headline : buttonLabel;
-  return `<a class="pseo-floating-cta" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
+  return `<a class="pseo-floating-cta${side === 'right' ? ' pseo-floating-cta--right' : ''}" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
 }
 
 // Wraps the article in the sidebar layout. `asideHtml` = the TOC only (the
@@ -164,7 +166,7 @@ ${s('.pseo-layout--left')}{grid-template-columns:240px minmax(0,1fr)${i}}
 ${s('.pseo-layout--right')}{grid-template-columns:minmax(0,1fr) 240px${i}}
 ${s('.pseo-layout--right > .pseo-aside')}{order:2${i}}
 ${s('.pseo-main')}{min-width:0${i}}
-${s('.pseo-aside')}{position:sticky${i};top:1.5rem${i};display:flex${i};flex-direction:column${i};gap:1rem${i};max-height:calc(100vh - 3rem)${i};overflow:auto${i}}
+${s('.pseo-aside')}{position:sticky${i};top:6rem${i};display:flex${i};flex-direction:column${i};gap:1rem${i};max-height:calc(100vh - 7.5rem)${i};overflow:auto${i}}
 ${s('.pseo-toc-nav')}{border:1px solid #e5e7eb${i};border-radius:10px${i};padding:1rem 1.1rem${i};background:#fff${i}}
 ${s('.pseo-toc-title')}{margin:0 0 .6rem${i};font-size:.75rem${i};font-weight:700${i};letter-spacing:.06em${i};text-transform:uppercase${i};color:#6b7280${i}}
 ${s('.pseo-toc-nav ol')}{margin:0${i};padding-left:1.1rem${i};list-style:decimal${i}}
@@ -192,6 +194,7 @@ ${buildFloatingCtaCss(accent)}`;
 // cannot turn it back into an inline link.
 export function buildFloatingCtaCss(accent = '#27272a') {
   return `a.pseo-floating-cta.pseo-floating-cta{position:fixed !important;left:1.25rem !important;right:auto !important;bottom:1.25rem !important;top:auto !important;z-index:2147483000 !important;display:inline-block !important;max-width:calc(100vw - 2.5rem);padding:.85rem 1.4rem;border-radius:9999px;background:${accent};color:#fff;font-weight:700;font-size:.95rem;line-height:1.3;text-decoration:none;box-shadow:0 8px 24px rgba(0,0,0,.18)}
-@media (max-width: 640px){a.pseo-floating-cta.pseo-floating-cta{left:1rem !important;right:1rem !important;text-align:center}}
+a.pseo-floating-cta.pseo-floating-cta--right{left:auto !important;right:1.25rem !important}
+@media (max-width: 640px){a.pseo-floating-cta.pseo-floating-cta,a.pseo-floating-cta.pseo-floating-cta--right{left:1rem !important;right:1rem !important;text-align:center}}
 `;
 }

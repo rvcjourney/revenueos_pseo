@@ -1003,7 +1003,7 @@ ${articleTsx}
     const layoutCss = `${sidebar ? '.pseo-content:has(.pseo-layout){max-width:1200px !important}\n' : ''}${buildLayoutCss('.pseo-content', { accent })}`;
     // The floating CTA sits outside <main> (a sibling in the page fragment),
     // so no article wrapper can constrain its fixed positioning.
-    const floatingTsx = presentation.cta === 'floating' ? `\n${html(buildFloatingCtaHtml(ctaForCards, ctaLabel))}` : '';
+    const floatingTsx = presentation.cta === 'floating' ? `\n${html(buildFloatingCtaHtml(ctaForCards, ctaLabel, { side: presentation.toc === 'left' ? 'right' : 'left' }))}` : '';
     mainTsx = `      <main className="pseo-content" style=${containerStyleTsx}>
         <style dangerouslySetInnerHTML={{ __html: ${jsExpr(layoutCss)} }} />
 ${heroTsx}
