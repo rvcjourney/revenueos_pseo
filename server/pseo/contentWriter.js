@@ -1,3 +1,4 @@
+import * as cheerio from 'cheerio';
 import { generateText } from '../lib/aiProvider.js';
 import { computeCeiling } from './wordCountTarget.js';
 
@@ -196,6 +197,14 @@ function normalizeActionPath(rawPath, validPaths) {
   return '/';
 }
 
+// The planner's short reader question for the CTA under the sidebar TOC
+// (pageLayout.js buildAsideCtaHtml). Used as a button label, so it must be a
+// single short question; anything else is dropped (the headline is used).
+export function ctaPrompt(raw) {
+  const s = stripEmDashes(String(raw || '')).replace(/\s+/g, ' ').replace(/^["'\s]+|["'\s]+$/g, '').trim();
+  return s.length >= 10 && s.length <= 90 && s.endsWith('?') && !/[<>]/.test(s) ? s : null;
+}
+
 // ---- Verified contact destination (every CTA variant) ----
 //
 // The single rule set for where a CTA (end-of-article, floating, interactive
@@ -208,6 +217,8 @@ function normalizeActionPath(rawPath, validPaths) {
 //     Research"). Both must also differ from the homepage HTML (a
 //     single-page app answers 200 for any path) and mention contact.
 //  3. Verified = same site, HTTP 2xx after redirects, and not the homepage.
+//  4. No contact page at all → the homepage's own enquiry FORM section, as
+//     "/#id" (findHomepageFormAnchor). Never the bare homepage.
 // Nothing verifiable → { path: null }: the CTA keeps its text but has no
 // link (never the homepage), and the reason is logged by the caller.
 const CONTACT_PATH_RE = /(^|\/)(contact(-us)?|get-in-touch|enquir(y|e)|inquir(y|e))(\.html?)?\/?$/i;
@@ -241,6 +252,34 @@ async function fetchPage(url, fetchImpl) {
   }
 }
 
+// The id to link to for a contact/enquiry form that lives on the homepage
+// (sites with no separate contact page). Only a real enquiry form counts —
+// at least two fields, one of them a message or phone/email field — never a
+// search box or a one-field newsletter signup, and never a form inside a
+// popup template (not reachable by an anchor). Candidate ids are the form's
+// own id and its ancestors' ids, nearest first; an id the page itself links
+// to ("#id") wins, otherwise the nearest contact-looking id. Null if none.
+const FORM_ANCHOR_ID_RE = /contact|enquir|inquir|quote|touch|form/i;
+export function findHomepageFormAnchor(html) {
+  if (!html || !/<form\b/i.test(html)) return null;
+  const $ = cheerio.load(html);
+  const linked = new Set($('a[href]').map((_, a) => (($(a).attr('href') || '').match(/^\/?#([^#?\s]+)$/) || [])[1]).get().filter(Boolean));
+  let fallback = null;
+  for (const form of $('form').toArray()) {
+    const $f = $(form);
+    const meta = `${$f.attr('name') || ''} ${$f.attr('aria-label') || ''} ${$f.attr('action') || ''} ${$f.attr('role') || ''}`;
+    if (/search|newsletter|subscribe|popup/i.test(meta) || $f.find('input[type="search"]').length) continue;
+    if ($f.closest('[data-elementor-type="popup"], .elementor-location-popup, [role="dialog"], .modal').length) continue;
+    const fields = $f.find('input:not([type="hidden"]):not([type="submit"]):not([type="button"]), textarea, select');
+    if (fields.length < 2 || !$f.find('textarea, input[type="email"], input[type="tel"]').length) continue;
+    const ids = [$f, ...$f.parents().toArray().map((p) => $(p))].map((el) => el.attr('id')).filter((id) => id && /^[A-Za-z][\w-]*$/.test(id));
+    const hit = ids.find((id) => linked.has(id));
+    if (hit) return hit;
+    fallback ||= ids.find((id) => FORM_ANCHOR_ID_RE.test(id)) || null;
+  }
+  return fallback;
+}
+
 export async function resolveContactDestination({ siteUrl, siteProfile, fetchImpl = fetch, useCache = true }) {
   let origin;
   try {
@@ -269,7 +308,12 @@ export async function resolveContactDestination({ siteUrl, siteProfile, fetchImp
     }
     if (result) break;
   }
-  if (!result) result = { path: null, verified: false, reason: `no contact page could be verified on ${origin.hostname} (checked ${linked.length + titled.length} linked and ${guessed.length} common path(s))` };
+  if (!result) {
+    const home = await fetchPage(origin.toString(), fetchImpl);
+    const anchor = home.ok ? findHomepageFormAnchor(home.html) : null;
+    if (anchor) result = { path: `/#${anchor}`, verified: true, source: 'homepage form', checkedUrl: `${origin.origin}/#${anchor}` };
+  }
+  if (!result) result = { path: null, verified: false, reason: `no contact page or homepage contact form could be verified on ${origin.hostname} (checked ${linked.length + titled.length} linked and ${guessed.length} common path(s))` };
   contactCache.set(key, { at: Date.now(), result });
   return result;
 }
@@ -756,6 +800,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
     bodyHtml: blueprint?.cta?.body ? `<p>${stripEmDashes(blueprint.cta.body)}</p>` : null,
     primaryActionPath: normalizeActionPath(blueprint?.cta?.primaryAction, validPaths),
     downloadOffer: stripEmDashes(blueprint?.cta?.downloadOffer) || null,
+    prompt: ctaPrompt(blueprint?.cta?.prompt),
   };
 
   // Resource-Based CTA feature, Phase 2. blueprint.resourceCta is Claude's

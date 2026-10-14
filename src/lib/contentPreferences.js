@@ -67,7 +67,9 @@ export const CTA_PLACEMENT_OPTIONS = [
   { value: 'default', label: 'Default' },
   { value: 'end', label: 'End of article' },
   { value: 'floating', label: 'Sticky floating CTA' },
+  { value: 'below-toc', label: 'Below TOC (sticky) + end' },
 ];
+export const BELOW_TOC_NEEDS_SIDEBAR = 'Choose a Left or Right sidebar TOC to place the CTA below it.';
 export const CTA_MODE_OPTIONS = [
   { value: 'standard', label: 'Standard CTA' },
   { value: 'interactive', label: 'Interactive AI CTA' },
@@ -97,7 +99,7 @@ export function formFromPreferences(prefs) {
     // existing behavior), sidebar CTA → end of article. Same mapping as the
     // backend (server/pseo/contentPreferences.js).
     toc: ['left', 'right'].includes(prefs?.toc?.placement) ? prefs.toc.placement : 'default',
-    ctaPlacement: prefs?.cta?.placement === 'sidebar' ? 'end' : ['end', 'floating'].includes(prefs?.cta?.placement) ? prefs.cta.placement : 'default',
+    ctaPlacement: prefs?.cta?.placement === 'sidebar' ? 'end' : ['end', 'floating', 'below-toc'].includes(prefs?.cta?.placement) ? prefs.cta.placement : 'default',
     ctaMode: prefs?.cta?.mode === 'interactive' ? 'interactive' : 'standard',
     wordCountOption: wc.option,
     customMinWords: wc.customMin,
@@ -121,6 +123,7 @@ export function buildContentPreferences(form, capabilities) {
     const reason = unsupportedReason(capabilities, group, value);
     if (reason) return { value: null, error: reason, field: group };
   }
+  if (form.ctaPlacement === 'below-toc' && !['left', 'right'].includes(form.toc)) return { value: null, error: BELOW_TOC_NEEDS_SIDEBAR, field: 'ctaPlacement' };
   const out = {};
   if (form.imageMode === 'none') out.images = { mode: 'none', count: 0 };
   if (form.imageMode === 'custom') {

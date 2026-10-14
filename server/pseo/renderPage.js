@@ -3,7 +3,7 @@ import { toTitleCase } from './staticPageRenderer.js';
 import { resolveColorExpr } from './themeResolution.js';
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
-import { isDefaultPresentation, hasSidebar, buildTocNavHtml, buildCtaCardHtml, buildFloatingCtaHtml, buildLayoutCss } from './pageLayout.js';
+import { isDefaultPresentation, hasSidebar, buildTocNavHtml, buildSidebarHtml, buildCtaCardHtml, buildFloatingCtaHtml, buildLayoutCss } from './pageLayout.js';
 
 // Re-exported for backward compatibility — this module's own tests
 // (renderPage.test.js) and any other existing importer keep working
@@ -986,12 +986,13 @@ ${tocTsx}${tocTsx ? '\n\n' : ''}${sectionsTsx}${sectionsTsx ? '\n\n' : ''}${faqT
     const ctaForCards = { ...cta, primaryActionPath };
     const html = (value, className) => `        <div${className ? ` className="${className}"` : ''} dangerouslySetInnerHTML={{ __html: ${jsExpr(value)} }} />`;
     // One CTA only: floating replaces the end CTA (interactive questions stay
-    // at the end without a second button). The sidebar holds the TOC only.
+    // at the end without a second button). 'below-toc' adds a CTA card under the
+    // sidebar TOC and keeps the end CTA (buildSidebarHtml).
     let endCtaTsx = ctaTsx;
     if (presentation.cta === 'floating') endCtaTsx = interactive ? html(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', includeBody: false, includeButton: false })) : '';
     else if (interactive) endCtaTsx = html(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', buttonLabel: ctaLabel }));
     const articleTsx = [sidebar ? '' : tocTsx, sectionsTsx, faqTsx, conclusionTsx, referencesTsx, resourceCtaTsx, endCtaTsx].filter(Boolean).join('\n\n');
-    const asideHtml = sidebar ? buildTocNavHtml(tocEntries) : '';
+    const asideHtml = sidebar ? buildSidebarHtml(presentation, buildTocNavHtml(tocEntries), ctaForCards) : '';
     const bodyTsx = sidebar
       ? `        <div className="pseo-layout-shell"><div className="pseo-layout pseo-layout--${presentation.toc === 'right' ? 'right' : 'left'}">
         <aside className="pseo-aside" dangerouslySetInnerHTML={{ __html: ${jsExpr(asideHtml)} }} />

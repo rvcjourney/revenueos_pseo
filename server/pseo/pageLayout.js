@@ -32,6 +32,14 @@ export function resolvePresentation(project, method, content) {
   // (contentWriter.js resolveContactDestination, applied per publish) or
   // null when none could be verified.
   const hasDestination = Boolean(safeHref(content?.cta?.primaryActionPath));
+  if (cta === 'below-toc' && !(toc === 'left' || toc === 'right')) {
+    notes.push('CTA below the TOC needs a left or right sidebar TOC — using the end-of-article CTA');
+    cta = 'end';
+  }
+  if (cta === 'below-toc' && !hasDestination) {
+    notes.push('CTA below the TOC needs a verified contact destination — none found, showing the end-of-article CTA without a link');
+    cta = 'end';
+  }
   if (cta === 'floating' && !hasDestination) {
     notes.push('floating CTA needs a verified contact destination — none found, showing the end-of-article CTA without a link');
     cta = 'end';
@@ -141,8 +149,24 @@ export function buildFloatingCtaHtml(cta, buttonLabel = 'Learn more', { side = '
   return `<a class="pseo-floating-cta${side === 'right' ? ' pseo-floating-cta--right' : ''}" href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
 }
 
-// Wraps the article in the sidebar layout. `asideHtml` = the TOC only (the
-// sidebar is reserved for it; the CTA is placed separately).
+// The sidebar column: the TOC box, plus — for the 'below-toc' placement — a
+// separate compact CTA card underneath it (a sibling, never inside the TOC
+// box). The column is sticky, so both stay on screen while scrolling; the
+// end-of-article CTA is kept as well. Button text: the planner's short
+// reader question (cta.prompt, e.g. "Looking to generate more qualified B2B
+// leads?"), else the CTA headline. Hidden where there is no side column.
+export function buildAsideCtaHtml(cta) {
+  const href = safeHref(cta?.primaryActionPath);
+  if (!href) return '';
+  const label = String(cta?.prompt || '').trim() || String(cta?.headline || '').trim() || 'Talk to our team';
+  return `<div class="pseo-aside-cta"><a class="pseo-aside-cta-button" href="${escapeHtml(href)}">${escapeHtml(label)}</a></div>`;
+}
+
+export function buildSidebarHtml(presentation, tocNavHtml, cta) {
+  return presentation?.cta === 'below-toc' ? `${tocNavHtml}${buildAsideCtaHtml(cta)}` : tocNavHtml;
+}
+
+// Wraps the article in the sidebar layout. `asideHtml` = buildSidebarHtml().
 export function wrapWithSidebar(side, asideHtml, mainHtml) {
   return `<div class="pseo-layout-shell"><div class="pseo-layout pseo-layout--${side === 'right' ? 'right' : 'left'}"><aside class="pseo-aside">${asideHtml}</aside><div class="pseo-main">${mainHtml}</div></div></div>`;
 }
@@ -167,12 +191,15 @@ ${s('.pseo-layout--right')}{grid-template-columns:minmax(0,1fr) 240px${i}}
 ${s('.pseo-layout--right > .pseo-aside')}{order:2${i}}
 ${s('.pseo-main')}{min-width:0${i}}
 ${s('.pseo-aside')}{position:sticky${i};top:6rem${i};display:flex${i};flex-direction:column${i};gap:1rem${i};max-height:calc(100vh - 7.5rem)${i};overflow:auto${i}}
-${s('.pseo-toc-nav')}{border:1px solid #e5e7eb${i};border-radius:10px${i};padding:1rem 1.1rem${i};background:#fff${i}}
+${s('.pseo-toc-nav')}{flex:0 1 auto${i};min-height:0${i};overflow:auto${i};border:1px solid #e5e7eb${i};border-radius:10px${i};padding:1rem 1.1rem${i};background:#fff${i}}
 ${s('.pseo-toc-title')}{margin:0 0 .6rem${i};font-size:.75rem${i};font-weight:700${i};letter-spacing:.06em${i};text-transform:uppercase${i};color:#6b7280${i}}
 ${s('.pseo-toc-nav ol')}{margin:0${i};padding-left:1.1rem${i};list-style:decimal${i}}
 ${s('.pseo-toc-nav li')}{margin:.35rem 0${i};font-size:.9rem${i};line-height:1.4${i}}
 ${s('.pseo-toc-nav.pseo-toc-nav a')}{color:inherit${i};text-decoration:none${i}}
 ${s('.pseo-toc-nav.pseo-toc-nav a:hover')}{color:${accent}${i};text-decoration:underline${i}}
+${s('.pseo-aside-cta')}{flex:none${i}}
+${s('a.pseo-aside-cta-button.pseo-aside-cta-button')}{display:block${i};padding:.85rem 1rem${i};border-radius:10px${i};background:${accent}${i};color:#fff${i};font-weight:700${i};font-size:.95rem${i};line-height:1.35${i};text-align:center${i};text-decoration:none${i};box-shadow:0 6px 18px rgba(0,0,0,.12)${i}}
+${s('a.pseo-aside-cta-button.pseo-aside-cta-button:hover')}{filter:brightness(1.08)${i};text-decoration:none${i}}
 ${s('.pseo-cta-card, .pseo-cta-interactive')}{border:1px solid #e5e7eb${i};border-radius:10px${i};padding:1.1rem 1.2rem${i};background:#f9fafb${i}}
 ${s('.pseo-cta-interactive')}{margin-top:3rem${i};padding:2rem${i}}
 ${s('.pseo-cta-card-title')}{margin:0 0 .5rem${i};font-weight:700${i};font-size:1.05rem${i};line-height:1.35${i}}
@@ -183,7 +210,7 @@ ${s('.pseo-cta-q')}{margin:0 0 .45rem${i};font-weight:600${i};font-size:.95rem${
 ${s('.pseo-cta-choices')}{display:flex${i};flex-wrap:wrap${i};gap:.4rem${i};margin:0${i};padding:0${i};list-style:none${i}}
 ${s('.pseo-cta-choices.pseo-cta-choices a')}{display:inline-block${i};padding:.35rem .8rem${i};border:1.5px solid ${accent}${i};border-radius:9999px${i};color:${accent}${i};font-size:.85rem${i};font-weight:600${i};text-decoration:none${i}}
 ${s('h2[id], h3[id], h4[id]')}{scroll-margin-top:6rem${i}}
-@container (max-width: 860px){${s('.pseo-layout, .pseo-layout--left, .pseo-layout--right')}{grid-template-columns:minmax(0,1fr)${i}}${s('.pseo-layout--right > .pseo-aside')}{order:0${i}}${s('.pseo-aside')}{position:static${i};max-height:none${i}}}
+@container (max-width: 860px){${s('.pseo-layout, .pseo-layout--left, .pseo-layout--right')}{grid-template-columns:minmax(0,1fr)${i}}${s('.pseo-layout--right > .pseo-aside')}{order:0${i}}${s('.pseo-aside')}{position:static${i};max-height:none${i}}${s('.pseo-aside-cta')}{display:none${i}}${s('.pseo-toc-nav')}{overflow:visible${i}}}
 ${buildFloatingCtaCss(accent)}`;
 }
 

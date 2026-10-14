@@ -30,7 +30,7 @@
 import { sanitizeCapturedHtml } from './websiteSnapshot.js';
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
-import { isDefaultPresentation, hasSidebar, makeHeadingIdFactory, buildTocNavHtml, buildCtaCardHtml, buildFloatingCtaHtml, wrapWithSidebar, buildLayoutCss } from './pageLayout.js';
+import { isDefaultPresentation, hasSidebar, makeHeadingIdFactory, buildTocNavHtml, buildSidebarHtml, buildCtaCardHtml, buildFloatingCtaHtml, wrapWithSidebar, buildLayoutCss } from './pageLayout.js';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -470,7 +470,7 @@ function renderWordpressPresentation(content, presentation) {
     .filter(Boolean)
     .join('\n');
   const inner = sidebar
-    ? wrapWithSidebar(presentation.toc, buildTocNavHtml(tocEntries), articleBody)
+    ? wrapWithSidebar(presentation.toc, buildSidebarHtml(presentation, buildTocNavHtml(tocEntries), content.cta), articleBody)
     : articleBody;
   const css = buildLayoutCss(`#${WP_ROOT_ID}`, { hardened: true });
   return `<div id="${WP_ROOT_ID}" style="${PSEO_CONTENT_INLINE_STYLE}">\n<style>${css}</style>\n${inner}\n</div>`;
@@ -712,7 +712,7 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
         }
         floatingCtaHtml += `\n<script>document.querySelectorAll('.pseo-toc-nav a[href*="#"]').forEach(function(a){var h=a.getAttribute('href');a.setAttribute('href',location.pathname+location.search+h.slice(h.indexOf('#')));});</script>`;
       }
-      sectionsHtml = wrapWithSidebar(presentation.toc, buildTocNavHtml(tocEntries, { pageHref }), articleBody);
+      sectionsHtml = wrapWithSidebar(presentation.toc, buildSidebarHtml(presentation, buildTocNavHtml(tocEntries, { pageHref }), content.cta), articleBody);
     } else {
       sectionsHtml = articleBody;
     }

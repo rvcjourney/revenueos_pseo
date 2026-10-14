@@ -19,6 +19,7 @@ import {
   CTA_PLACEMENT_OPTIONS,
   CTA_MODE_OPTIONS,
   TOC_WARNING,
+  BELOW_TOC_NEEDS_SIDEBAR,
   DEFAULT_FORM,
   formFromPreferences,
   unsupportedReason,
@@ -67,13 +68,17 @@ export default function PseoAgentPreferences() {
   }, [projectId]);
 
   const set = (key) => (value) => {
-    setForm((f) => ({ ...f, [key]: value }));
+    // The CTA below the TOC needs a sidebar TOC: switching the TOC back to
+    // Default moves that CTA to the end of the article.
+    setForm((f) => ({ ...f, [key]: value, ...(key === 'toc' && !['left', 'right'].includes(value) && f.ctaPlacement === 'below-toc' ? { ctaPlacement: 'end' } : {}) }));
     if (error.message) setError({ field: '', message: '' });
   };
 
   const withAvailability = (options, group) =>
     options.map((o) => {
-      const reason = unsupportedReason(capabilities, group, o.value);
+      const reason =
+        unsupportedReason(capabilities, group, o.value) ||
+        (group === 'ctaPlacement' && o.value === 'below-toc' && !['left', 'right'].includes(form.toc) ? BELOW_TOC_NEEDS_SIDEBAR : null);
       return reason ? { ...o, disabled: true, title: reason } : o;
     });
 
@@ -176,6 +181,11 @@ export default function PseoAgentPreferences() {
                 <SegmentedControl options={withAvailability(CTA_PLACEMENT_OPTIONS, 'ctaPlacement')} value={form.ctaPlacement} onChange={set('ctaPlacement')} disabled={saving} />
                 {error.field === 'ctaPlacement' && <InlineError>{error.message}</InlineError>}
                 {floatingReason && <p className="text-xs text-gray-400 mt-1.5">Sticky floating CTA is unavailable: {floatingReason}</p>}
+                {form.ctaPlacement === 'below-toc' && (
+                  <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
+                    A CTA button stays under the TOC while readers scroll, and the full CTA stays at the end of the article. On phones only the end CTA is shown.
+                  </p>
+                )}
 
                 <span className="block text-xs font-medium text-gray-600 mt-4 mb-1.5">CTA type</span>
                 <SegmentedControl options={CTA_MODE_OPTIONS} value={form.ctaMode} onChange={set('ctaMode')} disabled={saving} />

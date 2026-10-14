@@ -10,7 +10,7 @@
 
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
-import { isDefaultPresentation, hasSidebar, buildTocNavHtml, buildCtaCardHtml, buildFloatingCtaHtml, buildLayoutCss } from './pageLayout.js';
+import { isDefaultPresentation, hasSidebar, buildTocNavHtml, buildSidebarHtml, buildCtaCardHtml, buildFloatingCtaHtml, buildLayoutCss } from './pageLayout.js';
 import { toTitleCase } from './staticPageRenderer.js';
 
 const ROUTE_PREFIX = 'pseo';
@@ -343,7 +343,8 @@ function buildBody({ content, entry, siteProfile }) {
     const tocLines = sidebar ? [] : lines.slice(headerEnd, tocEnd);
     const middle = lines.slice(tocEnd, ctaStart);
     // One CTA only: floating replaces the end CTA (interactive questions stay
-    // at the end without a second button). The sidebar holds the TOC only.
+    // at the end without a second button). 'below-toc' adds a CTA card under the
+    // sidebar TOC and keeps the end CTA (buildSidebarHtml).
     let ctaLines = lines.slice(ctaStart);
     if (presentation.cta === 'floating') ctaLines = interactive ? [raw(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', includeBody: false, includeButton: false }))] : [];
     else if (interactive) ctaLines = [raw(buildCtaCardHtml(ctaForCards, { interactive, className: 'pseo-cta-interactive', buttonLabel: 'Get Started' }))];
@@ -352,7 +353,7 @@ function buildBody({ content, entry, siteProfile }) {
     const css = `${sidebar ? '.pseo-page:has(.pseo-layout){max-width:1200px !important}\n' : ''}${buildLayoutCss('.pseo-page', { accent })}`;
     const out = [`<style dangerouslySetInnerHTML={{ __html: ${j(css)} }} />`, ...header];
     if (sidebar) {
-      const asideHtml = buildTocNavHtml(tocEntries);
+      const asideHtml = buildSidebarHtml(presentation, buildTocNavHtml(tocEntries), ctaForCards);
       out.push(`<div className="pseo-layout-shell"><div className="pseo-layout pseo-layout--${presentation.toc === 'right' ? 'right' : 'left'}">`);
       out.push(`<aside className="pseo-aside" dangerouslySetInnerHTML={{ __html: ${j(asideHtml)} }} />`);
       out.push(`<div className="pseo-main">`, ...article, `</div></div></div>`);

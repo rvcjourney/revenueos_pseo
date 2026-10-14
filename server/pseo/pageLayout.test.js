@@ -6,7 +6,7 @@ import { renderContentBodyHtml, renderStaticHtmlPage } from './staticPageRendere
 import { renderPageTsx } from './renderPage.js';
 import { generateNextjsPage } from './nextjsComponentGenerator.js';
 import { effectiveWordCountTarget, withContactDestination } from './publishEntry.js';
-import { resolveContactDestination, contactCandidates } from './contentWriter.js';
+import { resolveContactDestination, contactCandidates, findHomepageFormAnchor, ctaPrompt } from './contentWriter.js';
 
 const VERIFIED = { verified: true, path: '/contact.html', source: 'site link' };
 const BASE_CONTENT = {
@@ -247,4 +247,69 @@ test('no verified contact page → CTA text stays but no link (never the homepag
   assert.equal(p.cta, 'end');
   assert.equal(p.ctaMode, 'standard');
   assert.match(p.notes.join(' '), /needs a verified contact destination/);
+});
+
+// ---- CTA below the sidebar TOC (sticky) + end-of-article CTA ----
+
+const WITH_PROMPT = { ...CONTENT, cta: { ...CONTENT.cta, prompt: 'Looking to generate more qualified B2B leads?' } };
+const asideOf = (out) => (out.match(/<aside class(?:Name)?=\\?"pseo-aside\\?"[\s\S]*?<\/aside>|<aside className="pseo-aside" dangerouslySetInnerHTML=\{\{ __html: "([\s\S]*?)" \}\} \/>/) || [''])[0];
+
+test('below-toc: saved only with a left/right TOC; supported on every method incl. WordPress', () => {
+  assert.equal(validateContentPreferences({ cta: { placement: 'below-toc' } }).valid, false);
+  assert.equal(validateContentPreferences({ toc: { placement: 'default' }, cta: { placement: 'below-toc' } }).valid, false);
+  assert.deepEqual(validateContentPreferences({ toc: { placement: 'left' }, cta: { placement: 'below-toc' } }).value, { toc: { placement: 'left' }, cta: { placement: 'below-toc' } });
+  for (const m of ['github', 'vercel', 'vps', 'wordpress']) assert.equal(presentationCapabilities(m).ctaPlacement['below-toc'], true, m);
+});
+
+test('below-toc: a separate CTA card under the TOC (sibling, not inside the TOC box) + the end CTA kept — every renderer', () => {
+  for (const [name, render] of Object.entries(RENDERERS)) {
+    const out = render(withPresentation({ toc: { placement: 'left' }, cta: { placement: 'below-toc' } }, name === 'wordpress' ? 'wordpress' : 'github', WITH_PROMPT));
+    const aside = asideOf(out);
+    assert.match(aside, /pseo-toc-nav[\s\S]*<\\?\/nav>\s*<div class=\\?"pseo-aside-cta\\?"/, `${name} card after the TOC box`);
+    assert.doesNotMatch((aside.match(/<nav[\s\S]*?<\\?\/nav>/) || [''])[0], /pseo-aside-cta/, `${name} not inside the TOC box`);
+    assert.match(aside, /href=\\?"\/contact\.html\\?">Looking to generate more qualified B2B leads\?</, `${name} question label → contact page`);
+    assert.equal(count(out, /class(Name)?=\\?"pseo-cta\\?"|class(Name)?=\\?"pseo-cta-button\\?"/g) >= 1, true, `${name} end CTA kept`);
+    assert.doesNotMatch(out, /class(Name)?=\\?"pseo-floating-cta/, `${name} no floating button`);
+  }
+});
+
+test('below-toc: button falls back to the CTA headline; hidden on narrow layouts; TOC box scrolls so the card stays visible', () => {
+  const out = RENDERERS.static(withPresentation({ toc: { placement: 'right' }, cta: { placement: 'below-toc' } }, 'github'));
+  assert.match(asideOf(out), />Book a growth diagnosis<\/a><\/div>/);
+  assert.match(out, /@container \(max-width: 860px\)\{[^\n]*\.pseo-aside-cta\{display:none/);
+  assert.match(out, /\.pseo-toc-nav\{flex:0 1 auto;min-height:0;overflow:auto/);
+});
+
+test('below-toc falls back to the end CTA: no sidebar TOC, or no verified destination', () => {
+  const noToc = resolvePresentation(project({ cta: { placement: 'below-toc' } }), 'github', CONTENT);
+  assert.equal(noToc.cta, 'end');
+  const unverified = withContactDestination(BASE_CONTENT, { verified: false, path: null });
+  const p = resolvePresentation(project({ toc: { placement: 'left' }, cta: { placement: 'below-toc' } }), 'github', unverified);
+  assert.equal(p.cta, 'end');
+  assert.match(p.notes.join(' '), /below the TOC needs a verified contact destination/);
+});
+
+test('ctaPrompt: one short question only', () => {
+  assert.equal(ctaPrompt('"Looking to generate more qualified B2B leads?"'), 'Looking to generate more qualified B2B leads?');
+  for (const bad of [null, 'Contact us', 'Short?', 'x'.repeat(95) + '?', '<b>Hi there friend?</b>']) assert.equal(ctaPrompt(bad), null, String(bad));
+});
+
+// ---- homepage contact form (sites without a contact page) ----
+
+const FORM = '<form name="Enquiry Form"><input name="n"><input type="email" name="e"><textarea></textarea></form>';
+test('homepage form anchor: a real enquiry form section, preferring an id the page links to; never search/newsletter/popup forms', () => {
+  assert.equal(findHomepageFormAnchor(`<a href="#contact-cta">Contact</a><section id="contact-cta"><div id="wrap">${FORM}</div></section>`), 'contact-cta');
+  assert.equal(findHomepageFormAnchor(`<section id="contact">${FORM}</section>`), 'contact');
+  assert.equal(findHomepageFormAnchor(`<section id="hero"><form role="search"><input type="search"><input></form></section>`), null);
+  assert.equal(findHomepageFormAnchor(`<section id="newsletter-form"><form name="Newsletter"><input type="email"><input></form></section>`), null);
+  assert.equal(findHomepageFormAnchor(`<div data-elementor-type="popup" id="popup-form">${FORM}</div>`), null);
+  assert.equal(findHomepageFormAnchor(`<section id="about"><p>No form</p></section>`), null);
+});
+
+test('contact destination: no contact page → the homepage form section "/#id" (never the bare homepage)', async () => {
+  const fetchImpl = fakeSite({ '/': { html: `<a href="#form">Enquire</a><section id="form">${FORM}</section>` } });
+  const d = await resolveContactDestination({ siteUrl: 'https://h.example/', siteProfile: { existingPages: [] }, fetchImpl, useCache: false });
+  assert.deepEqual([d.verified, d.path, d.source], [true, '/#form', 'homepage form']);
+  const none = await resolveContactDestination({ siteUrl: 'https://n.example/', siteProfile: { existingPages: [] }, fetchImpl: fakeSite({ '/': { html: '<h1>home</h1>' } }), useCache: false });
+  assert.equal(none.path, null);
 });

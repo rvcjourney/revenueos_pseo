@@ -48,6 +48,15 @@ test('retired options saved by older versions load as their replacements: No TOC
   assert.deepEqual(buildContentPreferences(form, ALL).value, { cta: { placement: 'end', mode: 'interactive' } });
 });
 
+test('CTA below the TOC: needs a left/right sidebar TOC; saved and restored with it', () => {
+  const r = buildContentPreferences({ ...DEFAULT_FORM, ctaPlacement: 'below-toc' }, ALL);
+  assert.equal(r.value, null);
+  assert.equal(r.field, 'ctaPlacement');
+  const saved = { toc: { placement: 'right' }, cta: { placement: 'below-toc' } };
+  assert.deepEqual(buildContentPreferences({ ...DEFAULT_FORM, toc: 'right', ctaPlacement: 'below-toc' }, ALL).value, saved);
+  assert.equal(formFromPreferences(saved).ctaPlacement, 'below-toc');
+});
+
 test('word count: moved logic unchanged (presets, custom validation, limits) and restores from a saved value', () => {
   assert.deepEqual(resolveWordCountSelection(null, '', ''), { value: null, error: null });
   assert.deepEqual(resolveWordCountSelection('800-1200', '', ''), { value: { min: 800, max: 1200 }, error: null });

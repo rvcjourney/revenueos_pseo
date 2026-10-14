@@ -9,10 +9,12 @@ import { validateWordCountTarget } from './wordCountTarget.js';
 //   {
 //     images: { mode: 'default' | 'none' | 'custom', count?: 1..4 },
 //     toc:    { placement: 'default' | 'left' | 'right' },
-//     cta:    { placement: 'default' | 'end' | 'floating',
+//     cta:    { placement: 'default' | 'end' | 'floating' | 'below-toc',
 //               mode: 'default' | 'standard' | 'interactive' },
 //     wordCountTarget: { min, max } | null      // wordCountTarget.js rules
 //   }
+// 'below-toc' = a sticky CTA card under the sidebar TOC PLUS the end-of-article
+// CTA; it needs toc 'left' or 'right' (rejected on save otherwise).
 // Older stored values ({ images: { mode: 'none', count: 0 } } /
 // { images: { mode: 'custom', count: 1|2 } }) remain valid. Two retired
 // options are only accepted when READING stored values (never when saving):
@@ -21,7 +23,7 @@ import { validateWordCountTarget } from './wordCountTarget.js';
 
 export const MAX_PAGE_IMAGES = 4;
 export const TOC_PLACEMENTS = ['default', 'left', 'right'];
-export const CTA_PLACEMENTS = ['default', 'end', 'floating'];
+export const CTA_PLACEMENTS = ['default', 'end', 'floating', 'below-toc'];
 const LEGACY_TOC = { none: 'default' };
 const LEGACY_CTA_PLACEMENT = { sidebar: 'end' };
 export const CTA_MODES = ['default', 'standard', 'interactive'];
@@ -99,6 +101,9 @@ export function validateContentPreferences(input, { allowLegacy = false } = {}) 
     if (m.value !== 'default') cta.mode = m.value;
     if (Object.keys(cta).length) out.cta = cta;
   }
+  if (!allowLegacy && out.cta?.placement === 'below-toc' && !['left', 'right'].includes(out.toc?.placement)) {
+    return { valid: false, error: 'cta.placement "below-toc" needs a left or right sidebar TOC' };
+  }
   if (input.wordCountTarget !== undefined && input.wordCountTarget !== null) {
     const r = validateWordCountTarget(input.wordCountTarget);
     if (!r.valid) return { valid: false, error: `wordCountTarget: ${r.error}` };
@@ -135,7 +140,7 @@ export function presentationCapabilities(method) {
   return {
     method: method || null,
     toc: { default: true, left: true, right: true },
-    ctaPlacement: { default: true, end: true, floating: !wordpress },
+    ctaPlacement: { default: true, end: true, floating: !wordpress, 'below-toc': true },
     ctaMode: { default: true, standard: true, interactive: true },
     reasons: wordpress ? { floating: 'WordPress themes control fixed positioning around the post body, so a floating CTA is not reliable there. Use the end-of-article placement.' } : {},
   };
