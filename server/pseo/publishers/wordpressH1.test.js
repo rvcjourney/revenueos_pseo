@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { themeShowsPostTitle, visibleH1Texts } from './wordpressAdapter.js';
+import { renderContentBodyHtml } from '../staticPageRenderer.js';
+import { resolvePresentation } from '../pageLayout.js';
+
+const CONTENT = { meta: { title: 'How Can X Grow?' }, sections: [{ heading: 'First', level: 'h2', bodyHtml: '<p>a</p>' }], cta: { headline: 'Talk', primaryActionPath: '/contact/' } };
+
+// Fake WordPress: one post with no H1 in its content; `pageHtml` is what its live page returns.
+function fakeSite(pageHtml, postContent = '<p>body</p>') {
+  return async (url) => {
+    if (url.includes('/wp-json/wp/v2/posts')) return { ok: true, json: async () => [{ link: 'https://s.example/p/', title: { rendered: 'Warm Leads &amp; Cold Leads' }, content: { rendered: postContent } }] };
+    return { ok: true, text: async () => pageHtml };
+  };
+}
+
+test('theme detection: title in a visible H1 → true; only inside an HTML comment (motm.tech) → false; no posts / errors → null', async () => {
+  assert.equal(await themeShowsPostTitle({ siteUrl: 'https://a.example', fetchImpl: fakeSite('<h1 class="entry-title">Warm Leads &amp; Cold Leads</h1>'), useCache: false }), true);
+  assert.equal(await themeShowsPostTitle({ siteUrl: 'https://b.example', fetchImpl: fakeSite('<!-- <section><h1>Warm Leads &amp; Cold Leads</h1></section> --><main>x</main>'), useCache: false }), false);
+  assert.equal(await themeShowsPostTitle({ siteUrl: 'https://c.example', fetchImpl: async () => ({ ok: true, json: async () => [] }), useCache: false }), null);
+  assert.equal(await themeShowsPostTitle({ siteUrl: 'https://d.example', fetchImpl: async () => { throw new Error('down'); }, useCache: false }), null);
+});
+
+test('theme detection ignores posts whose own content has an H1 (a hand-added H1 is not the theme)', async () => {
+  const r = await themeShowsPostTitle({ siteUrl: 'https://e.example', fetchImpl: fakeSite('<h1>Warm Leads &amp; Cold Leads</h1>', '<h1>Warm Leads &amp; Cold Leads</h1><p>x</p>'), useCache: false });
+  assert.equal(r, null);
+});
+
+test('visibleH1Texts drops commented-out, script and style H1s', () => {
+  assert.deepEqual(visibleH1Texts('<!-- <h1>Hidden</h1> --><script>"<h1>s</h1>"</script><h1>Shown <span>Here</span></h1>'), ['shown here']);
+});
+
+test('renderContentBodyHtml: no h1Title → byte-identical to before; h1Title → exactly one H1, first in the body, escaped', () => {
+  assert.equal(renderContentBodyHtml(CONTENT), renderContentBodyHtml(CONTENT, {}));
+  const html = renderContentBodyHtml(CONTENT, { h1Title: 'Warm Leads <Vs> Cold Leads' });
+  assert.equal((html.match(/<h1\b/g) || []).length, 1);
+  assert.match(html, /^<div[^>]*>\n<h1 class="pseo-title">Warm Leads &lt;Vs&gt; Cold Leads<\/h1>\n<section class="pseo-section">/);
+});
+
+test('renderContentBodyHtml with a sidebar TOC layout: the H1 sits above the layout, not inside a column', () => {
+  const presentation = resolvePresentation({ content_preferences: { toc: { placement: 'left' }, cta: { placement: 'below-toc' } } }, 'wordpress', CONTENT);
+  const html = renderContentBodyHtml({ ...CONTENT, presentation }, { h1Title: 'Warm Leads Vs Cold Leads' });
+  assert.equal((html.match(/<h1\b/g) || []).length, 1);
+  assert.ok(html.indexOf('<h1') < html.indexOf('<div class="pseo-layout-shell"'));
+  assert.ok(html.indexOf('</style>') < html.indexOf('<h1'));
+});

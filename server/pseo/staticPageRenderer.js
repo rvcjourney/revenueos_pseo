@@ -236,7 +236,7 @@ export function buildCtaHtml(cta) {
     <section class="pseo-cta">
       ${cta.headline ? `<h2>${escapeHtml(cta.headline)}</h2>` : ''}
       ${applyBodyFontSize(stripStatMarkers(cta.bodyHtml || ''))}
-      ${cta.primaryActionPath ? `<a class="pseo-cta-button" style="${CTA_BUTTON_INLINE_STYLE}" href="${escapeHtml(cta.primaryActionPath)}">Learn more</a>` : ''}
+      ${cta.primaryActionPath ? `<a class="pseo-cta-button" style="${CTA_BUTTON_INLINE_STYLE}" href="${escapeHtml(cta.primaryActionPath)}">${escapeHtml(cta.actionLabel || 'Learn more')}</a>` : ''}
     </section>`;
 }
 
@@ -397,7 +397,12 @@ function applyBodyFontSize(html) {
 // WordPress's own theme the same way header/footer injection would, so this
 // function stays siteProfile-free by design, not by that field's own
 // availability.
-export function renderContentBodyHtml(content = {}) {
+// `h1Title` (optional): only for a WordPress site whose theme does NOT print
+// the post title as a visible H1 (wordpressAdapter.js themeShowsPostTitle).
+// Then the body carries the page's one H1 itself — the same text as the
+// post title. Omitted (every other caller/site) → output unchanged.
+export function renderContentBodyHtml(content = {}, { h1Title = null } = {}) {
+  const h1Html = h1Title ? `<h1 class="pseo-title">${escapeHtml(h1Title)}</h1>` : '';
   // Never rendered — removed per explicit client direction: no free-standing
   // paragraph between the H1 (the WordPress post title) and the first H2
   // section, regardless of content. contentWriter.js no longer generates
@@ -431,9 +436,9 @@ export function renderContentBodyHtml(content = {}) {
   // changes this output; everything else keeps the existing body as-is.
   const presentation = content.presentation || null;
   if (isDefaultPresentation(presentation) || (!hasSidebar(presentation) && presentation.ctaMode !== 'interactive')) {
-    return `<div style="${PSEO_CONTENT_INLINE_STYLE}">\n${body}\n</div>`;
+    return `<div style="${PSEO_CONTENT_INLINE_STYLE}">\n${h1Html ? `${h1Html}\n` : ''}${body}\n</div>`;
   }
-  return renderWordpressPresentation(content, presentation);
+  return renderWordpressPresentation(content, presentation, h1Html);
 }
 
 // WordPress body with a TOC/CTA layout. WordPress only owns the post body
@@ -444,7 +449,7 @@ export function renderContentBodyHtml(content = {}) {
 // floating CTA is never requested here: contentPreferences.js blocks it for
 // WordPress and resolvePresentation() downgrades it.
 const WP_ROOT_ID = 'pseo-wp-root';
-function renderWordpressPresentation(content, presentation) {
+function renderWordpressPresentation(content, presentation, h1Html = '') {
   const interactive = presentation.ctaMode === 'interactive';
   const sidebar = hasSidebar(presentation);
   const nextId = makeHeadingIdFactory();
@@ -473,7 +478,8 @@ function renderWordpressPresentation(content, presentation) {
     ? wrapWithSidebar(presentation.toc, buildSidebarHtml(presentation, buildTocNavHtml(tocEntries), content.cta), articleBody)
     : articleBody;
   const css = buildLayoutCss(`#${WP_ROOT_ID}`, { hardened: true });
-  return `<div id="${WP_ROOT_ID}" style="${PSEO_CONTENT_INLINE_STYLE}">\n<style>${css}</style>\n${inner}\n</div>`;
+  // The H1 sits above the sidebar layout (full width), never inside a column.
+  return `<div id="${WP_ROOT_ID}" style="${PSEO_CONTENT_INLINE_STYLE}">\n<style>${css}</style>\n${h1Html ? `${h1Html}\n` : ''}${inner}\n</div>`;
 }
 
 // siteProfile.externalChrome is only usable when there's at least a header,
@@ -650,7 +656,7 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
     <section class="pseo-cta">
       ${content.cta.headline ? `<h2>${escapeHtml(content.cta.headline)}</h2>` : ''}
       ${stripStatMarkers(content.cta.bodyHtml || '')}
-      ${content.cta.primaryActionPath ? `<a class="pseo-cta-button" href="${escapeHtml(content.cta.primaryActionPath)}">Learn more</a>` : ''}
+      ${content.cta.primaryActionPath ? `<a class="pseo-cta-button" href="${escapeHtml(content.cta.primaryActionPath)}">${escapeHtml(content.cta.actionLabel || 'Learn more')}</a>` : ''}
     </section>`
     : '';
 

@@ -317,6 +317,47 @@ async function readBackRankMathMeta({ pageUrl, meta, fetchImpl }) {
 // insertOrReplaceRoute()). Never throws — degrades to
 // { success: false, ... } on any failure, same convention as every other
 // adapter here.
+// Does this site's theme render a post's title as a VISIBLE <h1>? Looks at
+// up to two recent published posts whose own content has no <h1> (so any H1
+// found must come from the theme), and checks their live pages with HTML
+// comments removed (motm.tech's theme title block is commented out).
+// true / false, or null when it can't be determined — callers treat null as
+// "leave the body unchanged". Cached per site; public reads only.
+const THEME_TITLE_CACHE_TTL_MS = 30 * 60 * 1000;
+const themeTitleCache = new Map();
+
+export function visibleH1Texts(html) {
+  const cleaned = String(html || '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, '');
+  return [...cleaned.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map((m) => normalizeText(m[1].replace(/<[^>]+>/g, ' ')).toLowerCase());
+}
+
+export async function themeShowsPostTitle({ siteUrl, fetchImpl = fetch, useCache = true }) {
+  const key = String(siteUrl).replace(/\/+$/, '');
+  const hit = useCache && themeTitleCache.get(key);
+  if (hit && Date.now() - hit.at < THEME_TITLE_CACHE_TTL_MS) return hit.value;
+  let value = null;
+  try {
+    const res = await fetchImpl(`${apiBase(siteUrl)}/posts?per_page=5&_fields=link,title,content`, { signal: AbortSignal.timeout(20000) });
+    const posts = res.ok ? await res.json() : [];
+    const candidates = (Array.isArray(posts) ? posts : []).filter((p) => p?.link && p?.title?.rendered && !/<h1[\s>]/i.test(p?.content?.rendered || '')).slice(0, 2);
+    for (const post of candidates) {
+      const page = await fetchImpl(post.link, { signal: AbortSignal.timeout(20000) });
+      if (!page.ok) continue;
+      const title = normalizeText(post.title.rendered.replace(/<[^>]+>/g, ' ')).toLowerCase();
+      const h1s = visibleH1Texts(await page.text());
+      value = h1s.some((t) => t && t.includes(title));
+      break;
+    }
+  } catch {
+    value = null;
+  }
+  themeTitleCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
 export async function deployToWordpressTarget({ target, entry, content, fetchImpl = fetch }) {
   const config = target.config || {};
   const password = decryptCredential(target.encrypted_credentials);
@@ -341,7 +382,12 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
   // from it. Deterministic, not AI-controlled — see toTitleCase()'s own
   // comment (staticPageRenderer.js).
   const title = toTitleCase(entry?.keyword) || content?.meta?.title || 'Untitled';
-  const bodyHtml = renderContentBodyHtml(content || {});
+  // Most themes print the post title as the page's H1; some (motm.tech) have
+  // that block disabled, leaving the page with no H1 at all. Only then does
+  // the body carry the H1 itself — the same text as the post title.
+  const showsTitle = await themeShowsPostTitle({ siteUrl, fetchImpl });
+  console.log(`${LOG} theme post-title H1 — ${showsTitle === true ? 'shown by theme' : showsTitle === false ? 'NOT shown by theme, adding H1 to the post body' : 'could not be determined, leaving the body unchanged'}`);
+  const bodyHtml = renderContentBodyHtml(content || {}, showsTitle === false ? { h1Title: title } : {});
   const headers = { ...authHeader(username, password), 'Content-Type': 'application/json' };
 
   let existingId = null;

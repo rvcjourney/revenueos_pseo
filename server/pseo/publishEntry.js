@@ -254,7 +254,9 @@ async function reconcileSavedInteractiveCta({ project, entry, content, siteProfi
 export function withContactDestination(content, destination) {
   if (!content?.cta) return content;
   const path = destination?.verified ? destination.path : null;
-  const cta = { ...content.cta, primaryActionPath: path, destinationVerified: Boolean(path) };
+  // actionLabel: the site's own button wording, only for a sign-up
+  // destination (e.g. "Get started"); null keeps each renderer's default.
+  const cta = { ...content.cta, primaryActionPath: path, destinationVerified: Boolean(path), actionLabel: path ? destination?.label || null : null };
   if (Array.isArray(cta.interactive?.questions)) {
     cta.interactive = {
       ...cta.interactive,

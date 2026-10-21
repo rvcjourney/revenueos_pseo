@@ -280,6 +280,40 @@ export function findHomepageFormAnchor(html) {
   return fallback;
 }
 
+// "example.com", "www.example.com" and "app.example.com" are the same site;
+// any other domain (social links, partners) is not.
+function sameRegistrableDomain(host, siteHost) {
+  const base = String(siteHost).toLowerCase().replace(/^www\./, '');
+  const h = String(host).toLowerCase();
+  return h === base || h.endsWith(`.${base}`);
+}
+
+const SIGNUP_TEXT_RE = /\b(get started|sign ?up|start (?:your |a )?free trial|start free|try (?:it )?(?:for )?free|create (?:an |your )?account|book a demo|request a demo|get a demo)\b/i;
+const LOGIN_TEXT_RE = /\b(sign ?in|log ?in)\b|\/login\b|\/signin\b/i;
+
+// Sign-up / demo buttons in the site's captured header, nav and footer, in
+// page order, https and on the site's own domain only. `label` is the
+// site's own wording (e.g. "Get started"), used as the CTA button text.
+export function findSignupLinks(siteProfile, origin) {
+  const ch = siteProfile?.externalChrome || {};
+  const html = [ch.headerHtml, ch.navHtml, ch.footerHtml].filter(Boolean).join('\n');
+  const out = [];
+  for (const m of html.matchAll(/<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    const label = m[2].replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+    if (!SIGNUP_TEXT_RE.test(label) || LOGIN_TEXT_RE.test(label) || LOGIN_TEXT_RE.test(m[1])) continue;
+    let url;
+    try {
+      url = new URL(m[1], origin);
+    } catch {
+      continue;
+    }
+    if (url.protocol !== 'https:' || !sameRegistrableDomain(url.hostname, origin.hostname)) continue;
+    if (url.hostname.replace(/^www\./, '') === origin.hostname.replace(/^www\./, '') && (url.pathname === '/' || url.pathname === '')) continue;
+    if (!out.some((l) => l.url === url.toString())) out.push({ url: url.toString(), label: label.length <= 30 ? label : 'Get started' });
+  }
+  return out;
+}
+
 export async function resolveContactDestination({ siteUrl, siteProfile, fetchImpl = fetch, useCache = true }) {
   let origin;
   try {
@@ -313,7 +347,18 @@ export async function resolveContactDestination({ siteUrl, siteProfile, fetchImp
     const anchor = home.ok ? findHomepageFormAnchor(home.html) : null;
     if (anchor) result = { path: `/#${anchor}`, verified: true, source: 'homepage form', checkedUrl: `${origin.origin}/#${anchor}` };
   }
-  if (!result) result = { path: null, verified: false, reason: `no contact page or homepage contact form could be verified on ${origin.hostname} (checked ${linked.length + titled.length} linked and ${guessed.length} common path(s))` };
+  if (!result) {
+    // Product (SaaS) sites often have no contact page or form: their main
+    // action is the header's sign-up button, usually on their own app
+    // subdomain (app.quickicp.com/signup). Only that site's own domain.
+    for (const link of findSignupLinks(siteProfile, origin)) {
+      const page = await fetchPage(link.url, fetchImpl);
+      if (!page.ok || !sameRegistrableDomain(new URL(page.finalUrl).hostname, origin.hostname)) continue;
+      result = { path: link.url, verified: true, source: 'site sign-up button', label: link.label, checkedUrl: page.finalUrl };
+      break;
+    }
+  }
+  if (!result) result = { path: null, verified: false, reason: `no contact page, homepage contact form or sign-up button could be verified on ${origin.hostname} (checked ${linked.length + titled.length} linked and ${guessed.length} common path(s))` };
   contactCache.set(key, { at: Date.now(), result });
   return result;
 }
