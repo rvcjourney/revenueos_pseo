@@ -1,46 +1,32 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Coins } from 'lucide-react';
+import { fetchCredits } from '../../api.js';
 
-// Account-level credits — a UI slot for a real credits/usage API that does
-// not exist in this backend yet (confirmed: no route, no table, no billing
-// logic anywhere in server/pseo/ or server/lib/ as of this pass). Per this
-// feature's own explicit instruction — "do not invent the calculation,"
-// "do not pretend fake credits are real user balances" — this deliberately
-// shows no number at all rather than a plausible-looking placeholder like
-// "1,240" that a user could mistake for their real balance. Swap the
-// disabled state below for a real fetch the moment a backend endpoint
-// exists; nothing else about this component needs to change.
+// Header credit balance (available = balance − credits held for pages in
+// progress), linking to the Credits page. Shows nothing while loading or if
+// credits are unavailable, so the header never shows a made-up number.
 export default function CreditsBadge() {
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef(null);
+  const [available, setAvailable] = useState(null);
 
   useEffect(() => {
-    function handleClickOutside(e) {
-      if (containerRef.current && !containerRef.current.contains(e.target)) setOpen(false);
-    }
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    let cancelled = false;
+    fetchCredits()
+      .then((a) => !cancelled && setAvailable(a.available))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   return (
-    <div className="relative" ref={containerRef}>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1.5 text-xs font-medium text-gray-500 hover:text-gray-900 border border-gray-200 hover:border-gray-300 rounded-full px-2.5 py-1 transition-colors"
-      >
-        <Coins className="w-3.5 h-3.5" /> Credits
-      </button>
-
-      {open && (
-        <div className="absolute right-0 top-full mt-1.5 w-64 bg-white rounded-xl shadow-popover border border-gray-200 z-50 p-4">
-          <p className="text-sm font-semibold text-gray-900 mb-1">Credits</p>
-          <p className="text-xs text-gray-500 leading-relaxed">
-            Usage-based billing isn't live yet — this account isn't metered, and nothing here is charging or limiting
-            your generations right now.
-          </p>
-        </div>
-      )}
-    </div>
+    <Link
+      to="/credits"
+      className="flex items-center gap-1.5 text-xs font-medium text-gray-500 hover:text-gray-900 border border-gray-200 hover:border-gray-300 rounded-full px-2.5 py-1 transition-colors"
+      title="Credits"
+    >
+      <Coins className="w-3.5 h-3.5" />
+      {available === null ? 'Credits' : <span className="tabular-nums">{available} credits</span>}
+    </Link>
   );
 }

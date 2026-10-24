@@ -10,6 +10,7 @@ import PseoAgentSelectWebsite from './pages/PseoAgentSelectWebsite.jsx';
 import PseoAgentAddPages from './pages/PseoAgentAddPages.jsx';
 import PseoAgentReview from './pages/PseoAgentReview.jsx';
 import PseoAgentPreferences from './pages/PseoAgentPreferences.jsx';
+import PseoAgentCredits from './pages/PseoAgentCredits.jsx';
 import PseoAgentRun from './pages/PseoAgentRun.jsx';
 import PseoAgentConnections from './pages/PseoAgentConnections.jsx';
 import PseoAgentPublishedPages from './pages/PseoAgentPublishedPages.jsx';
@@ -125,6 +126,14 @@ export default function App() {
           element={
             <RequireAuth>
               <PseoAgentPublishedPages />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/credits"
+          element={
+            <RequireAuth>
+              <PseoAgentCredits />
             </RequireAuth>
           }
         />

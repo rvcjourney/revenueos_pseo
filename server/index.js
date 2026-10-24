@@ -1,11 +1,13 @@
 import './env.js'; // must be the first import — routes below read process.env at module load time
 import express from 'express';
+import { sweepExpiredHolds } from './billing/creditService.js';
 import cors from 'cors';
 import projectsRouter from './routes/projects.js';
 import generateRouter from './routes/generate.js';
 import replitAppsRouter from './routes/replitApps.js';
 import generationsRouter from './routes/generations.js';
 import meRouter from './routes/me.js';
+import creditsRouter from './routes/credits.js';
 import pseoRouter from './pseo/pseoRoutes.js';
 import domainsRouter, { askHandler } from './routes/domains.js';
 import { handleLeadSubmission, leadsCors, leadsRateLimit } from './routes/leads.js';
@@ -136,6 +138,7 @@ app.use('/api/generate', generateRouter);
 app.use('/api/replit-apps', replitAppsRouter);
 app.use('/api/generations', generationsRouter);
 app.use('/api/me', meRouter);
+app.use('/api/credits', creditsRouter);
 app.use('/api/pseo', pseoRouter);
 app.use('/api/domains', domainsRouter);
 
@@ -157,6 +160,11 @@ app.use((err, req, res, next) => {
 
 const port = process.env.PORT || 3001;
 app.listen(port, () => logger.info(`Server listening on :${port}`));
+
+// Credits: release holds left open by a restart mid-page (on boot, then every
+// 10 minutes). A no-op while credits are off.
+sweepExpiredHolds().catch(() => {});
+setInterval(() => sweepExpiredHolds().catch(() => {}), 10 * 60 * 1000).unref();
 
 resumeInterruptedPolls().catch((err) => logger.error('Failed to resume interrupted builds:', err?.stack || err));
 resumeInterruptedAutoRuns().catch((err) => logger.error('Failed to resume interrupted PSEO Agent auto-runs:', err?.stack || err));

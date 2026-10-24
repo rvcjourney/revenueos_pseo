@@ -45,6 +45,7 @@ import {
 import { startResumeRun, isAutoRunActive } from './autoRunner.js';
 import { requestStop } from './runCancellation.js';
 import { renderStaticHtmlPage } from './staticPageRenderer.js';
+import { chargeSectionRewrite, checkBatchCredits, InsufficientCreditsError } from '../billing/creditCharge.js';
 
 const router = createRouter();
 const upload = multer({ storage: multer.memoryStorage() });
@@ -691,6 +692,7 @@ router.get('/published-pages/:projectId', async (req, res) => {
       monthIndex: monthIndexByPlanId.get(e.plan_id) ?? null,
       datePublished: e.published_at || null,
       verifiedAt: e.verified_at || null,
+      creditsUsed: e.credits_used ?? null,
       sortDate: e.published_at || e.created_at,
     }))
     .sort((a, b) => new Date(b.sortDate) - new Date(a.sortDate))
@@ -1174,6 +1176,7 @@ router.post('/publish', async (req, res) => {
       // publishPage() throws a step-tagged error message (e.g. "[deploy] ...")
       // for any genuine failure — never leaves a partial-publish state silently.
       console.error('[pseo:publish] unhandled error:', err);
+      if (err instanceof InsufficientCreditsError) return res.status(402).json({ error: err.message, code: err.code, needed: err.needed, available: err.available });
       res.status(502).json({ error: err.message });
     }
   } finally {
@@ -1263,7 +1266,7 @@ router.post('/publish-batch', async (req, res) => {
       successCount++;
     } catch (err) {
       console.error(`[pseo:publish-batch] ${progress} failed — entryId=${entryId}:`, err);
-      results.push({ entryId, ok: false, error: err.message });
+      results.push({ entryId, ok: false, error: err.message, ...(err instanceof InsufficientCreditsError ? { code: err.code } : {}) });
       failCount++;
     } finally {
       endEntryPublish(entryId);
@@ -1467,6 +1470,7 @@ router.post('/regenerate', async (req, res) => {
       // database row are untouched by a thrown error; the caller only ever
       // sees a clear failure message, never a silently broken/deleted page.
       console.error('[pseo:regenerate] unhandled error — the previous page remains untouched:', err);
+      if (err instanceof InsufficientCreditsError) return res.status(402).json({ error: err.message, code: err.code, needed: err.needed, available: err.available });
       res.status(502).json({ error: err.message });
     }
   } finally {
@@ -1701,14 +1705,22 @@ router.post('/regenerate-section', async (req, res) => {
 
   try {
     const [companyData, siteProfile] = await Promise.all([loadCompanyData(project.id), readSiteProfile(project)]);
-    const result = await regeneratePiece({
-      pieceType: parsed.pieceType,
-      existing,
-      instruction,
-      blueprint: entry.page_blueprint,
-      companyData,
-      siteProfile,
-      aiConfig: buildAiConfig(project),
+    // Credits: a flat section-rewrite charge, held before the AI call and
+    // returned if the rewrite fails (server/billing/creditCharge.js).
+    const result = await chargeSectionRewrite({
+      project,
+      entry,
+      logTag: '[pseo:regenerate-section]',
+      rewrite: () =>
+        regeneratePiece({
+          pieceType: parsed.pieceType,
+          existing,
+          instruction,
+          blueprint: entry.page_blueprint,
+          companyData,
+          siteProfile,
+          aiConfig: buildAiConfig(project),
+        }),
     });
 
     const updatedContent = { ...content };
@@ -1743,6 +1755,7 @@ router.post('/regenerate-section', async (req, res) => {
     // writePageContent()'s own pieces) so a failed rewrite never silently
     // overwrites the user's existing, already-published content.
     console.error('[pseo:regenerate-section] failed:', err);
+    if (err instanceof InsufficientCreditsError) return res.status(402).json({ error: err.message, code: err.code, needed: err.needed, available: err.available });
     res.status(502).json({ error: err.message });
   }
 });
@@ -3229,6 +3242,17 @@ router.post('/finalize-keywords', async (req, res) => {
   const toKeep = allEntries.filter((e) => finalizedSet.has(e.id));
   const toDiscard = allEntries.filter((e) => !finalizedSet.has(e.id));
   if (!toKeep.length) return res.status(400).json({ error: 'None of the given entryIds belong to this plan' });
+
+  // Credits: can the balance cover every finalized page? Shadow mode only
+  // logs; enforce mode refuses before anything is changed. Each page is
+  // still held/charged individually as it is generated.
+  const creditCheck = await checkBatchCredits({ project, pages: toKeep.length });
+  if (creditCheck.needed != null) {
+    console.log(`[pseo:finalize-keywords] credits — ${toKeep.length} page(s) × ${creditCheck.perPage} = ${creditCheck.needed}, available ${creditCheck.available}${creditCheck.internal ? ' (internal account)' : ''}${creditCheck.fits ? '' : ` — ${creditCheck.mode === 'enforce' ? 'refused' : 'shadow: would be refused'}`}`);
+  }
+  if (!creditCheck.ok) {
+    return res.status(402).json({ error: `Not enough credits: ${toKeep.length} page(s) need ${creditCheck.needed} credits and ${creditCheck.available} are available.`, code: 'insufficient_credits', needed: creditCheck.needed, available: creditCheck.available });
+  }
 
   // Refuses to discard anything already past the review stage (a genuinely
   // impossible state at this point in the flow — finalize is only ever

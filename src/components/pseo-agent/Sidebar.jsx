@@ -1,5 +1,5 @@
 import { Link, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Activity, Rocket, Globe, ChevronsLeft, ChevronsRight, Sparkles, FilePlus2 } from 'lucide-react';
+import { LayoutDashboard, Activity, Rocket, Globe, ChevronsLeft, ChevronsRight, Sparkles, FilePlus2, Coins } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth.js';
 
 // The persistent left navigation. Two sections:
@@ -123,6 +123,9 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
               />
             </>
           )}
+          {/* Credit system — right after Publishing (account-level, so it is
+              also shown when no project is open). */}
+          <SidebarLink to="/credits" icon={Coins} label="Credits" active={location.pathname === '/credits'} collapsed={collapsed} onClick={onCloseMobile} />
         </nav>
 
         <div className="border-t border-sidebar-border p-2.5 space-y-2">

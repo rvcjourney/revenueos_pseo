@@ -233,6 +233,14 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
         await deps.setEntryStatus(freshEntry.id, 'stopped', null, { stopped_by_user: true, stopped_at_stage: 'generating' });
         return { stopped: true, stoppedAt: i, reason: 'user-stop' };
       }
+      if (err?.code === 'insufficient_credits') {
+        // Enforce mode only (shadow mode never refuses): this page could not
+        // be started; nothing was generated or charged. Resume after credits
+        // are added.
+        console.log(`${logTag} [${progress}] not enough credits — run paused: ${err.message}`);
+        await deps.setEntryStatus(freshEntry.id, 'failed', err.message);
+        return { stopped: true, stoppedAt: i, reason: 'insufficient-credits' };
+      }
       console.error(`${logTag} [${progress}] generation failed — stopping run, later pages will not be generated:`, err);
       await deps.setEntryStatus(freshEntry.id, 'failed', String(err.message || err));
       return { stopped: true, stoppedAt: i, reason: 'generation-failed' };

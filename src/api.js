@@ -451,3 +451,27 @@ export async function fetchPseoPreview(entryId) {
   if (!res.ok) throw new Error(data.error || 'Preview is not available yet');
   return data;
 }
+
+// ---- Credits (server/routes/credits.js) ----
+async function creditsRequest(path, { method = 'GET', body } = {}) {
+  const res = await fetch(`${API_BASE}/api/credits${path}`, {
+    method,
+    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(await authHeaders()) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Credits request failed');
+  return data;
+}
+
+// { balance, reserved, available, isInternal, mode, isCreditAdmin }
+export const fetchCredits = () => creditsRequest('/me');
+// { history: [{ type, credits, balanceAfter, keyword, reason, breakdown, at }] }
+export const fetchCreditHistory = () => creditsRequest('/history');
+// { perPage, breakdown, pages, total, available, isInternal, mode }
+export const estimateCredits = (projectId, { contentPreferences, pages } = {}) =>
+  creditsRequest('/estimate', { method: 'POST', body: { projectId, contentPreferences, pages } });
+export const fetchCreditSettings = () => creditsRequest('/admin/settings');
+export const saveCreditSettings = (settings) => creditsRequest('/admin/settings', { method: 'PUT', body: settings });
+export const fetchCreditAccounts = () => creditsRequest('/admin/accounts');
+export const grantCredits = ({ userId, credits, reason }) => creditsRequest('/admin/grant', { method: 'POST', body: { userId, credits, reason } });

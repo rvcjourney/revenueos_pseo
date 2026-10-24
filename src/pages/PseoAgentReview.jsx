@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams, useLocation, useNavigate, Link } from 'react-router-dom';
 import { Loader2, CheckSquare, Square, Pencil, Trash2, Plus, ChevronDown, ChevronRight, ListChecks, ArrowLeft } from 'lucide-react';
-import { fetchProjects, fetchPseoPlans, updatePseoEntry, addPseoEntry, removePseoEntry, finalizeKeywordsPseo } from '../api.js';
+import { fetchProjects, fetchPseoPlans, updatePseoEntry, addPseoEntry, removePseoEntry, finalizeKeywordsPseo, estimateCredits } from '../api.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
@@ -164,6 +164,17 @@ export default function PseoAgentReview() {
   const [addError, setAddError] = useState('');
   const [finalizing, setFinalizing] = useState(false);
   const [finalizeError, setFinalizeError] = useState('');
+  const [credits, setCredits] = useState(null);
+  useEffect(() => {
+    if (!selectedIds.size) return setCredits(null);
+    let cancelled = false;
+    estimateCredits(projectId, { pages: selectedIds.size })
+      .then((c) => !cancelled && setCredits(c))
+      .catch(() => !cancelled && setCredits(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, selectedIds.size]);
 
   // Refresh-safe fallback: router state is only present right after
   // navigating from PseoAgentSetup.jsx — a reload (or a direct link) has
@@ -310,6 +321,9 @@ export default function PseoAgentReview() {
   }
 
   const selectedCount = selectedIds.size;
+  // Credits for the selected pages, worked out by the server from the
+  // project's saved Content Preferences (server/routes/credits.js).
+  const notEnoughCredits = Boolean(credits && credits.mode === 'enforce' && !credits.isInternal && credits.total > credits.available);
 
   return (
     <PseoAgentLayout>
@@ -388,7 +402,18 @@ export default function PseoAgentReview() {
             <p className="text-sm text-gray-500 mb-3">
               Selected: <span className="font-semibold text-gray-900">{selectedCount}</span> of {entries.length}
             </p>
-            <Button size="lg" fullWidth loading={finalizing} disabled={!selectedCount} onClick={handleFinalize}>
+            {credits && (
+              <div className="text-sm text-gray-600 mb-3">
+                <p>
+                  Credits: <span className="tabular-nums">{credits.pages} page(s) × {credits.perPage}</span> ={' '}
+                  <span className="font-semibold text-gray-900 tabular-nums">{credits.total}</span> · Available{' '}
+                  <span className="tabular-nums">{credits.available}</span>
+                </p>
+                <p className="text-xs text-gray-400 mt-0.5">{credits.breakdown.map((b) => `${b.label} ${b.credits}`).join(' + ')} per page</p>
+                {notEnoughCredits && <p className="text-sm text-danger mt-1">Not enough credits for {credits.pages} page(s). Select fewer pages or ask an admin for credits.</p>}
+              </div>
+            )}
+            <Button size="lg" fullWidth loading={finalizing} disabled={!selectedCount || notEnoughCredits} onClick={handleFinalize}>
               {finalizing ? 'Starting…' : 'Finalize Keywords'}
             </Button>
             {!selectedCount && <p className="text-xs text-gray-400 mt-2">Select at least one keyword to continue.</p>}

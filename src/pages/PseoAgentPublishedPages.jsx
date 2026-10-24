@@ -95,6 +95,7 @@ export default function PseoAgentPublishedPages() {
                     <Th>Keyword</Th>
                     <Th>Published</Th>
                     <Th>Status</Th>
+                    <Th align="right">Credits</Th>
                     <Th align="right">Live page</Th>
                   </tr>
                 </thead>
@@ -104,16 +105,19 @@ export default function PseoAgentPublishedPages() {
                     const publishedLabel = formatExactTimestamp(page.datePublished);
                     return (
                       <Tr key={page.id}>
-                        <Td className="max-w-xs">
+                        <Td className="max-w-[17rem]">
                           <p className="font-medium text-gray-900 truncate">{page.title}</p>
                           {page.pageType && <p className="text-xs text-gray-400 mt-0.5">{page.pageType}</p>}
                         </Td>
-                        <Td className="text-gray-600 max-w-[14rem] truncate">{page.keyword}</Td>
+                        <Td className="text-gray-600 max-w-[10rem] truncate">{page.keyword}</Td>
                         <Td className="text-gray-500 whitespace-nowrap">
                           {publishedLabel || <span className="text-gray-300">Not yet confirmed</span>}
                         </Td>
                         <Td>
                           <Badge tone={meta.tone}>{meta.label}</Badge>
+                        </Td>
+                        <Td align="right" className="text-gray-600 tabular-nums">
+                          {page.creditsUsed != null ? page.creditsUsed : <span className="text-gray-300">—</span>}
                         </Td>
                         <Td align="right">
                           {page.liveUrl ? (

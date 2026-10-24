@@ -386,3 +386,5 @@ alter table lpb_pseo_entries add column if not exists word_count_target jsonb;
 -- (no images). Validated by server/pseo/contentPreferences.js, e.g.
 -- {"images":{"mode":"none","count":0}} or {"images":{"mode":"custom","count":2}}.
 alter table lpb_projects add column if not exists content_preferences jsonb;
+
+-- Credit system: see supabase/credits.sql (run it once in the SQL editor).

@@ -15,6 +15,7 @@ import { isStopRequested } from './runCancellation.js';
 import { resolveWordCountTarget } from './wordCountTarget.js';
 import { resolveImageCount, readContentPreferences } from './contentPreferences.js';
 import { generatePageImages } from './pageImages.js';
+import { chargePageGeneration, chargeAddedParts } from '../billing/creditCharge.js';
 import { generateInteractiveCta } from './interactiveCta.js';
 import { resolvePresentation, isDefaultPresentation } from './pageLayout.js';
 import { analyzePreviousPage, buildRegenerationRevisionNotes } from './regenerateAnalysis.js';
@@ -95,7 +96,7 @@ export function buildAiConfig(project) {
 // validation-gate loop reuses this SAME resolved value rather than
 // re-resolving it a second time, so a corrupted/edge-case stored value can
 // never be interpreted two different ways within one publish attempt.
-export async function getContentForEntry({ project, entry, regenerate, logTag, revisionNotes, shouldStop = () => isStopRequested(project.id) }) {
+export async function getContentForEntry({ project, entry, regenerate, logTag, revisionNotes, shouldStop = () => isStopRequested(project.id), creditKey = null, chargeCredits = true }) {
   const aiConfig = buildAiConfig(project);
   const siteProfile = await readSiteProfile(project);
   const wordCountTarget = resolveWordCountTarget(effectiveWordCountTarget(entry, project));
@@ -130,100 +131,118 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
   console.log(
     `${logTag} regenerating — entryId=${entry.id} regenerate=${Boolean(regenerate)} hadSavedContent=${Boolean(entry.generated_content)}`
   );
-  const companyData = await loadCompanyData(project.id);
+  // Credits (server/billing/creditCharge.js): held before the AI work starts,
+  // used when the content is saved (only the parts actually delivered), and
+  // returned if generation fails or the run is stopped. `chargeCredits` is
+  // false for publishEntry()'s automatic quality-check rewrite — the page was
+  // already charged for this content. Re-publishing saved content (the
+  // branch above) never comes through here, so it is always free.
+  const generateFresh = async () => {
+    const companyData = await loadCompanyData(project.id);
 
-  // --- Knowledge Extraction stage (additive, CLAUDE.md §14) ---
-  // Runs after the site is read (siteProfile, above) and before competitor
-  // research (below): turns the plain companyData string into a validated
-  // structured Knowledge Base object. The merge back into a companyData
-  // STRING happens in the Content Merge & Dedupe stage below (which also
-  // needs the raw Knowledge Base to dedupe competitor research against), so
-  // that merge only ever happens once. Wrapped in its own try/catch as a
-  // second safety net on top of extractKnowledgeBase()'s own "never throws"
-  // design: a bug in this new stage must never break an existing, working
-  // publish.
-  // scrapedText: siteProfile.externalContentText is only ever set by
-  // readSite.js's external-website branch (CLAUDE.md §14) — for a normal
-  // LPB project's siteProfile this key simply doesn't exist, so this
-  // evaluates to `undefined`, functionally identical to the `null` this line
-  // hardcoded before external-project support existed. Zero behavior change
-  // for the existing GitHub-based path.
-  let knowledgeBase = null;
-  try {
-    knowledgeBase = await extractKnowledgeBase({ companyData, scrapedText: siteProfile.externalContentText, siteProfile, aiConfig });
-  } catch (err) {
-    console.error(`${logTag} Knowledge Extraction failed unexpectedly — continuing without a Knowledge Base:`, err);
-  }
+    // --- Knowledge Extraction stage (additive, CLAUDE.md §14) ---
+    // Runs after the site is read (siteProfile, above) and before competitor
+    // research (below): turns the plain companyData string into a validated
+    // structured Knowledge Base object. The merge back into a companyData
+    // STRING happens in the Content Merge & Dedupe stage below (which also
+    // needs the raw Knowledge Base to dedupe competitor research against), so
+    // that merge only ever happens once. Wrapped in its own try/catch as a
+    // second safety net on top of extractKnowledgeBase()'s own "never throws"
+    // design: a bug in this new stage must never break an existing, working
+    // publish.
+    // scrapedText: siteProfile.externalContentText is only ever set by
+    // readSite.js's external-website branch (CLAUDE.md §14) — for a normal
+    // LPB project's siteProfile this key simply doesn't exist, so this
+    // evaluates to `undefined`, functionally identical to the `null` this line
+    // hardcoded before external-project support existed. Zero behavior change
+    // for the existing GitHub-based path.
+    let knowledgeBase = null;
+    try {
+      knowledgeBase = await extractKnowledgeBase({ companyData, scrapedText: siteProfile.externalContentText, siteProfile, aiConfig });
+    } catch (err) {
+      console.error(`${logTag} Knowledge Extraction failed unexpectedly — continuing without a Knowledge Base:`, err);
+    }
 
-  const rawCompetitorInsights = await researchCompetitors(entry.keyword);
+    const rawCompetitorInsights = await researchCompetitors(entry.keyword);
 
-  // --- Content Merge & Dedupe stage (additive, CLAUDE.md §14) ---
-  // Combines the Knowledge Base + Competitor Research into the exact shapes
-  // planPage()/writePageContent() below already accept (a companyData
-  // STRING, a competitorInsights OBJECT with the same field names
-  // researchCompetitors() already produces) — see contentMergeDedupe.js.
-  // Deterministic, no Claude call. Never throws; degrades to the KB-merged
-  // companyData string with competitor insights left unmodified on any
-  // internal error.
-  const { companyDataText, competitorInsights } = mergeAndDedupeResearch({
-    companyData,
-    knowledgeBase,
-    competitorInsights: rawCompetitorInsights,
+    // --- Content Merge & Dedupe stage (additive, CLAUDE.md §14) ---
+    // Combines the Knowledge Base + Competitor Research into the exact shapes
+    // planPage()/writePageContent() below already accept (a companyData
+    // STRING, a competitorInsights OBJECT with the same field names
+    // researchCompetitors() already produces) — see contentMergeDedupe.js.
+    // Deterministic, no Claude call. Never throws; degrades to the KB-merged
+    // companyData string with competitor insights left unmodified on any
+    // internal error.
+    const { companyDataText, competitorInsights } = mergeAndDedupeResearch({
+      companyData,
+      knowledgeBase,
+      competitorInsights: rawCompetitorInsights,
+    });
+
+    // Resource-Based CTA feature, Phase 2. `project.resource_map` is Phase
+    // 1's already-crawled, already-stored resource list — read straight off
+    // the project row already in scope here, never re-crawled or
+    // re-extracted. Undefined for any project created before Phase 1 existed,
+    // which both planPage()/writePageContent() already treat as "no resources
+    // available" (formatAvailableResources()/buildValidResourceUrlSet()
+    // degrade gracefully), so this is a no-op for every pre-existing project.
+    const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap: project.resource_map, wordCountTarget });
+    const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig, shouldStop, resourceMap: project.resource_map, wordCountTarget });
+
+    // "References & industry sources": only allowlisted neutral sources from
+    // real search results, saved with the content so re-render/re-publish
+    // reuse them. Never fails generation — an error just means no section.
+    try {
+      const candidates = [
+        ...(rawCompetitorInsights?.topOrganic || []),
+        ...(await searchReferenceCandidates(referenceSearchQueries(entry.keyword))),
+      ];
+      content.references = selectTopReferences(buildCitableSources(candidates, { logTag }), MAX_REFERENCES, entry.keyword);
+      console.log(`${logTag} references — candidates=${candidates.length} kept=${content.references.length}`);
+    } catch (err) {
+      console.error(`${logTag} reference collection failed — continuing without references:`, err);
+      content.references = [];
+    }
+
+    // Page images — only when the project explicitly asks for them; runs
+    // after the article exists. Never fails generation (pageImages.js).
+    if (imageCount > 0) {
+      const { images, imageGeneration } = await generatePageImages({ project, entry, content, aiConfig, count: imageCount, companyContext: imageCompanyContext(companyDataText), logTag });
+      content.images = images;
+      content.imageGeneration = imageGeneration;
+    }
+
+    // Interactive AI CTA — only when explicitly chosen; questions use only the
+    // verified company context and real site pages (interactiveCta.js).
+    if (readContentPreferences(project)?.cta?.mode === 'interactive' && content.cta) {
+      content.cta.interactive = await generateInteractiveCta({ entry, content, siteProfile, companyContext: companyDataText, aiConfig, logTag });
+    }
+
+    const { error: saveError } = await supabase
+      .from('lpb_pseo_entries')
+      .update({ page_blueprint: blueprint, generated_content: content, last_edited_at: new Date().toISOString() })
+      .eq('id', entry.id);
+    if (saveError) {
+      // The content was generated successfully — a Supabase write failure here
+      // is a bookkeeping problem (the next render/publish will just regenerate
+      // again), not a reason to fail this request, so it's logged, not thrown.
+      console.error(`${logTag} Supabase save of generated_content/page_blueprint failed:`, saveError);
+    } else {
+      console.log(`${logTag} saved generated_content/page_blueprint — entryId=${entry.id}`);
+    }
+
+    return { siteProfile, blueprint, content, usedSavedContent: false, companyDataText, knowledgeBase, wordCountTarget };
+  };
+  if (!chargeCredits) return generateFresh();
+  return chargePageGeneration({
+    project,
+    entry,
+    creditKey,
+    operation: regenerate && entry.generated_content ? 'regenerate' : 'page',
+    logTag,
+    contentOf: (result) => result.content,
+    generate: generateFresh,
   });
-
-  // Resource-Based CTA feature, Phase 2. `project.resource_map` is Phase
-  // 1's already-crawled, already-stored resource list — read straight off
-  // the project row already in scope here, never re-crawled or
-  // re-extracted. Undefined for any project created before Phase 1 existed,
-  // which both planPage()/writePageContent() already treat as "no resources
-  // available" (formatAvailableResources()/buildValidResourceUrlSet()
-  // degrade gracefully), so this is a no-op for every pre-existing project.
-  const blueprint = await planPage({ entry, companyData: companyDataText, siteProfile, competitorInsights, revisionNotes, aiConfig, resourceMap: project.resource_map, wordCountTarget });
-  const content = await writePageContent({ blueprint, companyData: companyDataText, siteProfile, revisionNotes, aiConfig, shouldStop, resourceMap: project.resource_map, wordCountTarget });
-
-  // "References & industry sources": only allowlisted neutral sources from
-  // real search results, saved with the content so re-render/re-publish
-  // reuse them. Never fails generation — an error just means no section.
-  try {
-    const candidates = [
-      ...(rawCompetitorInsights?.topOrganic || []),
-      ...(await searchReferenceCandidates(referenceSearchQueries(entry.keyword))),
-    ];
-    content.references = selectTopReferences(buildCitableSources(candidates, { logTag }), MAX_REFERENCES, entry.keyword);
-    console.log(`${logTag} references — candidates=${candidates.length} kept=${content.references.length}`);
-  } catch (err) {
-    console.error(`${logTag} reference collection failed — continuing without references:`, err);
-    content.references = [];
-  }
-
-  // Page images — only when the project explicitly asks for them; runs
-  // after the article exists. Never fails generation (pageImages.js).
-  if (imageCount > 0) {
-    const { images, imageGeneration } = await generatePageImages({ project, entry, content, aiConfig, count: imageCount, companyContext: imageCompanyContext(companyDataText), logTag });
-    content.images = images;
-    content.imageGeneration = imageGeneration;
-  }
-
-  // Interactive AI CTA — only when explicitly chosen; questions use only the
-  // verified company context and real site pages (interactiveCta.js).
-  if (readContentPreferences(project)?.cta?.mode === 'interactive' && content.cta) {
-    content.cta.interactive = await generateInteractiveCta({ entry, content, siteProfile, companyContext: companyDataText, aiConfig, logTag });
-  }
-
-  const { error: saveError } = await supabase
-    .from('lpb_pseo_entries')
-    .update({ page_blueprint: blueprint, generated_content: content, last_edited_at: new Date().toISOString() })
-    .eq('id', entry.id);
-  if (saveError) {
-    // The content was generated successfully — a Supabase write failure here
-    // is a bookkeeping problem (the next render/publish will just regenerate
-    // again), not a reason to fail this request, so it's logged, not thrown.
-    console.error(`${logTag} Supabase save of generated_content/page_blueprint failed:`, saveError);
-  } else {
-    console.log(`${logTag} saved generated_content/page_blueprint — entryId=${entry.id}`);
-  }
-
-  return { siteProfile, blueprint, content, usedSavedContent: false, companyDataText, knowledgeBase, wordCountTarget };
 }
 
 // Word count: the page's own value (set at planning/review time) wins;
@@ -238,8 +257,17 @@ export function effectiveWordCountTarget(entry, project) {
 // through here). No setting / standard → content untouched.
 async function reconcileSavedInteractiveCta({ project, entry, content, siteProfile, aiConfig, companyData, logTag }) {
   if (readContentPreferences(project)?.cta?.mode !== 'interactive' || !content?.cta || content.cta.interactive !== undefined) return content;
-  const interactive = await generateInteractiveCta({ entry, content, siteProfile, companyContext: companyData, aiConfig, logTag });
-  const next = { ...content, cta: { ...content.cta, interactive } };
+  // Only the added interactive CTA is charged (creditCharge.js).
+  const next = await chargeAddedParts({
+    project,
+    entry,
+    added: { interactive_cta: true },
+    logTag,
+    generate: async () => {
+      const interactive = await generateInteractiveCta({ entry, content, siteProfile, companyContext: companyData, aiConfig, logTag });
+      return { ...content, cta: { ...content.cta, interactive } };
+    },
+  });
   const { error } = await supabase.from('lpb_pseo_entries').update({ generated_content: next }).eq('id', entry.id);
   if (error) console.error(`${logTag} saving interactive CTA failed:`, error);
   return next;
@@ -286,8 +314,17 @@ async function reconcileSavedImages({ project, entry, content, imageCount, aiCon
     next = { ...content, images: existing.slice(0, imageCount), imageGeneration: { ...(content.imageGeneration || {}), requested: imageCount, generated: imageCount, status: 'complete', updatedAt: new Date().toISOString() } };
   } else {
     console.log(`${logTag} saved content has ${existing.length} of ${imageCount} image(s) — generating the missing one(s)`);
-    const { images, imageGeneration } = await generatePageImages({ project, entry, content, aiConfig, count: imageCount, companyContext: imageCompanyContext(companyData), existing, logTag });
-    next = { ...content, images, imageGeneration };
+    // Only the added images are charged (creditCharge.js caps billed images).
+    next = await chargeAddedParts({
+      project,
+      entry,
+      added: { images: Math.max(0, Math.min(imageCount, 2) - Math.min(existing.length, 2)), existingImages: existing.length },
+      logTag,
+      generate: async () => {
+        const { images, imageGeneration } = await generatePageImages({ project, entry, content, aiConfig, count: imageCount, companyContext: imageCompanyContext(companyData), existing, logTag });
+        return { ...content, images, imageGeneration };
+      },
+    });
   }
   const { error } = await supabase.from('lpb_pseo_entries').update({ generated_content: next }).eq('id', entry.id);
   if (error) console.error(`${logTag} saving reconciled images failed:`, error);
@@ -691,7 +728,7 @@ const MAX_VALIDATION_ATTEMPTS = 2;
 // than triggering a blind re-roll). Every other caller (POST /publish,
 // POST /publish-batch, the scheduler, autoRunner.js) never sets this flag,
 // so their behavior is completely unchanged.
-export async function publishEntry({ project, entry, regenerate, logTag, feedback, intelligentRegenerate = false }) {
+export async function publishEntry({ project, entry, regenerate, logTag, feedback, intelligentRegenerate = false, creditKey = null }) {
   // --- SEO/content validation stage — a HARD GATE, not advisory. ---
   // Was previously advisory-only (logged, never blocked). Now: content that
   // fails validation (missing/bad meta title, broken heading hierarchy,
@@ -757,6 +794,9 @@ export async function publishEntry({ project, entry, regenerate, logTag, feedbac
       regenerate: Boolean(regenerate) || Boolean(intelligentRegenerate) || attemptNum > 1,
       logTag,
       revisionNotes,
+      // The automatic quality-check rewrite is not charged again.
+      chargeCredits: attemptNum === 1,
+      creditKey,
     }));
 
     try {

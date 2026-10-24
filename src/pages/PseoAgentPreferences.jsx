@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams, useLocation, useNavigate, Link } from 'react-router-dom';
 import { SlidersHorizontal, Image as ImageIcon, ListTree, MousePointerClick, FileText, ArrowLeft } from 'lucide-react';
-import { fetchContentPreferences, saveContentPreferences } from '../api.js';
+import { fetchContentPreferences, saveContentPreferences, estimateCredits } from '../api.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../components/ui/Card.jsx';
 import Field from '../components/ui/Field.jsx';
@@ -24,6 +24,7 @@ import {
   formFromPreferences,
   unsupportedReason,
   buildContentPreferences,
+  optionsWithCredits,
 } from '../lib/contentPreferences.js';
 
 const METHOD_LABEL = { github: 'GitHub', vercel: 'Vercel', vps: 'VPS', wordpress: 'WordPress' };
@@ -41,6 +42,9 @@ export default function PseoAgentPreferences() {
 
   const [form, setForm] = useState(DEFAULT_FORM);
   const [capabilities, setCapabilities] = useState(null);
+  // Credits per page for the current selections, worked out by the server
+  // (server/routes/credits.js) — the same rules used when pages are generated.
+  const [credits, setCredits] = useState(null);
   const [publishMethod, setPublishMethod] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -66,6 +70,19 @@ export default function PseoAgentPreferences() {
       cancelled = true;
     };
   }, [projectId]);
+
+  useEffect(() => {
+    if (loading) return;
+    const { value, error: formError } = buildContentPreferences(form, capabilities);
+    if (formError) return;
+    let cancelled = false;
+    estimateCredits(projectId, { contentPreferences: value })
+      .then((c) => !cancelled && setCredits(c))
+      .catch(() => !cancelled && setCredits(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, form, capabilities, loading]);
 
   const set = (key) => (value) => {
     // The CTA below the TOC needs a sidebar TOC: switching the TOC back to
@@ -154,7 +171,7 @@ export default function PseoAgentPreferences() {
                 {form.imageMode === 'custom' && (
                   <div className="mt-3">
                     <span className="block text-xs font-medium text-gray-600 mb-1.5">Images per page</span>
-                    <SegmentedControl options={IMAGE_COUNT_OPTIONS} value={form.imageCount} onChange={set('imageCount')} disabled={saving} />
+                    <SegmentedControl options={optionsWithCredits(IMAGE_COUNT_OPTIONS, 'imageCount', credits?.componentCredits)} value={form.imageCount} onChange={set('imageCount')} disabled={saving} />
                   </div>
                 )}
                 {error.field === 'images' && <InlineError>{error.message}</InlineError>}
@@ -169,7 +186,7 @@ export default function PseoAgentPreferences() {
 
               <div className="border-t border-gray-100 pt-6">
                 <SectionLabel icon={ListTree}>Table of contents</SectionLabel>
-                <SegmentedControl options={withAvailability(TOC_OPTIONS, 'toc')} value={form.toc} onChange={set('toc')} disabled={saving} />
+                <SegmentedControl options={optionsWithCredits(withAvailability(TOC_OPTIONS, 'toc'), 'toc', credits?.componentCredits)} value={form.toc} onChange={set('toc')} disabled={saving} />
                 {error.field === 'toc' && <InlineError>{error.message}</InlineError>}
                 <Alert tone="warning" className="mt-3">
                   {TOC_WARNING}
@@ -178,7 +195,7 @@ export default function PseoAgentPreferences() {
 
               <div className="border-t border-gray-100 pt-6">
                 <SectionLabel icon={MousePointerClick}>CTA placement</SectionLabel>
-                <SegmentedControl options={withAvailability(CTA_PLACEMENT_OPTIONS, 'ctaPlacement')} value={form.ctaPlacement} onChange={set('ctaPlacement')} disabled={saving} />
+                <SegmentedControl options={optionsWithCredits(withAvailability(CTA_PLACEMENT_OPTIONS, 'ctaPlacement'), 'ctaPlacement', credits?.componentCredits)} value={form.ctaPlacement} onChange={set('ctaPlacement')} disabled={saving} />
                 {error.field === 'ctaPlacement' && <InlineError>{error.message}</InlineError>}
                 {floatingReason && <p className="text-xs text-gray-400 mt-1.5">Sticky floating CTA is unavailable: {floatingReason}</p>}
                 {form.ctaPlacement === 'below-toc' && (
@@ -188,7 +205,7 @@ export default function PseoAgentPreferences() {
                 )}
 
                 <span className="block text-xs font-medium text-gray-600 mt-4 mb-1.5">CTA type</span>
-                <SegmentedControl options={CTA_MODE_OPTIONS} value={form.ctaMode} onChange={set('ctaMode')} disabled={saving} />
+                <SegmentedControl options={optionsWithCredits(CTA_MODE_OPTIONS, 'ctaMode', credits?.componentCredits)} value={form.ctaMode} onChange={set('ctaMode')} disabled={saving} />
                 <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
                   {form.ctaMode === 'interactive'
                     ? "Adds a few questions based on the article and your company's verified services; every answer opens your website's contact page. If we can't verify your services or find your contact page, the standard CTA is used instead."
@@ -243,6 +260,14 @@ export default function PseoAgentPreferences() {
           </Card>
 
           <Card padding="lg">
+            {credits && (
+              <div className="mb-4 text-sm text-gray-600">
+                <p>
+                  Credits per page: <span className="font-semibold text-gray-900 tabular-nums">{credits.perPage}</span>
+                </p>
+                <p className="text-xs text-gray-400 mt-0.5">{credits.breakdown.map((b) => `${b.label} ${b.credits}`).join(' + ')}</p>
+              </div>
+            )}
             {error.field === 'save' && <Alert tone="danger" className="mb-3">{error.message}</Alert>}
             <Button size="lg" fullWidth loading={saving} disabled={saving} onClick={handleContinue}>
               {saving ? 'Saving…' : 'Continue to keyword review'}

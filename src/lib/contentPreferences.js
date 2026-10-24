@@ -57,7 +57,8 @@ export const IMAGE_MODE_OPTIONS = [
   { value: 'none', label: 'No images' },
   { value: 'custom', label: 'Add images' },
 ];
-export const IMAGE_COUNT_OPTIONS = [1, 2, 3, 4].map((n) => ({ value: n, label: String(n) }));
+// 1–2 images for now (credits are set up for Image 1 and Image 2 only).
+export const IMAGE_COUNT_OPTIONS = [1, 2].map((n) => ({ value: n, label: String(n) }));
 export const TOC_OPTIONS = [
   { value: 'default', label: 'Default' },
   { value: 'left', label: 'Left sidebar' },
@@ -69,6 +70,26 @@ export const CTA_PLACEMENT_OPTIONS = [
   { value: 'floating', label: 'Sticky floating CTA' },
   { value: 'below-toc', label: 'Below TOC (sticky) + end' },
 ];
+// Credits shown on each option, from the server's credit values
+// (server/routes/credits.js /estimate → componentCredits). The standard CTA
+// box at the end of the article is part of Content, so it is free. Same
+// rules as server/billing/creditRules.js.
+export function optionsWithCredits(options, group, componentCredits) {
+  if (!componentCredits) return options;
+  const extra = (value) => {
+    if (group === 'toc') return value === 'left' || value === 'right' ? componentCredits.toc : null;
+    if (group === 'ctaPlacement') return value === 'floating' || value === 'below-toc' ? componentCredits.sticky_cta : value === 'end' ? 0 : null;
+    if (group === 'ctaMode') return value === 'interactive' ? componentCredits.interactive_cta : null;
+    if (group === 'imageCount') return Number(value) * componentCredits.image;
+    return null;
+  };
+  return options.map((o) => {
+    const c = extra(o.value);
+    if (c == null) return o;
+    return { ...o, label: `${o.label} · ${c === 0 ? 'free' : `+${c} credits`}` };
+  });
+}
+
 export const BELOW_TOC_NEEDS_SIDEBAR = 'Choose a Left or Right sidebar TOC to place the CTA below it.';
 export const CTA_MODE_OPTIONS = [
   { value: 'standard', label: 'Standard CTA' },
