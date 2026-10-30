@@ -27,6 +27,22 @@ function RequireAuth({ children }) {
   return user ? children : <Navigate to="/login" replace />;
 }
 
+// true only for the build embedded inside Landing Page Builder (VITE_EMBED_MODE
+// set at build time, see .github/workflows/deploy.yml's dist-embed step) —
+// the standalone pseo.b2botix.ai build never sets this, so it's false there
+// and every route below behaves exactly as it always has.
+const IS_LPB_EMBED = import.meta.env.VITE_EMBED_MODE === 'lpb';
+
+// Routes this product's own credits/billing and multi-destination-publish
+// config don't apply to an LPB-embedded project (LPB has its own, single,
+// already-configured deploy target, and credits are bypassed entirely for
+// it — see server/billing/creditCharge.js). Hidden from the Sidebar in LPB
+// mode already; this is the second layer, so typing the URL directly
+// doesn't reach it either.
+function HiddenInEmbed({ children }) {
+  return IS_LPB_EMBED ? <Navigate to="/" replace /> : children;
+}
+
 // "/" now serves the public marketing homepage to a signed-out visitor
 // instead of redirecting straight to /login — a signed-in visitor still
 // lands on the real multi-project Dashboard, unchanged. Every other route's
@@ -60,7 +76,7 @@ function RootRoute() {
 // selection there.
 export default function App() {
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={IS_LPB_EMBED ? '/seo' : '/'}>
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/contact" element={<Contact />} />
@@ -117,7 +133,9 @@ export default function App() {
           path="/projects/:id/connections"
           element={
             <RequireAuth>
-              <PseoAgentConnections />
+              <HiddenInEmbed>
+                <PseoAgentConnections />
+              </HiddenInEmbed>
             </RequireAuth>
           }
         />
@@ -133,7 +151,9 @@ export default function App() {
           path="/credits"
           element={
             <RequireAuth>
-              <PseoAgentCredits />
+              <HiddenInEmbed>
+                <PseoAgentCredits />
+              </HiddenInEmbed>
             </RequireAuth>
           }
         />

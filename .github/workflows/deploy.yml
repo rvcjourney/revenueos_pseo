@@ -62,6 +62,27 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
 
+      # Second build of the SAME source, for the copy embedded inside
+      # Landing Page Builder at studio.b2botix.ai/seo/* — vite.config.js's
+      # `base` and src/App.jsx's <BrowserRouter basename> both read
+      # VITE_BASE_PATH; src/api.js reads VITE_API_BASE_URL (relative, so
+      # requests go to /seo-api/* instead of /api/*, which Caddy rewrites
+      # back to localhost:3002/api/* — see studio.b2botix.ai's Caddy
+      # config); Sidebar.jsx/PseoAgentLayout.jsx/App.jsx read
+      # VITE_EMBED_MODE to hide AI-provider/publish-targets/credits.
+      # --outDir keeps this fully separate from the standalone build above
+      # — dist/ (just written) is untouched. The standalone
+      # pseo.b2botix.ai deploy is unaffected either way: this is an
+      # ADDITIONAL build, not a replacement.
+      - name: Build frontend (embedded in Landing Page Builder)
+        run: npm run build -- --outDir dist-embed
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_BASE_PATH: /seo/
+          VITE_API_BASE_URL: /seo-api
+          VITE_EMBED_MODE: lpb
+
       # dist/ is pure build output — nothing else is ever expected to live
       # there, so --delete is safe and desirable here (it clears out stale
       # asset files from a previous build, the same cleanup this project's
@@ -72,6 +93,18 @@ jobs:
           switches: -avzr --delete
           path: dist/
           remote_path: /var/www/pseo-agent/dist/
+          remote_host: ${{ secrets.VPS_HOST }}
+          remote_user: ${{ secrets.VPS_USER }}
+          remote_key: ${{ secrets.VPS_SSH_KEY }}
+
+      # Same --delete reasoning as dist/ above — dist-embed/ is also pure
+      # build output, nothing else ever lives there.
+      - name: Deploy embedded frontend (dist-embed/) to VPS
+        uses: burnett01/rsync-deployments@7.0.2
+        with:
+          switches: -avzr --delete
+          path: dist-embed/
+          remote_path: /var/www/pseo-agent/dist-embed/
           remote_host: ${{ secrets.VPS_HOST }}
           remote_user: ${{ secrets.VPS_USER }}
           remote_key: ${{ secrets.VPS_SSH_KEY }}

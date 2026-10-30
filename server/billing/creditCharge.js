@@ -1,6 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import { getSettings, reserveCredits, useCredits, returnCredits } from './creditService.js';
 import { pageComponents, creditsForComponents, deliveredComponents } from './creditRules.js';
+import { isLpbEmbedRequest } from '../lib/requestContext.js';
+
+// LPB's own credit system doesn't exist yet (TODO: once it does, route LPB
+// usage through IT here instead of a blanket skip) — until then, LPB users
+// never touch this product's credits at all, decided two independent ways
+// so it covers both a live request AND background work with no request at
+// all (autoRunner.js, scheduler.js):
+//  - project.is_lpb_project: a plain column only LPB's own backend ever
+//    sets (never reachable from this app's own UI/API) — the one signal
+//    background jobs can see, since they only ever have `project`.
+//  - isLpbEmbedRequest(): true for the lifetime of a request that carried
+//    the valid X-LPB-Embed-Secret header (server/lib/requestContext.js,
+//    set by middleware in server/index.js) — covers a request for a
+//    project that isn't flagged yet.
+function isLpbProject(project) {
+  return Boolean(project?.is_lpb_project) || isLpbEmbedRequest();
+}
 
 // The one place the page pipeline talks to credits. Wraps a unit of AI work
 // (a page generation, extra parts added to a saved page, a section rewrite)
@@ -76,7 +93,7 @@ async function runWithHold({ userId, credits, breakdown, key, operation, entryId
 // generated content object.
 export async function chargePageGeneration({ project, entry, creditKey, operation = 'page', logTag, generate, contentOf = (r) => r, deps = {} }) {
   const settings = await (deps.getSettings || getSettings)();
-  if (settings.mode === 'off' || !project?.user_id) return generate();
+  if (isLpbProject(project) || settings.mode === 'off' || !project?.user_id) return generate();
   const requested = pageComponents(project);
   const { total, breakdown } = creditsForComponents(requested, settings.componentCredits);
   return runWithHold({
@@ -104,7 +121,7 @@ export async function chargePageGeneration({ project, entry, creditKey, operatio
 export async function chargeAddedParts({ project, entry, added, creditKey, logTag, generate, deps = {} }) {
   const settings = await (deps.getSettings || getSettings)();
   const parts = { toc: false, sticky_cta: false, interactive_cta: Boolean(added?.interactive_cta), images: Number(added?.images) || 0 };
-  if (settings.mode === 'off' || !project?.user_id || (!parts.interactive_cta && !parts.images)) return generate();
+  if (isLpbProject(project) || settings.mode === 'off' || !project?.user_id || (!parts.interactive_cta && !parts.images)) return generate();
   const extra = (components) => {
     const { breakdown } = creditsForComponents(components, settings.componentCredits);
     const onlyAdded = breakdown.filter((b) => b.component !== 'content');
@@ -132,7 +149,7 @@ export async function chargeAddedParts({ project, entry, added, creditKey, logTa
 // Single-section rewrite (flat credits from settings).
 export async function chargeSectionRewrite({ project, entry, creditKey, logTag, rewrite, deps = {} }) {
   const settings = await (deps.getSettings || getSettings)();
-  if (settings.mode === 'off' || !project?.user_id) return rewrite();
+  if (isLpbProject(project) || settings.mode === 'off' || !project?.user_id) return rewrite();
   const credits = settings.sectionRewriteCredits;
   const breakdown = [{ component: 'section_rewrite', label: 'Section rewrite', credits }];
   return runWithHold({
@@ -155,7 +172,7 @@ export async function chargeSectionRewrite({ project, entry, creditKey, logTag, 
 export async function checkBatchCredits({ project, pages, deps = {} }) {
   try {
     const settings = await (deps.getSettings || getSettings)();
-    if (settings.mode === 'off' || !project?.user_id || !pages) return { ok: true, mode: settings.mode };
+    if (isLpbProject(project) || settings.mode === 'off' || !project?.user_id || !pages) return { ok: true, mode: settings.mode };
     const perPage = creditsForComponents(pageComponents(project), settings.componentCredits).total;
     const account = await (deps.getAccount || (await import('./creditService.js')).getAccount)(project.user_id);
     const needed = perPage * pages;
