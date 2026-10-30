@@ -9,6 +9,10 @@ import react from '@vitejs/plugin-react';
 // (Hostinger/Vercel/Amplify/etc.), api.js instead reads VITE_API_BASE_URL to
 // build absolute request URLs — see .env.example.
 export default defineConfig({
+  // VITE_BASE_PATH set only for the embedded (dist-embed) build — see
+  // .github/workflows/deploy.yml. Unset for the standalone pseo.b2botix.ai
+  // build, which keeps its existing root-relative asset URLs unchanged.
+  base: process.env.VITE_BASE_PATH || '/',
   plugins: [react()],
   server: {
     proxy: {

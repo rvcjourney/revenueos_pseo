@@ -17,6 +17,12 @@ import UserProfileMenu from './UserProfileMenu.jsx';
 // into "workspace" chrome — see Sidebar.jsx's own comment for exactly which
 // links that adds. Pages with no project yet (Setup, the review gate,
 // Dashboard) omit this prop and get the plain global sidebar only.
+
+// Same build-time flag Sidebar.jsx checks (see its own comment) — kept as
+// its own local copy rather than a shared import since it's one line, read
+// directly from Vite's own env, in both files.
+const IS_LPB_EMBED = import.meta.env.VITE_EMBED_MODE === 'lpb';
+
 export default function PseoAgentLayout({ children, showNewLink = true, project = null, activeTab = null }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -55,7 +61,7 @@ export default function PseoAgentLayout({ children, showNewLink = true, project 
                   <Plus className="w-3.5 h-3.5" /> New strategy
                 </Link>
               )}
-              <CreditsBadge />
+              {!IS_LPB_EMBED && <CreditsBadge />}
               <span className="h-5 w-px bg-gray-200 hidden sm:block" />
               <UserProfileMenu />
             </div>

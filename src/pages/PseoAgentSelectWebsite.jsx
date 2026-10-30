@@ -45,7 +45,11 @@ export default function PseoAgentSelectWebsite() {
     fetchProjects()
       .then((all) => {
         if (cancelled) return;
-        const pseoProjects = (all || []).filter((p) => p.source_url);
+        // An LPB-built project is just as PSEO-ready as one added through
+        // this app's own /external-projects flow (source_url) — it has
+        // live_url (once deployed) or github_repo instead, which
+        // readSite.js already knows how to read from directly.
+        const pseoProjects = (all || []).filter((p) => p.source_url || p.live_url || p.github_repo);
         setProjects(pseoProjects);
         Promise.all(
           pseoProjects.map((p) =>

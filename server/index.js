@@ -1,4 +1,5 @@
 import './env.js'; // must be the first import — routes below read process.env at module load time
+import crypto from 'node:crypto';
 import express from 'express';
 import { sweepExpiredHolds } from './billing/creditService.js';
 import cors from 'cors';
@@ -18,6 +19,7 @@ import { resumeInterruptedAutoRuns } from './pseo/autoRunner.js';
 import { runScheduledPublishes } from './pseo/scheduler.js';
 import { runDomainVerificationSweep } from './lib/domainVerifyJob.js';
 import { wrapHandler } from './lib/asyncHandler.js';
+import { runWithLpbEmbedFlag } from './lib/requestContext.js';
 import { logger } from './lib/logger.js';
 
 // Registered as the first executable statements after the import block —
@@ -74,6 +76,36 @@ app.use((req, res, next) => {
     logger.info(`${req.method} ${req.originalUrl} ${res.statusCode} ${Date.now() - start}ms`);
   });
   next();
+});
+
+// LPB embed detection — Caddy on studio.b2botix.ai's /seo-api/* route sets
+// X-LPB-Embed-Secret to a shared value only it knows (never forwarded by
+// the standalone pseo.b2botix.ai route, which strips it); this makes that
+// fact available for the lifetime of the request via AsyncLocalStorage
+// (server/lib/requestContext.js) to anything downstream, including deep in
+// the credit-charging code (server/billing/creditCharge.js) without
+// threading a new parameter through every function in between.
+//
+// Constant-time comparison (crypto.timingSafeEqual, same convention as
+// routes/webhooks.js's own verifySignature()) — this gates a real credit
+// bypass, so it must not be guessable via response-time analysis across
+// many requests the way a plain === comparison would allow. Requires BOTH
+// the secret itself and the header to be a non-empty string of the SAME
+// length before ever calling timingSafeEqual (which throws on a length
+// mismatch) — an unset/empty secret on either side must never accidentally
+// "match" (e.g. "" === "" or undefined === undefined), so it's checked
+// first and short-circuits to false, never reaching the byte comparison.
+function isValidEmbedSecret(headerValue, secret) {
+  if (!secret || typeof headerValue !== 'string' || !headerValue) return false;
+  const a = Buffer.from(headerValue);
+  const b = Buffer.from(secret);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+app.use((req, res, next) => {
+  const isLpbEmbed = isValidEmbedSecret(req.headers['x-lpb-embed-secret'], process.env.LPB_EMBED_SHARED_SECRET);
+  runWithLpbEmbedFlag(isLpbEmbed, next);
 });
 
 // Lead delivery (server/routes/leads.js) — called directly from every

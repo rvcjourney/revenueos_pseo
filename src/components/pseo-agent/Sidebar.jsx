@@ -43,6 +43,16 @@ function SidebarLink({ to, icon: Icon, label, active, collapsed, onClick }) {
   );
 }
 
+// LPB has its own single, already-configured deploy target and no credit
+// system of its own yet (CLAUDE.md's embed integration) — this product's
+// multi-destination publish config and credits/billing don't apply to an
+// LPB-embedded project, so they're hidden here. Build-time only
+// (VITE_EMBED_MODE, set by the dist-embed build in deploy.yml) — the
+// standalone pseo.b2botix.ai build never sets it, so this is always false
+// there and both links show exactly as before. App.jsx's own route guards
+// are the second layer, for a direct URL visit.
+const IS_LPB_EMBED = import.meta.env.VITE_EMBED_MODE === 'lpb';
+
 export default function Sidebar({ project, activeTab, collapsed, onToggleCollapse, mobileOpen, onCloseMobile }) {
   const location = useLocation();
   const { user } = useAuth();
@@ -113,19 +123,24 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
                 collapsed={collapsed}
                 onClick={onCloseMobile}
               />
-              <SidebarLink
-                to={`/projects/${project.id}/connections`}
-                icon={Rocket}
-                label="Publishing"
-                active={activeTab === 'publishing'}
-                collapsed={collapsed}
-                onClick={onCloseMobile}
-              />
+              {!IS_LPB_EMBED && (
+                <SidebarLink
+                  to={`/projects/${project.id}/connections`}
+                  icon={Rocket}
+                  label="Publishing"
+                  active={activeTab === 'publishing'}
+                  collapsed={collapsed}
+                  onClick={onCloseMobile}
+                />
+              )}
             </>
           )}
           {/* Credit system — right after Publishing (account-level, so it is
-              also shown when no project is open). */}
-          <SidebarLink to="/credits" icon={Coins} label="Credits" active={location.pathname === '/credits'} collapsed={collapsed} onClick={onCloseMobile} />
+              also shown when no project is open). Hidden in the LPB embed —
+              see IS_LPB_EMBED's own comment above. */}
+          {!IS_LPB_EMBED && (
+            <SidebarLink to="/credits" icon={Coins} label="Credits" active={location.pathname === '/credits'} collapsed={collapsed} onClick={onCloseMobile} />
+          )}
         </nav>
 
         <div className="border-t border-sidebar-border p-2.5 space-y-2">
