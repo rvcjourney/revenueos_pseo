@@ -5,6 +5,7 @@ import { computeCeiling } from './wordCountTarget.js';
 const LOG = '[pseo:content-writer]';
 const MAX_TOKENS = 4000; // one section/FAQ-answer/answer-first block per call — plenty of headroom
 const SECTION_RETRIES = 1; // "retry once, then degrade" per CLAUDE.md §14 — an error marker for a section, but a dropped item for FAQ (see the FAQ loop below)
+const MAX_CONSECUTIVE_FAILURES = 2; // this many failed pieces in a row (each already retried) stops the page
 
 // Word-budget control — confirmed in real testing the writer overshoots
 // badly (~6,300 words) against a fixed word target without an explicit
@@ -705,6 +706,18 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
   // regardless of how earlier sections actually turned out.
   let wordsUsedSoFar = countWords(answerFirst);
 
+  // Fail fast when the AI provider is down: one failed piece still degrades
+  // gracefully (placeholder / dropped FAQ), but MAX_CONSECUTIVE_FAILURES in a
+  // row (each already retried) stops the whole page instead of grinding
+  // through every remaining call against a provider that isn't answering.
+  let consecutiveFailures = 0;
+  const noteOutcome = (error, label) => {
+    consecutiveFailures = error ? consecutiveFailures + 1 : 0;
+    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      throw new Error(`Content generation stopped: ${consecutiveFailures} pieces in a row failed (last: ${label} — ${error})`);
+    }
+  };
+
   for (let i = 0; i < outline.length; i++) {
     throwIfStopped(shouldStop);
     const section = outline[i];
@@ -752,6 +765,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
         ? `${LOG} section ${i + 1}/${outline.length} "${section?.heading}" FAILED after retry: ${attempt.error}`
         : `${LOG} section ${i + 1}/${outline.length} "${section?.heading}" done — ${bodyHtml.length} chars`
     );
+    noteOutcome(attempt.error, `section "${section?.heading}"`);
 
     sections.push({ heading: section?.heading, level: section?.level, bodyHtml });
     priorSummaryLines.push(`- ${section?.heading} (${section?.level}): ${section?.purpose || 'no purpose specified'}`);
@@ -785,6 +799,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
           'faq-generation'
         )
       );
+      noteOutcome(attempt.error, `FAQ answer "${faqItem?.question}"`);
       if (attempt.error) {
         // Never write a generation-error string into content — it would
         // land in both the rendered FAQ AND the FAQPage JSON-LD (confirmed
