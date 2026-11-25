@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { searchStats, normalizeDomains } from './statsSearch.js';
+import { searchStats, normalizeDomains, buildBlockedDomains, PAID_DATA_DOMAINS, isSingleEntityStat } from './statsSearch.js';
 
 // Responses API output items, as openai 7.5.0 types them.
 const searchCall = (urls, status = 'completed') => ({
@@ -91,6 +91,61 @@ test('searchStats: unparseable model output keeps nothing and does not throw', a
 
   assert.deepEqual(out.stats, []);
   assert.equal(out.raw.usage.searches, 1);
+});
+
+test('searchStats: prompt prefers on-topic stats, allows newspapers/articles, and asks for recent data', async () => {
+  const { impl, calls } = fakeGenerate(response([]));
+  await searchStats({ keyword: 'b2b leads', generateImpl: impl });
+  const { instructions } = calls[0];
+  assert.match(instructions, /Statistics directly about the page topic/);
+  assert.match(instructions, /Only if you cannot find enough of those: broader market context/);
+  assert.match(instructions, /newspapers and news or business publications/);
+  assert.match(instructions, /general informational articles/);
+  assert.match(instructions, new RegExp(`published in ${new Date().getFullYear() - 3} or later`));
+});
+
+test('buildBlockedDomains: static list + client site + non-citable ranking domains + paid data sites, deduped', () => {
+  const serp = {
+    topOrganic: [
+      { link: 'https://www.leadagency.example/services' },
+      { link: 'https://www.reuters.com/markets/x' }, // citable news: not blocked
+      { link: 'https://data.gov.in/resource/y' }, // .gov.in: not blocked
+      { link: 'https://blog.belkins.io/post' }, // already on the static list
+      { link: null },
+    ],
+  };
+  const blocked = buildBlockedDomains({ keyword: 'b2b leads', project: { source_url: 'https://www.client-site.example/' }, serpResults: serp });
+
+  assert.ok(blocked.includes('belkins.io'), 'static COMPETITOR_BLOCKLIST');
+  assert.ok(blocked.includes('client-site.example'), "the client's own domain");
+  assert.ok(blocked.includes('leadagency.example'), 'non-citable ranking competitor');
+  assert.ok(blocked.includes('blog.belkins.io'));
+  assert.ok(!blocked.includes('reuters.com') && !blocked.includes('data.gov.in'), 'citable sources stay allowed');
+  for (const d of PAID_DATA_DOMAINS) assert.ok(blocked.includes(d), `paid data site ${d}`);
+  assert.equal(new Set(blocked).size, blocked.length);
+  assert.deepEqual(buildBlockedDomains({ serpResults: serp.topOrganic }).includes('leadagency.example'), true, 'accepts the topOrganic array directly');
+});
+
+test('searchStats: keeps at most 2 stats per source URL and drops single-company/plant/permit stats', async () => {
+  const PDF = 'https://icrier.org/pdf/survey.pdf';
+  const MPCB = 'https://www.mpcb.gov.in/minutes.pdf';
+  const permit = { value: '13500 MT/A', label: 'Plant capacity', sentence: 'PP obtained Consent to Establish for Expansion of the plant – 13500 MT/A.', sourceUrl: MPCB };
+  const { impl, calls } = fakeGenerate(
+    response([searchCall([PDF, MPCB]), messageItem(statJson([stat(PDF, '57%'), stat(PDF, '32%'), stat(PDF, '70%'), permit]))])
+  );
+  const out = await searchStats({ keyword: 'b2b leads', generateImpl: impl });
+
+  assert.deepEqual(out.stats.map((s) => s.value), ['57%', '32%']);
+  assert.deepEqual(out.raw.dropped.map((d) => d.reason), ['max-per-source', 'single-entity']);
+  assert.match(calls[0].instructions, /Never a figure about one company, one plant or factory, one project, or one permit or licence\./);
+  assert.match(calls[0].instructions, /At most 2 statistics from the same page\./);
+});
+
+test('isSingleEntityStat: catches company/plant/permit wording, not ordinary industry sentences', () => {
+  assert.equal(isSingleEntityStat({ label: 'Revenue', sentence: 'Acme Castings Pvt Ltd reported revenue of Rs 40 crore.' }), true);
+  assert.equal(isSingleEntityStat({ label: 'Capacity', sentence: 'The plant can produce 9000 MT/A.' }), true);
+  assert.equal(isSingleEntityStat({ label: 'Credit access', sentence: 'About 40% of MSMEs have limited access to formal credit.' }), false);
+  assert.equal(isSingleEntityStat({ label: 'Turnover', sentence: "The sector's turnover in FY24 was Rs. 6.14 lakh crore." }), false);
 });
 
 test('normalizeDomains: bare lowercase hostnames, deduped, invalid entries dropped', () => {

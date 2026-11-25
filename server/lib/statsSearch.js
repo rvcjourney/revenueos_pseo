@@ -1,6 +1,6 @@
 import OpenAI from 'openai';
 import { defaultModelFor, validateProviderModel } from './aiProvider.js';
-import { parseReferenceUrl } from '../pseo/sourceClassifier.js';
+import { parseReferenceUrl, extractDomain, classifySource, COMPETITOR_BLOCKLIST } from '../pseo/sourceClassifier.js';
 
 // Stats research, step 1: one OpenAI Responses API call with the web_search
 // tool that returns 3-6 real statistics, each tied to a page the search
@@ -16,6 +16,16 @@ import { parseReferenceUrl } from '../pseo/sourceClassifier.js';
 
 const LOG = '[pseo:stats]';
 const MAX_STATS = 6;
+const MAX_PER_SOURCE = 2;
+
+// A stat about one company, plant, project or permit (e.g. a pollution-board
+// consent for a single factory) is not industry data. Simple wording check on
+// the label + sentence; the prompt asks for the same thing.
+const SINGLE_ENTITY_RE = /\b(consent to (operate|establish)|environment(al)? clearance|project proponent|pp obtained|pvt\.?\s*ltd|private limited|ltd\.?|llp|the company'?s?|(its|this|the) (plant|factory|facility|permit|licence|license)|our (company|plant|factory|clients?))\b/i;
+
+export function isSingleEntityStat(stat) {
+  return SINGLE_ENTITY_RE.test(`${stat?.label || ''} ${stat?.sentence || ''}`);
+}
 
 let openai;
 function getClient() {
@@ -28,22 +38,49 @@ function defaultGenerate(params) {
   return getClient().responses.create(params);
 }
 
+// Paywalled / "market research report" sites: their numbers are teasers
+// behind a sales page, not citable public data.
+export const PAID_DATA_DOMAINS = [
+  'statista.com', 'ibisworld.com', 'mordorintelligence.com', 'grandviewresearch.com', 'marketsandmarkets.com',
+  'researchandmarkets.com', 'fortunebusinessinsights.com', 'imarcgroup.com', 'alliedmarketresearch.com',
+  'precedenceresearch.com', 'expertmarketresearch.com', 'technavio.com', 'kenresearch.com', 'gminsights.com',
+];
+
+// Everything a stat must never come from: the static competitor list, the
+// client's own site, every page ranking for the keyword that isn't an
+// allowlisted neutral source (those are the competitors), and paid data
+// sites. `serpResults` is researchCompetitors()'s result or its topOrganic.
+export function buildBlockedDomains({ keyword, project, serpResults } = {}) {
+  const organic = Array.isArray(serpResults) ? serpResults : serpResults?.topOrganic || [];
+  const fromSerp = organic.map((r) => r?.link || r?.url).filter((url) => url && classifySource(url).classification !== 'CITABLE').map(extractDomain);
+  const blocked = normalizeDomains([...COMPETITOR_BLOCKLIST, extractDomain(project?.source_url), ...fromSerp, ...PAID_DATA_DOMAINS]);
+  console.log(`${LOG} blocklist keyword="${keyword || ''}" total=${blocked.length} fromSerp=${new Set(fromSerp.filter(Boolean)).size} clientSite=${extractDomain(project?.source_url) || 'none'}`);
+  return blocked;
+}
+
 function buildInstructions(blocked) {
   const blockRule = blocked.length
     ? `\n\nHARD RULE: never use, open or cite any page on these domains or their subdomains: ${blocked.join(', ')}. A statistic from one of them is invalid.`
     : '';
+  const sinceYear = new Date().getFullYear() - 3;
   return `You are a research assistant finding real, citable statistics for a web page.
 
-Allowed sources ONLY:
+What to look for, in order of preference:
+1. Statistics directly about the page topic and its buyers. For example, for a B2B lead-generation page: B2B buying behaviour, marketing and sales spend, digital adoption by businesses, lead or sales-cycle figures.
+2. Only if you cannot find enough of those: broader market context for the same industry and country (market size, number of businesses, growth).
+
+Allowed sources:
 - government and official statistics (ministries, statistics offices, regulators, central banks)
 - public data bodies (e.g. World Bank, IMF, OECD, UN agencies, Google public data)
-- newspapers and general news or business publications
+- newspapers and news or business publications
 - general informational articles from publishers that do not sell in this industry
 
-Never use companies, agencies, vendors or consultancies that sell products or services in the same industry as the keyword — not their blogs, reports, landing pages or press releases.${blockRule}
+Never use companies, agencies, vendors or consultancies that sell products or services in the same industry as the keyword — not their blogs, reports, landing pages or press releases. Never use paid market-research report sites.${blockRule}
 
 Rules:
-- Prefer the most recent data (the last 3 years where possible).
+- Use data published in ${sinceYear} or later wherever possible; use older data only if nothing recent exists.
+- Only industry, market or population-level statistics (a whole sector, country, region or group of businesses or people). Never a figure about one company, one plant or factory, one project, or one permit or licence.
+- At most 2 statistics from the same page.
 - Every statistic must be a specific number (percentage, amount, count, growth rate) that appears on a page your search actually returned.
 - "sentence" must be the exact sentence from that page that contains the number, copied word for word. Never paraphrase it.
 - "sourceUrl" must be the exact URL of the page the sentence came from.
@@ -164,6 +201,7 @@ export async function searchStats({ keyword, topic, country, provider, model, bl
   const proposed = parseStatsJson(text);
   const stats = [];
   const dropped = [];
+  const perSource = new Map();
   for (const s of proposed || []) {
     const candidate = { value: str(s?.value), label: str(s?.label), sentence: str(s?.sentence), sourceUrl: str(s?.sourceUrl) };
     const parsed = parseReferenceUrl(candidate.sourceUrl);
@@ -173,11 +211,14 @@ export async function searchStats({ keyword, topic, country, provider, model, bl
     else if (!parsed) reason = 'invalid-url';
     else if (isBlocked(parsed.domain, blocked)) reason = 'blocked-domain';
     else if (!source) reason = 'url-not-in-search-results';
+    else if (isSingleEntityStat(candidate)) reason = 'single-entity';
+    else if ((perSource.get(source.url) || 0) >= MAX_PER_SOURCE) reason = 'max-per-source';
     if (reason) {
       dropped.push({ sourceUrl: candidate.sourceUrl, value: candidate.value, reason });
       continue;
     }
     if (stats.length >= MAX_STATS) break;
+    perSource.set(source.url, (perSource.get(source.url) || 0) + 1);
     const date = str(s?.publishedDate);
     stats.push({
       id: `s${stats.length + 1}`,
