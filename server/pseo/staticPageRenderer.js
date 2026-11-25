@@ -403,7 +403,9 @@ function applyBodyFontSize(html) {
 // Then the body carries the page's one H1 itself — the same text as the
 // post title. Omitted (every other caller/site) → output unchanged.
 export function renderContentBodyHtml(content = {}, { h1Title = null } = {}) {
-  content = applyStatCitations(content); // [Sn] -> source links; no-op without content.stats
+  // [Sn] -> source links; charts as HTML/CSS bars (WordPress may strip <svg>).
+  // No-op without content.stats.
+  content = applyStatCitations(content, { chartMode: 'html' });
   const h1Html = h1Title ? `<h1 class="pseo-title">${escapeHtml(h1Title)}</h1>` : '';
   // Never rendered — removed per explicit client direction: no free-standing
   // paragraph between the H1 (the WordPress post title) and the first H2

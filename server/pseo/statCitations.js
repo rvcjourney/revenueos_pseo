@@ -1,4 +1,5 @@
 import { parseReferenceUrl } from './sourceClassifier.js';
+import { chartFigures } from './statCharts.js';
 
 // Rendering for verified statistics (content.stats, pageStats.js), shared by
 // every renderer: static HTML, WordPress body, React and Next.js.
@@ -77,8 +78,13 @@ export function stripStatRefs(html) {
 // once: the first marker in reading order (sections, FAQ, conclusion) is
 // linked, later markers for the same stat are removed. Unchanged when the
 // page has no content.stats (stats feature off).
-export function applyStatCitations(content) {
+// `chartMode`: 'svg' (static HTML, React, Next.js) or 'html' (WordPress, which
+// may strip <svg>). Charts from content.charts are added to the images list
+// so the renderers' existing image placement puts them in their section.
+export function applyStatCitations(content, { chartMode = 'svg' } = {}) {
   if (!content || !Array.isArray(content.stats)) return content;
+  const charts = chartFigures(content, chartMode);
+  const images = charts.length ? [...(Array.isArray(content.images) ? content.images : []), ...charts] : content.images;
   const cited = new Set();
   const link = (html) => linkStatMarkers(html, content.stats, cited);
   // Built step by step so markers are processed in page order.
@@ -86,7 +92,7 @@ export function applyStatCitations(content) {
   const sections = Array.isArray(content.sections) ? content.sections.map((s) => ({ ...s, bodyHtml: link(s?.bodyHtml) })) : content.sections;
   const faq = Array.isArray(content.faq) ? content.faq.map((f) => ({ ...f, answerHtml: link(f?.answerHtml) })) : content.faq;
   const conclusion = content.conclusion ? { ...content.conclusion, bodyHtml: link(content.conclusion.bodyHtml) } : content.conclusion;
-  return { ...content, answerFirst, sections, faq, conclusion };
+  return { ...content, answerFirst, sections, faq, conclusion, images };
 }
 
 // Plain HTML with inline styles (WordPress bodies carry no stylesheet), the

@@ -10,7 +10,7 @@ import { classifySource } from '../pseo/sourceClassifier.js';
 const LOG = '[pseo:stats]';
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024; // HTML and other text
-const DEFAULT_PDF_MAX_BYTES = 15 * 1024 * 1024; // government reports are often large PDFs
+const DEFAULT_PDF_MAX_BYTES = 30 * 1024 * 1024; // government reports (e.g. MoSPI full reports) are often large PDFs
 // Share of the quoted sentence's 4-word sequences that must be on the page.
 // Below 1 because PDF text has line-break hyphenation and odd spacing.
 const MIN_SENTENCE_MATCH = 0.6;
