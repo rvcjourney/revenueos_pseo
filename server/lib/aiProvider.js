@@ -103,14 +103,27 @@ function getOpenAIClient() {
   }
   return openai;
 }
-async function streamClaude(client, model, prompt, maxTokens) {
+// Hard ceiling on one generateText() call, INCLUDING the SDK's own automatic
+// retries: a connection error or a hung stream fails the call after this,
+// instead of the SDK default (10 minutes per attempt, retried) that let one
+// page run for hours. PSEO_AI_CALL_TIMEOUT_MS overrides it.
+export const AI_CALL_TIMEOUT_MS = Number(process.env.PSEO_AI_CALL_TIMEOUT_MS) || 3 * 60 * 1000;
+
+function failureMessage(err, signal, timeoutMs) {
+  return signal?.aborted ? `timed out after ${Math.round(timeoutMs / 1000)}s (including retries)` : err.message;
+}
+
+async function streamClaude(client, model, prompt, maxTokens, signal, timeoutMs) {
   let fullText = '';
   try {
-    const stream = await client.messages.stream({
-      model,
-      max_tokens: maxTokens,
-      messages: [{ role: 'user', content: prompt }],
-    });
+    const stream = await client.messages.stream(
+      {
+        model,
+        max_tokens: maxTokens,
+        messages: [{ role: 'user', content: prompt }],
+      },
+      { signal }
+    );
     for await (const event of stream) {
       if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
         fullText += event.delta.text;
@@ -121,26 +134,29 @@ async function streamClaude(client, model, prompt, maxTokens) {
     // caller's own catch block (every PSEO stage already has one) sees a
     // message like "Claude request failed: insufficient credits" instead of
     // a bare SDK error, with no ambiguity about which provider actually ran.
-    throw new Error(`Claude request failed: ${err.message}`);
+    throw new Error(`Claude request failed: ${failureMessage(err, signal, timeoutMs)}`);
   }
   return fullText;
 }
 
-async function streamOpenAI(client, model, prompt, maxTokens) {
+async function streamOpenAI(client, model, prompt, maxTokens, signal, timeoutMs) {
   let fullText = '';
   try {
-    const stream = await client.chat.completions.create({
-      model,
-      max_completion_tokens: maxTokens,
-      stream: true,
-      messages: [{ role: 'user', content: prompt }],
-    });
+    const stream = await client.chat.completions.create(
+      {
+        model,
+        max_completion_tokens: maxTokens,
+        stream: true,
+        messages: [{ role: 'user', content: prompt }],
+      },
+      { signal }
+    );
     for await (const chunk of stream) {
       const delta = chunk.choices?.[0]?.delta?.content;
       if (delta) fullText += delta;
     }
   } catch (err) {
-    throw new Error(`OpenAI request failed: ${err.message}`);
+    throw new Error(`OpenAI request failed: ${failureMessage(err, signal, timeoutMs)}`);
   }
   return fullText;
 }
@@ -170,6 +186,7 @@ export async function generateText({
   stage,
   anthropicClient,
   openaiClient,
+  timeoutMs = AI_CALL_TIMEOUT_MS,
 }) {
   const resolvedProvider = provider || (process.env.AI_PROVIDER === 'openai' ? 'openai' : SERVER_DEFAULT_PROVIDER);
 
@@ -187,18 +204,9 @@ export async function generateText({
 
   console.log(`${LOG} stage=${stageLabel} provider=${resolvedProvider} model=${resolvedModel} maxTokens=${maxTokens ?? 'n/a'}`);
 
- if (resolvedProvider === 'openai') {
-  return streamOpenAI(
-    openaiClient || getOpenAIClient(),
-    resolvedModel,
-    prompt,
-    maxTokens
-  );
+  const signal = AbortSignal.timeout(timeoutMs);
+  if (resolvedProvider === 'openai') {
+    return streamOpenAI(openaiClient || getOpenAIClient(), resolvedModel, prompt, maxTokens, signal, timeoutMs);
+  }
+  return streamClaude(anthropicClient || getAnthropicClient(), resolvedModel, prompt, maxTokens, signal, timeoutMs);
 }
-
-return streamClaude(
-  anthropicClient || getAnthropicClient(),
-  resolvedModel,
-  prompt,
-  maxTokens
-);}

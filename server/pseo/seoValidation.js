@@ -111,7 +111,11 @@ function scoreFromPenalties(penalties) {
 
 // ---- Quality ----
 
-const FAILED_MARKER_RE = /\[\.\.\.failed\.\.\.\]/gi;
+// contentWriter.js's real placeholder ("[Content generation failed for this
+// section: ... — please regenerate.]", also used for the conclusion) plus the
+// older "[...failed...]" form. The old regex only knew the latter, so pages
+// with failed sections passed validation.
+const FAILED_MARKER_RE = /\[\.\.\.failed\.\.\.\]|\[Content generation failed\b[^\]]*\]/gi;
 const STAT_MARKER_RE = /\[STAT:[^\]]*\]/gi;
 
 // Same regex contentWriter.js's filterOutlineSections() filters BEFORE
@@ -207,12 +211,16 @@ function validateQuality({ content, wordCountTarget }) {
   const cta = content.cta;
   if (!cta || (!cta.headline && !cta.body)) penalties.push({ message: 'CTA is missing or incomplete', penalty: 10 });
 
-  const allText = [answerFirstText, ...sections.map((s) => stripHtml(s?.bodyHtml)), ...faq.map((f) => stripHtml(f?.answerHtml))].join(' ');
+  const allText = [answerFirstText, ...sections.map((s) => stripHtml(s?.bodyHtml)), ...faq.map((f) => stripHtml(f?.answerHtml)), stripHtml(content.conclusion?.bodyHtml)].join(' ');
   const failedMarkerCount = (allText.match(FAILED_MARKER_RE) || []).length;
   if (failedMarkerCount) {
+    // A hard failure, not just a score penalty: a page with even one
+    // placeholder must never publish, however well the rest scores.
     penalties.push({
-      message: `${failedMarkerCount} section(s)/piece(s) contain a failed-generation placeholder marker ("[...failed...]")`,
+      message: `${failedMarkerCount} section(s)/piece(s) contain a failed-generation placeholder ("[Content generation failed ...]") instead of content`,
       penalty: Math.min(30, failedMarkerCount * 10),
+      recommendation: 'Regenerate the failed section(s); the page cannot publish with a placeholder in it.',
+      isHardRequirement: true,
     });
   }
   const statMarkerCount = (allText.match(STAT_MARKER_RE) || []).length;
@@ -901,6 +909,7 @@ export function validatePage({
     // own comment on the H1 check for why a purely scored penalty can't
     // reliably enforce this on its own.
     errors.push(...(seoResult.hardFailures || []));
+    errors.push(...(qualityResult.hardFailures || [])); // failed-section placeholders
 
     const quality = { score: qualityResult.score, passed: qualityResult.score >= threshold, issues: qualityResult.issues };
     const seo = { score: seoResult.score, passed: seoResult.score >= threshold, issues: seoResult.issues };
