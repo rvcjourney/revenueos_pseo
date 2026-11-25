@@ -27,6 +27,25 @@ test('linkStatMarkers: [Sn] -> superscript link to the source; unknown markers r
   assert.equal(stripStatRefs(html), '<p>57% sell B2B. Odd.</p>');
 });
 
+test('each stat is cited at most once per page: the 2nd+ marker of the same stat is dropped, in reading order', () => {
+  const out = applyStatCitations({
+    stats: STATS,
+    sections: [
+      { bodyHtml: '<p>57% sell B2B [S1].</p>' },
+      { bodyHtml: '<p>Again 57% [S1] and growth 12% [S2].</p>' },
+    ],
+    faq: [{ answerHtml: '<p>Yes, 12% [S2]. Also 57% [S1].</p>' }],
+    conclusion: { bodyHtml: '<p>Growth 12% [S2].</p>' },
+  });
+  const refs = (html) => (html.match(/\[(\d)\]<\/a><\/sup>/g) || []).map((m) => m[1]);
+  assert.deepEqual(refs(out.sections[0].bodyHtml), ['1']);
+  assert.deepEqual(refs(out.sections[1].bodyHtml), ['2'], 'S1 already cited in section 1');
+  assert.equal(out.sections[1].bodyHtml.startsWith('<p>Again 57% and growth 12%<sup'), true, 'the text stays, only the marker goes');
+  assert.deepEqual(refs(out.faq[0].answerHtml), []);
+  assert.deepEqual(refs(out.conclusion.bodyHtml), []);
+  assert.doesNotMatch(JSON.stringify(out), /\[S\d\]/);
+});
+
 test('applyStatCitations / renderDataSourcesHtml: no content.stats -> content untouched, no list', () => {
   const plain = { sections: [{ bodyHtml: '<p>[S1]</p>' }] };
   assert.equal(applyStatCitations(plain), plain);

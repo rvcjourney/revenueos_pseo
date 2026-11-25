@@ -50,12 +50,20 @@ function usableStats(stats) {
   return out;
 }
 
-export function linkStatMarkers(html, stats) {
+// `cited` (optional Set, shared across one page): a stat already linked
+// earlier on the page has its later markers dropped — each stat is cited at
+// most once per page.
+export function linkStatMarkers(html, stats, cited = null) {
   if (!html) return html;
   const byId = usableStats(stats);
   return String(html).replace(MARKER_RE, (_, n) => {
-    const s = byId.get(`s${Number(n)}`);
+    const id = `s${Number(n)}`;
+    const s = byId.get(id);
     if (!s) return ''; // unknown marker: drop it, never show a dangling [S9]
+    if (cited) {
+      if (cited.has(id)) return ''; // 2nd+ citation of the same stat
+      cited.add(id);
+    }
     return `<sup class="pseo-stat-ref"><a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer nofollow" title="${escapeHtml(displaySourceTitle(s))}">[${Number(n)}]</a></sup>`;
   });
 }
@@ -65,18 +73,20 @@ export function stripStatRefs(html) {
   return String(html || '').replace(REF_SUP_RE, '');
 }
 
-// A copy of content with every [Sn] marker linked. Unchanged when the page
-// has no content.stats (stats feature off).
+// A copy of content with every [Sn] marker linked, each stat cited at most
+// once: the first marker in reading order (sections, FAQ, conclusion) is
+// linked, later markers for the same stat are removed. Unchanged when the
+// page has no content.stats (stats feature off).
 export function applyStatCitations(content) {
   if (!content || !Array.isArray(content.stats)) return content;
-  const link = (html) => linkStatMarkers(html, content.stats);
-  return {
-    ...content,
-    answerFirst: link(content.answerFirst),
-    sections: Array.isArray(content.sections) ? content.sections.map((s) => ({ ...s, bodyHtml: link(s?.bodyHtml) })) : content.sections,
-    faq: Array.isArray(content.faq) ? content.faq.map((f) => ({ ...f, answerHtml: link(f?.answerHtml) })) : content.faq,
-    conclusion: content.conclusion ? { ...content.conclusion, bodyHtml: link(content.conclusion.bodyHtml) } : content.conclusion,
-  };
+  const cited = new Set();
+  const link = (html) => linkStatMarkers(html, content.stats, cited);
+  // Built step by step so markers are processed in page order.
+  const answerFirst = link(content.answerFirst);
+  const sections = Array.isArray(content.sections) ? content.sections.map((s) => ({ ...s, bodyHtml: link(s?.bodyHtml) })) : content.sections;
+  const faq = Array.isArray(content.faq) ? content.faq.map((f) => ({ ...f, answerHtml: link(f?.answerHtml) })) : content.faq;
+  const conclusion = content.conclusion ? { ...content.conclusion, bodyHtml: link(content.conclusion.bodyHtml) } : content.conclusion;
+  return { ...content, answerFirst, sections, faq, conclusion };
 }
 
 // Plain HTML with inline styles (WordPress bodies carry no stylesheet), the
