@@ -1720,6 +1720,7 @@ router.post('/regenerate-section', async (req, res) => {
           companyData,
           siteProfile,
           aiConfig: buildAiConfig(project),
+          stats: content?.stats,
         }),
     });
 
