@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { buildSiteConfig } from './caddyConfig.js';
-import { pathExists, fileExists, detectServeDir, withDistSnapshot, withRescuedDist } from './distSnapshot.js';
+import { pathExists, fileExists, detectServeDir, withDistSnapshot, withRescuedDist, isStaticSite } from './distSnapshot.js';
 import { writeSiteConfigAndReload as writeSiteConfigAndReloadImpl, reloadCaddy as reloadCaddyImpl } from './caddyReload.js';
 
 dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.env') });
@@ -438,6 +438,14 @@ app.post('/deploy', writeLimiter, async (req, res) => {
     log(slug, 'clone/pull starting');
     await cloneOrPull(slug, repo, siteDir, distDir, distPrevDir);
     log(slug, 'clone/pull done');
+
+    // Static site: the pull above already updated the served files. Caddy is
+    // left as is, because its block for this site was set up by hand and
+    // pointing our generated config at siteDir would also serve .git/.
+    if (await isStaticSite(buildDir)) {
+      log(slug, 'no package.json — static site, nothing to build; Caddy config left unchanged');
+      return res.json({ ok: true, liveUrl: `https://${subdomain}`, static: true });
+    }
 
     const serveDir = await buildSite(slug, siteDir, buildDir, distDir, distPrevDir);
 

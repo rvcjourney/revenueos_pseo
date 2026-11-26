@@ -496,6 +496,17 @@ export function resolveExpectedLiveUrl({ publishResult, targetMethod, sourceUrl 
   return null;
 }
 
+// The commit worked but the site rebuild after it failed: the page is saved in
+// the repo, so it is 'committed' with a "Not deployed" message (re-publish it
+// later for free), and an auto-run carries on with the next page.
+export function deployFailedOutcome(deployed) {
+  const message = `Not deployed: the page was committed to GitHub, but rebuilding the live site failed: ${deployed?.detail || 'unknown error'}`;
+  return {
+    fields: { generation_status: 'committed', generation_error: message },
+    result: { message, committed: true, deployFailed: true, live: false, stopped: false, liveUrl: null, expectedUrl: null, verify: null },
+  };
+}
+
 // `afterCommit` (optional, deployPath.js deployAfterCommit()): rebuilds the
 // live site after a successful commit, before the live check.
 // `noDeployWarning` (optional): nothing we know of deploys this repo; used as
@@ -527,13 +538,11 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
     console.log(`${logTag} committed — rebuilding the live site via the VPS deploy service — entryId=${entry.id}`);
     const deployed = await afterCommit();
     if (!deployed?.ok) {
-      const errMsg = `Committed to GitHub, but rebuilding the live site failed: ${deployed?.detail || 'unknown error'}`;
-      console.warn(`${logTag} ${errMsg} — entryId=${entry.id}`);
-      const { error: updateError } = await supabase.from('lpb_pseo_entries').update({ generation_status: 'failed', generation_error: errMsg }).eq('id', entry.id);
-      if (updateError) console.error(`${logTag} Supabase update of generation_status='failed' failed:`, updateError);
-      // published:false so an auto-run stops here (the next page would hit the
-      // same broken build) instead of counting this as 'committed'.
-      return { ...publishResult, ok: false, success: false, published: false, message: errMsg, committed: true, deployFailed: true, live: false, liveUrl: null, expectedUrl: null, verify: null };
+      const outcome = deployFailedOutcome(deployed);
+      console.warn(`${logTag} ${outcome.fields.generation_error} — entryId=${entry.id}`);
+      const { error: updateError } = await supabase.from('lpb_pseo_entries').update(outcome.fields).eq('id', entry.id);
+      if (updateError) console.error(`${logTag} Supabase update of generation_status='committed' failed:`, updateError);
+      return { ...publishResult, ...outcome.result };
     }
     console.log(`${logTag} site rebuilt — ${deployed.liveUrl || 'ok'}`);
   }
