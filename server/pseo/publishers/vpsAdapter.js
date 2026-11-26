@@ -3,6 +3,7 @@ import path from 'node:path';
 import { Client } from 'ssh2';
 import { decryptCredential } from '../../lib/credentialsCrypto.js';
 import { slugifyForFile, renderStaticHtmlPage } from '../staticPageRenderer.js';
+import { shellCssFiles } from '../siteShell.js';
 import { runExclusiveForProject } from '../../lib/githubSync.js';
 
 // Deployment adapter — VPS / self-hosted ("Final Stage: Deployment
@@ -331,7 +332,13 @@ async function deployViaSftp({ target, project, entry, content, siteProfile, cli
   // returns null for a missing/malformed template, which
   // renderStaticHtmlPage() already treats as "omit the tag," never a guess.
   const canonicalUrl = resolveVpsPublicUrl({ pageUrlTemplate: config.pageUrlTemplate, slug });
-  const { html } = renderStaticHtmlPage({ content, entry, siteProfile, companyName: project?.company_name, canonicalUrl });
+  // Stored site shell CSS is uploaded to <remotePath>/_shell/ and linked at
+  // the same public folder as the page (https://site/<slug> -> https://site/_shell/<name>).
+  const shell = siteProfile?.siteShell || null;
+  const cssFiles = shell ? shellCssFiles(shell, '') : [];
+  const shellCssHref = cssFiles.length ? (name) => new URL(`_shell/${name}`, canonicalUrl).href : null;
+  const { html } = renderStaticHtmlPage({ content, entry, siteProfile, companyName: project?.company_name, canonicalUrl, shellCssHref });
+  const remoteDir = path.posix.dirname(remoteFile);
 
   const upload = async () => {
     let conn;
@@ -342,9 +349,13 @@ async function deployViaSftp({ target, project, entry, content, siteProfile, cli
     }
     try {
       const sftp = await getSftp(conn);
-      await new Promise((resolve, reject) =>
-        sftp.writeFile(remoteFile, Buffer.from(html, 'utf8'), (err) => (err ? reject(err) : resolve()))
-      );
+      const write = (file, text) => new Promise((resolve, reject) => sftp.writeFile(file, Buffer.from(text, 'utf8'), (err) => (err ? reject(err) : resolve())));
+      if (cssFiles.length) {
+        // CSS first, so the page never goes up pointing at missing files.
+        await new Promise((resolve) => sftp.mkdir(`${remoteDir}/_shell`, () => resolve())); // already exists -> fine
+        for (const f of cssFiles) await write(`${remoteDir}/_shell/${f.name}`, f.content);
+      }
+      await write(remoteFile, html);
     } finally {
       conn.end();
     }

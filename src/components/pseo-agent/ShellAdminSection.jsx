@@ -1,0 +1,81 @@
+import { useEffect, useState } from 'react';
+import { PanelsTopLeft } from 'lucide-react';
+import { startCaptureAllShells, fetchCaptureAllShells } from '../../api.js';
+import Card from '../ui/Card.jsx';
+import Button from '../ui/Button.jsx';
+import Alert from '../ui/Alert.jsx';
+import SectionLabel from '../ui/SectionLabel.jsx';
+
+const STATUS_TEXT = {
+  pending: 'Working…',
+  skipped: 'Skipped',
+  failed: 'Failed',
+};
+
+function rowText(row) {
+  if (row.status === 'done') return `Captured · ${row.rerendered ?? 0}/${row.pages ?? 0} page(s) re-rendered${row.failed ? `, ${row.failed} failed` : ''}`;
+  return `${STATUS_TEXT[row.status] || row.status}${row.detail ? `: ${row.detail}` : ''}`;
+}
+
+// Admin: capture the header & footer of every static/VPS site, then re-render
+// their published static pages (no AI, no credits), one site at a time.
+export default function ShellAdminSection() {
+  const [job, setJob] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let timer;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const next = await fetchCaptureAllShells();
+        if (cancelled) return;
+        setJob(next);
+        if (next.running) timer = setTimeout(poll, 5000);
+      } catch (err) {
+        if (!cancelled) setError(err.message);
+      }
+    };
+    poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [job?.running]);
+
+  async function handleStart() {
+    setError('');
+    try {
+      setJob(await startCaptureAllShells());
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <Card padding="lg">
+      <SectionLabel icon={PanelsTopLeft}>Admin · Headers & footers</SectionLabel>
+      <p className="text-xs text-gray-500 leading-relaxed mb-3">
+        Captures each website&apos;s header, footer and styles for every project that publishes static pages (GitHub static, GitHub output folder, VPS upload), then
+        re-publishes their published static pages from saved content. One site at a time; projects with a running batch are skipped. No AI, no credits.
+      </p>
+      <Button onClick={handleStart} loading={job?.running} disabled={job?.running}>
+        {job?.running ? 'Capturing…' : 'Capture shells for all projects'}
+      </Button>
+      {error && (
+        <Alert tone="danger" className="mt-3">
+          {error}
+        </Alert>
+      )}
+      {job?.report?.length > 0 && (
+        <ul className="mt-3 space-y-1 text-xs text-gray-600">
+          {job.report.map((row) => (
+            <li key={row.projectId} className="break-words">
+              <span className="font-medium text-gray-800">{row.url}</span> — {rowText(row)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}

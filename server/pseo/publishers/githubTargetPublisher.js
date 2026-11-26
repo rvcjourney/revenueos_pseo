@@ -7,6 +7,7 @@ import { detectHostingProvider } from '../hostingDetection.js';
 import { selectDeploymentAdapter } from '../deploymentAdapterSelection.js';
 import { renderPageTsx } from '../renderPage.js';
 import { deriveExpectedLiveUrl } from '../liveCheck.js';
+import { shellCssFiles } from '../siteShell.js';
 import { publishToNextjsTarget } from './nextjsPublisher.js';
 
 const GITHUB_API = 'https://api.github.com';
@@ -448,7 +449,12 @@ async function publishStaticToFolder({ owner, repo, branch, headers, project, en
   const preSlug = slugifyForFile(entry?.keyword || preTitle);
   const canonicalUrl = deriveExpectedLiveUrl(project?.source_url, output.publicPathFor(preSlug));
 
-  const { html, fileSlug, title } = renderStaticHtmlPage({ content, entry, companyName: project?.company_name, siteProfile, canonicalUrl });
+  // Stored site shell CSS is committed next to the pages (<folder>/_shell/)
+  // and linked from there. A set output folder is copied to the site in a
+  // site-specific way (only the page's own URL is known), so there it's inlined.
+  const shell = siteProfile?.siteShell || null;
+  const shellCssHref = shell && !output.explicit ? (name) => `/${output.repoDir}/_shell/${name}` : null;
+  const { html, fileSlug, title } = renderStaticHtmlPage({ content, entry, companyName: project?.company_name, siteProfile, canonicalUrl, shellCssHref });
   const filePath = output.fileFor(fileSlug);
 
   console.log(`${LOG} publishing — repo=${owner}/${repo} branch=${branch} file=${filePath}`);
@@ -481,6 +487,7 @@ async function publishStaticToFolder({ owner, repo, branch, headers, project, en
   const files = [
     { path: filePath, content: html },
     { path: output.manifestPath, content: JSON.stringify(manifest, null, 2) },
+    ...(shellCssHref ? shellCssFiles(shell, output.repoDir).map(({ path, content: css }) => ({ path, content: css })) : []),
   ];
   const commitMessage = `pseo: publish "${entry?.keyword || fileSlug}"`;
 

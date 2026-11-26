@@ -122,6 +122,63 @@ export async function fetchContentPreferences(projectId) {
   return data;
 }
 
+// Stored site shell (the client site's real header, footer and CSS that
+// static pages are wrapped in). { shell: summary | null }
+export async function fetchSiteShell(projectId) {
+  const res = await fetch(`${API_BASE}/api/pseo/site-shell/${encodeURIComponent(projectId)}`, { headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load the header & footer');
+  return data;
+}
+
+// HTML of a sample page wrapped in the stored shell, for a sandboxed iframe.
+export async function fetchSiteShellPreview(projectId) {
+  const res = await fetch(`${API_BASE}/api/pseo/site-shell/${encodeURIComponent(projectId)}/preview`, { headers: await authHeaders() });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Failed to load the preview');
+  return res.text();
+}
+
+// Captures the header & footer again; already-published static pages are
+// re-rendered from saved content in the background (no AI, no credits).
+// Returns { shell, rerenderingPages }.
+export async function refreshSiteShell(projectId) {
+  const res = await fetch(`${API_BASE}/api/pseo/site-shell/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to capture the header & footer');
+  return data;
+}
+
+// Admin: capture headers & footers for every static/VPS project, then
+// re-render their published static pages. Returns the job { running, report }.
+export async function startCaptureAllShells() {
+  const res = await fetch(`${API_BASE}/api/pseo/admin/site-shells/capture-all`, { method: 'POST', headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to start');
+  return data;
+}
+
+export async function fetchCaptureAllShells() {
+  const res = await fetch(`${API_BASE}/api/pseo/admin/site-shells/capture-all`, { headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load progress');
+  return data;
+}
+
+export async function approveSiteShell(projectId, hash) {
+  const res = await fetch(`${API_BASE}/api/pseo/site-shell/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ projectId, hash }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to approve');
+  return data;
+}
+
 // Saves preferences (null = all defaults). Validated and capability-checked
 // server-side; never starts generation.
 export async function saveContentPreferences(projectId, contentPreferences) {

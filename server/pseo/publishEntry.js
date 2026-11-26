@@ -27,6 +27,7 @@ import { collectPageStats, statsStep, statsToReuse } from './pageStats.js';
 import { buildChartSpecs } from './statCharts.js';
 import { resolveSourceDeployPath, publishPlan } from './deployPath.js';
 import { updateEntryFields } from './liveRecheck.js';
+import { ensureSiteShell, projectUsesShell } from './siteShell.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
 // server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
@@ -715,6 +716,13 @@ async function publishToDeploymentTarget({ sourceTarget, deploymentTarget, proje
 export async function publishViaConnectedTargets({ project, entry, content, blueprint, siteProfile, logTag }) {
   const sourceTarget = await getVerifiedSourceTarget(project.id);
   const deploymentTarget = project.source_url ? await getVerifiedDeploymentTarget(project.id) : null;
+
+  // A static/VPS page for a project with no stored header & footer yet:
+  // capture it now (siteShell.js), once, so every page uses the same shell.
+  if (project.source_url && !siteProfile?.siteShell && projectUsesShell({ deploymentTarget, sourceTarget })) {
+    const siteShell = await ensureSiteShell(project);
+    if (siteShell) siteProfile = { ...siteProfile, siteShell };
+  }
 
   // Content preferences (TOC / CTA placement), resolved against the
   // authoritative publishing method for THIS publish and handed to the

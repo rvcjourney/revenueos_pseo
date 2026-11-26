@@ -46,6 +46,9 @@ import {
 import { startResumeRun, isAutoRunActive } from './autoRunner.js';
 import { requestStop } from './runCancellation.js';
 import { recheckEntryLive, RECHECK_COLUMNS } from './liveRecheck.js';
+import { captureSiteShell, saveSiteShell, loadSiteShell, rerenderStaticPages, staticPagesToRerender, ensureSiteShell, projectUsesShell, captureAllShells } from './siteShell.js';
+import { isCreditAdmin } from '../billing/creditService.js';
+import { pickSourceTarget, pickDeploymentTarget } from './publishTargets.js';
 import { renderStaticHtmlPage } from './staticPageRenderer.js';
 import { chargeSectionRewrite, checkBatchCredits, InsufficientCreditsError } from '../billing/creditCharge.js';
 
@@ -2998,6 +3001,14 @@ router.post('/analyze-and-run', async (req, res) => {
   }
   console.log(`[pseo:analyze-and-run] planned ${insertedEntries.length} candidate keyword(s) — projectId=${project.id}, awaiting review`);
 
+  // Capture the site's header & footer in the background (siteShell.js), so
+  // it is ready (and shown on Content Preferences) before the first page.
+  const primaryIsDeployment = DEPLOYMENT_METHODS.includes(method);
+  const shellTargets = { deploymentTarget: deploymentTargetResult || (primaryIsDeployment ? saveResult.target : null), sourceTarget: primaryIsDeployment ? null : saveResult.target };
+  if (projectUsesShell(shellTargets)) {
+    ensureSiteShell(project);
+  }
+
   res.json({
     project,
     publishTarget: serializePublishTarget(saveResult.target),
@@ -3389,6 +3400,161 @@ router.post('/recheck-live', async (req, res) => {
     .single();
   if (error || !entry) return res.status(404).json({ error: 'entry not found' });
   res.json(await recheckEntryLive(entry));
+});
+
+// ---- Stored site shell (siteShell.js): the client site's real header,
+// footer and CSS, captured once and used to wrap every static/VPS page. ----
+
+async function loadOwnedProject(projectId, userId) {
+  const { data } = await supabase.from('lpb_projects').select('*').eq('id', projectId).eq('user_id', userId).single();
+  return data || null;
+}
+
+// The shell without its (large) markup, for the settings card.
+function shellSummary(shell) {
+  if (!shell) return null;
+  const { headerHtml, footerHtml, head, wrappers, analytics, ...rest } = shell;
+  return {
+    ...rest,
+    hasHeader: Boolean(headerHtml),
+    hasFooter: Boolean(footerHtml),
+    cssFiles: (head || []).filter((h) => h.type === 'css').length,
+    liveCssLinks: (head || []).filter((h) => h.type === 'link').length,
+    analyticsTags: (analytics || []).length,
+  };
+}
+
+router.get('/site-shell/:projectId', async (req, res) => {
+  const project = await loadOwnedProject(req.params.projectId, req.user.id);
+  if (!project) return res.status(404).json({ error: 'project not found' });
+  res.json({ shell: shellSummary(project.site_shell) });
+});
+
+// A sample page wrapped in the stored shell (CSS inlined, no analytics tag),
+// shown in a sandboxed iframe. Uses the newest saved page, else sample text.
+router.get('/site-shell/:projectId/preview', async (req, res) => {
+  const project = await loadOwnedProject(req.params.projectId, req.user.id);
+  if (!project) return res.status(404).json({ error: 'project not found' });
+  const siteShell = await loadSiteShell(project);
+  if (!siteShell) return res.status(404).json({ error: 'No header & footer captured yet for this project.' });
+  const { data: saved } = await supabase
+    .from('lpb_pseo_entries')
+    .select('keyword, generated_content')
+    .eq('project_id', project.id)
+    .not('generated_content', 'is', null)
+    .order('created_at', { ascending: false })
+    .limit(1);
+  const entry = saved?.[0] || { keyword: 'Sample page' };
+  const content = entry.generated_content || {
+    meta: { title: 'Sample page', description: '' },
+    sections: [{ heading: 'How your pages will look', level: 'h2', bodyHtml: '<p>This is sample text. Your generated pages appear here, between your site\'s own header and footer.</p>' }],
+    faq: [],
+  };
+  const { html } = renderStaticHtmlPage({ content, entry, companyName: project.company_name, siteProfile: { siteShell }, analytics: false });
+  res.type('html').send(html);
+});
+
+// Captures the shell again, saves it, and re-publishes already-published
+// static pages from their saved content in the background (no AI, no credits).
+router.post('/site-shell/refresh', async (req, res) => {
+  const { projectId } = req.body || {};
+  const project = projectId && (await loadOwnedProject(projectId, req.user.id));
+  if (!project) return res.status(404).json({ error: 'project not found' });
+  if (!project.source_url) return res.status(400).json({ error: 'This project has no website URL to capture a header & footer from.' });
+  if (isAutoRunActive(project.id)) return res.status(409).json({ error: 'Pages are being generated right now. Refresh the header & footer when the run has finished.' });
+
+  let captured;
+  try {
+    captured = await captureSiteShell({ sourceUrl: project.source_url });
+    await saveSiteShell({ projectId: project.id, ...captured });
+  } catch (err) {
+    console.error('[pseo:site-shell] capture failed:', err);
+    return res.status(502).json({ error: `Could not capture the header & footer: ${err.message}` });
+  }
+
+  const [deploymentTarget, sourceTarget, entriesResult] = await Promise.all([
+    getVerifiedDeploymentTarget(project.id),
+    getVerifiedSourceTarget(project.id),
+    supabase.from('lpb_pseo_entries').select('*').eq('project_id', project.id).eq('user_id', req.user.id),
+  ]);
+  const pages = staticPagesToRerender({ entries: entriesResult.data || [], deploymentTarget, sourceTarget });
+  if (pages.length) {
+    rerenderWithShell({ ...project, site_shell: captured.shell }, pages).catch((err) => console.error('[pseo:site-shell:rerender] job failed:', err));
+  }
+  res.json({ shell: shellSummary(captured.shell), rerenderingPages: pages.length });
+});
+
+// Re-publishes `pages` from saved content with the project's (new) shell.
+async function rerenderWithShell(project, pages) {
+  const siteProfile = await readSiteProfile(project);
+  return rerenderStaticPages({
+    pages,
+    logTag: `[pseo:site-shell:rerender] ${project.id}`,
+    publish: async (entry) => {
+      if (!beginEntryPublish(entry.id)) throw new Error('a publish is already in progress for this page');
+      try {
+        await publishViaConnectedTargets({ project, entry, content: entry.generated_content, blueprint: entry.page_blueprint, siteProfile, logTag: '[pseo:site-shell:rerender]' });
+      } finally {
+        endEntryPublish(entry.id);
+      }
+    },
+  });
+}
+
+// Admin: capture a fresh shell for every project that publishes static
+// pages (GitHub static / output folder, VPS upload), then re-render its
+// published static pages — one site at a time, skipping active runs. Runs in
+// the background; GET returns progress.
+let captureAllJob = { running: false, startedAt: null, report: [] };
+router.post('/admin/site-shells/capture-all', async (req, res) => {
+  if (!isCreditAdmin(req.user)) return res.status(403).json({ error: 'Admins only.' });
+  if (captureAllJob.running) return res.status(409).json({ error: 'Already running.', ...captureAllJob });
+  const [{ data: projects, error }, { data: targets, error: targetsError }] = await Promise.all([
+    supabase.from('lpb_projects').select('*').not('source_url', 'is', null),
+    supabase.from('lpb_pseo_publish_targets').select('*').eq('status', 'verified'),
+  ]);
+  if (error || targetsError) return res.status(500).json({ error: (error || targetsError).message });
+  const queue = (projects || [])
+    .map((project) => {
+      const own = (targets || []).filter((t) => t.project_id === project.id);
+      return { project, deploymentTarget: pickDeploymentTarget(own), sourceTarget: pickSourceTarget(own) };
+    })
+    .filter(projectUsesShell);
+  captureAllJob = { running: true, startedAt: new Date().toISOString(), report: [] };
+  captureAllShells({
+    projects: queue,
+    onProgress: (report) => {
+      captureAllJob.report = report;
+    },
+    deps: {
+      isRunActive: isAutoRunActive,
+      capture: captureSiteShell,
+      save: saveSiteShell,
+      loadEntries: async (project) => (await supabase.from('lpb_pseo_entries').select('*').eq('project_id', project.id)).data || [],
+      rerender: rerenderWithShell,
+    },
+  })
+    .catch((err) => console.error('[pseo:site-shell:capture-all] failed:', err))
+    .finally(() => {
+      captureAllJob.running = false;
+    });
+  res.json({ ...captureAllJob, projects: queue.length });
+});
+
+router.get('/admin/site-shells/capture-all', async (req, res) => {
+  if (!isCreditAdmin(req.user)) return res.status(403).json({ error: 'Admins only.' });
+  res.json(captureAllJob);
+});
+
+router.post('/site-shell/approve', async (req, res) => {
+  const { projectId, hash } = req.body || {};
+  const project = projectId && (await loadOwnedProject(projectId, req.user.id));
+  if (!project) return res.status(404).json({ error: 'project not found' });
+  if (!project.site_shell || project.site_shell.hash !== hash) return res.status(409).json({ error: 'The header & footer changed since you looked at it. Check the preview again.' });
+  const site_shell = { ...project.site_shell, approvedAt: new Date().toISOString() };
+  const { error } = await supabase.from('lpb_projects').update({ site_shell }).eq('id', project.id);
+  if (error) return res.status(500).json({ error: error.message });
+  res.json({ shell: shellSummary(site_shell) });
 });
 
 export default router;
