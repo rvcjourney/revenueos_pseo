@@ -18,6 +18,12 @@ export async function fileExists(p) {
     .catch(() => false);
 }
 
+// A plain static site (only .html/.css/... files, e.g. /var/www/sites/globalsdo-4):
+// no package.json in the app dir, so there is nothing to install or build.
+export async function isStaticSite(buildDir) {
+  return !(await fileExists(path.join(buildDir, 'package.json')));
+}
+
 // Bounded breadth-first search for the shallowest index.html under `root` —
 // BFS naturally checks every depth-N directory before any depth-(N+1) one,
 // so the first match found is the shallowest by construction. Capped on both

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { processEntriesSequentially, runResumeAutoRun, startResumeRun, isAutoRunActive } from './autoRunner.js';
 import { requestStop, clearStopRequest } from './runCancellation.js';
+import { deployFailedOutcome } from './publishEntry.js';
 
 // Pure control-flow tests for the sequential/stop-on-failure/resume engine —
 // no Supabase, no Claude, no network. Every Supabase-backed piece
@@ -448,22 +449,28 @@ test('E5: an unrecognized publish result shape (no live/committed/stopped field 
 });
 
 // GitHub publish to a VPS-built site (deployPath.js): a commit whose site
-// rebuild failed must fail the page with its own message and STOP the run,
-// never count as 'committed'.
-test('a failed site rebuild fails the page with its message and stops the run', async () => {
-  const shape = { ok: false, success: false, published: false, deployFailed: true, message: 'Committed to GitHub, but rebuilding the live site failed: Deploy service HTTP 500', committed: true, live: false };
+// rebuild failed is 'committed' with a "Not deployed" message (written by
+// publishToVerifiedTarget, deployFailedOutcome) and the run carries on.
+test('a failed site rebuild after a commit does not stop the run', async () => {
+  const shape = { ok: true, ...deployFailedOutcome({ detail: 'npm error ENOENT' }).result };
   const entries = [
     { id: 'e1', keyword: 'k1', generation_status: 'queued' },
     { id: 'e2', keyword: 'k2', generation_status: 'queued' },
   ];
-  const { store, calls, deps } = makeStore(entries);
+  const { calls, deps } = makeStore(entries);
   deps.publishEntry = async ({ entry }) => (calls.push(`publish:${entry.id}`), shape);
   const result = await processEntriesSequentially({ project: { id: 'p1' }, entries, logTag: '[test]', deps });
-  assert.equal(result.stopped, true);
-  assert.equal(result.reason, 'publish-failed');
-  assert.equal(store.get('e1').generation_status, 'failed');
-  assert.equal(store.get('e1').generation_error, shape.message, 'the clear message is kept');
-  assert.ok(!calls.includes('publish:e2'), 'the next page is never published');
+  assert.equal(result.stopped, false);
+  assert.equal(result.committedCount, 2);
+  assert.ok(calls.includes('publish:e2'), 'the next page is still published');
+});
+
+test('deployFailedOutcome: committed with a "Not deployed: <reason>" message', () => {
+  const { fields, result } = deployFailedOutcome({ detail: 'npm error ENOENT' });
+  assert.deepEqual(fields, { generation_status: 'committed', generation_error: 'Not deployed: the page was committed to GitHub, but rebuilding the live site failed: npm error ENOENT' });
+  assert.equal(result.committed, true);
+  assert.equal(result.live, false);
+  assert.equal('published' in result, false, 'never published:false, which would stop an auto-run');
 });
 
 // No known deploy path: the page is committed as before (with a "Not
