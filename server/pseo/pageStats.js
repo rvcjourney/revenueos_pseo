@@ -1,9 +1,11 @@
 import { searchStats, buildBlockedDomains } from '../lib/statsSearch.js';
 import { verifyStats } from '../lib/statsVerify.js';
+import { statsRequested, statsCapability } from './contentPreferences.js';
 
 // Stats research wired into page generation (getContentForEntry(),
-// publishEntry.js). OFF unless PSEO_STATS_ENABLED=true, and only for
-// projects on the OpenAI provider (team decision: GPT only).
+// publishEntry.js). Runs only when ALL of: PSEO_STATS_ENABLED=true (server
+// master switch), the project's "Data-backed statistics & charts" option is
+// on, and the project uses the OpenAI provider (team decision: GPT only).
 //
 //   null  -> feature off / not applicable: content.stats is not set at all,
 //            so the page is generated and validated exactly as before
@@ -27,14 +29,14 @@ export function statsStep({ reuseStats, collect }) {
   return reuseStats !== undefined ? Promise.resolve(reuseStats) : collect();
 }
 
-function resolveProvider(aiConfig) {
-  return aiConfig?.provider || (process.env.AI_PROVIDER === 'openai' ? 'openai' : 'claude');
-}
-
 export async function collectPageStats({ project, entry, aiConfig, competitorInsights, logTag = '[pseo:stats]', deps = {} }) {
   if (!statsEnabled()) return null;
-  if (resolveProvider(aiConfig) !== 'openai') {
-    console.log(`${logTag} stats skipped — project provider is not openai`);
+  // Same gate as credits and the preferences page (contentPreferences.js):
+  // the project's "Data-backed statistics & charts" option + OpenAI.
+  const gateProject = { ...project, ai_provider: aiConfig?.provider || project?.ai_provider };
+  if (!statsRequested(gateProject)) {
+    const reason = statsCapability(gateProject).reason || 'project preference is off';
+    console.log(`${logTag} stats skipped — ${reason}`);
     return null;
   }
   const search = deps.searchStats || searchStats;

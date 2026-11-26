@@ -9,7 +9,7 @@ import Button from '../components/ui/Button.jsx';
 import Badge from '../components/ui/Badge.jsx';
 import Skeleton from '../components/ui/Skeleton.jsx';
 import Alert, { InlineError } from '../components/ui/Alert.jsx';
-import { readSavedSelection, writeSavedSelection } from '../lib/contentPreferences.js';
+import { readSavedSelection, writeSavedSelection, statsChargeNote } from '../lib/contentPreferences.js';
 
 // The MANDATORY keyword-review gate — no page is ever generated or
 // published without the user explicitly finalizing a keyword list here
@@ -410,6 +410,7 @@ export default function PseoAgentReview() {
                   <span className="tabular-nums">{credits.available}</span>
                 </p>
                 <p className="text-xs text-gray-400 mt-0.5">{credits.breakdown.map((b) => `${b.label} ${b.credits}`).join(' + ')} per page</p>
+                {statsChargeNote(credits) && <p className="text-xs text-gray-400 mt-0.5">{statsChargeNote(credits)}</p>}
                 {notEnoughCredits && <p className="text-sm text-danger mt-1">Not enough credits for {credits.pages} page(s). Select fewer pages or ask an admin for credits.</p>}
               </div>
             )}

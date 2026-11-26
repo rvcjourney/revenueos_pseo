@@ -81,6 +81,7 @@ export function optionsWithCredits(options, group, componentCredits) {
     if (group === 'ctaPlacement') return value === 'floating' || value === 'below-toc' ? componentCredits.sticky_cta : value === 'end' ? 0 : null;
     if (group === 'ctaMode') return value === 'interactive' ? componentCredits.interactive_cta : null;
     if (group === 'imageCount') return Number(value) * componentCredits.image;
+    if (group === 'stats') return value === 'on' ? componentCredits.stats : null;
     return null;
   };
   return options.map((o) => {
@@ -95,6 +96,34 @@ export const CTA_MODE_OPTIONS = [
   { value: 'standard', label: 'Standard CTA' },
   { value: 'interactive', label: 'Interactive AI CTA' },
 ];
+// Data-backed statistics & charts (server: contentPreferences.js stats option).
+export const STATS_TITLE = 'Data-backed statistics & charts';
+export const STATS_DESCRIPTION = 'Adds verified stats from government data and news, with source links and simple charts.';
+export const STATS_OPTIONS = [
+  { value: 'off', label: 'Off' },
+  { value: 'on', label: 'On' },
+];
+
+// The whole option is hidden unless the server has stats switched on
+// (PSEO_STATS_ENABLED); the server says so via capabilities.stats.hidden.
+export function showStatsOption(capabilities) {
+  return Boolean(capabilities?.stats) && !capabilities.stats.hidden;
+}
+
+// "On" is disabled (with the server's reason) when stats can't run for this
+// project, e.g. "Available with OpenAI only."
+export function statsOptions(capabilities) {
+  const stats = capabilities?.stats;
+  if (!stats || stats.available) return STATS_OPTIONS;
+  return STATS_OPTIONS.map((o) => (o.value === 'on' ? { ...o, disabled: true, title: stats.reason } : o));
+}
+
+// Shown under the cost when the stats component is priced in.
+export function statsChargeNote(credits) {
+  if (!credits?.breakdown?.some((b) => b.component === 'stats')) return null;
+  return `Data-backed stats are only charged on pages that cite at least ${credits.minBilledStats || 2} verified statistics.`;
+}
+
 export const TOC_WARNING =
   "TOC placement depends on your website's existing CSS, responsive layout and configuration. If the selected placement doesn't match your expectations, we recommend using Default or adjusting your site's layout configuration.";
 
@@ -107,6 +136,7 @@ export const DEFAULT_FORM = {
   wordCountOption: null,
   customMinWords: '',
   customMaxWords: '',
+  stats: 'off',
 };
 
 // Saved preferences (GET /content-preferences) → form state.
@@ -125,6 +155,7 @@ export function formFromPreferences(prefs) {
     wordCountOption: wc.option,
     customMinWords: wc.customMin,
     customMaxWords: wc.customMax,
+    stats: prefs?.stats === true ? 'on' : 'off',
   };
 }
 
@@ -157,6 +188,10 @@ export function buildContentPreferences(form, capabilities) {
   if (form.ctaMode === 'interactive') cta.mode = 'interactive';
   if (Object.keys(cta).length) out.cta = cta;
   if (wc.value) out.wordCountTarget = wc.value;
+  if (form.stats === 'on') {
+    if (capabilities?.stats && !capabilities.stats.available) return { value: null, error: capabilities.stats.reason, field: 'stats' };
+    out.stats = true;
+  }
   return { value: Object.keys(out).length ? out : null, error: null };
 }
 

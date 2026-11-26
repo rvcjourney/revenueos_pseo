@@ -1,7 +1,7 @@
 import { supabase } from '../lib/supabase.js';
 import { createRouter } from '../lib/asyncHandler.js';
 import { getSettings, clearSettingsCache, getAccount, getHistory, grantCredits, isCreditAdmin } from '../billing/creditService.js';
-import { pageComponents, creditsForComponents, MAX_BILLED_IMAGES } from '../billing/creditRules.js';
+import { pageComponents, creditsForComponents, MAX_BILLED_IMAGES, DEFAULT_COMPONENT_CREDITS, MIN_BILLED_STATS } from '../billing/creditRules.js';
 import { validateContentPreferences } from '../pseo/contentPreferences.js';
 
 // Credit API for the PSEO Agent UI. Only what the credit engine supports:
@@ -42,7 +42,8 @@ router.get('/history', async (req, res) => {
 router.post('/estimate', async (req, res) => {
   const { projectId, contentPreferences, pages } = req.body || {};
   if (!projectId) return res.status(400).json({ error: 'projectId is required' });
-  const { data: project, error } = await supabase.from('lpb_projects').select('id, user_id, content_preferences').eq('id', projectId).maybeSingle();
+  // ai_provider: data-backed stats are only priced when they can run (OpenAI).
+  const { data: project, error } = await supabase.from('lpb_projects').select('id, user_id, content_preferences, ai_provider').eq('id', projectId).maybeSingle();
   if (error || !project || project.user_id !== req.user.id) return res.status(404).json({ error: 'project not found' });
   let prefsProject = project;
   if (contentPreferences !== undefined) {
@@ -63,6 +64,7 @@ router.post('/estimate', async (req, res) => {
     isInternal: account.isInternal,
     mode: settings.mode,
     maxBilledImages: MAX_BILLED_IMAGES,
+    minBilledStats: MIN_BILLED_STATS,
     componentCredits: settings.componentCredits,
   });
 });
@@ -72,7 +74,9 @@ router.get('/admin/settings', requireCreditAdmin, async (req, res) => {
   res.json({ componentCredits: s.componentCredits, sectionRewriteCredits: s.sectionRewriteCredits, mode: s.mode });
 });
 
-const COMPONENT_KEYS = ['content', 'toc', 'sticky_cta', 'interactive_cta', 'image'];
+// Every credit component the rules know about — taken from the defaults so a
+// new component (e.g. 'stats') can't make saving admin settings fail.
+const COMPONENT_KEYS = Object.keys(DEFAULT_COMPONENT_CREDITS);
 router.put('/admin/settings', requireCreditAdmin, async (req, res) => {
   const { componentCredits, sectionRewriteCredits } = req.body || {};
   const next = {};

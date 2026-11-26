@@ -1,4 +1,4 @@
-import { readContentPreferences } from '../pseo/contentPreferences.js';
+import { readContentPreferences, statsRequested } from '../pseo/contentPreferences.js';
 
 // How many credits a page costs — pure, no I/O. The single source of truth
 // used by the server (reserve/use) and the cost previews the UI asks for.
@@ -10,9 +10,13 @@ import { readContentPreferences } from '../pseo/contentPreferences.js';
 //   sticky_cta       sticky side CTA ("floating" or "below-toc")
 //   interactive_cta  interactive question-style CTA
 //   image            per image, at most MAX_BILLED_IMAGES for now
+//   stats            data-backed statistics & charts — only when they can run
+//                    (contentPreferences.js statsRequested()), and charged only
+//                    if MIN_BILLED_STATS verified stats are actually cited
 // Credits per component are admin settings (lpb_credit_settings).
 
-export const DEFAULT_COMPONENT_CREDITS = { content: 10, toc: 2, sticky_cta: 2, interactive_cta: 5, image: 5 };
+export const DEFAULT_COMPONENT_CREDITS = { content: 10, toc: 2, sticky_cta: 2, interactive_cta: 5, image: 5, stats: 3 };
+export const MIN_BILLED_STATS = 2;
 export const DEFAULT_SECTION_REWRITE_CREDITS = 5;
 export const MAX_BILLED_IMAGES = 2;
 
@@ -21,6 +25,7 @@ const LABELS = {
   toc: 'Table of contents',
   sticky_cta: 'Sticky CTA',
   interactive_cta: 'Interactive CTA',
+  stats: 'Data-backed stats',
   image1: 'Image 1',
   image2: 'Image 2',
 };
@@ -38,6 +43,7 @@ export function pageComponents(project) {
     toc: prefs.toc?.placement === 'left' || prefs.toc?.placement === 'right',
     sticky_cta: prefs.cta?.placement === 'floating' || prefs.cta?.placement === 'below-toc',
     interactive_cta: prefs.cta?.mode === 'interactive',
+    stats: statsRequested(project),
     images,
   };
 }
@@ -46,7 +52,7 @@ export function pageComponents(project) {
 // components (a page type preset or pageComponents()).
 export function creditsForComponents(components, componentCredits = DEFAULT_COMPONENT_CREDITS) {
   const breakdown = [{ component: 'content', label: LABELS.content, credits: creditValue(componentCredits, 'content') }];
-  for (const key of ['toc', 'sticky_cta', 'interactive_cta']) {
+  for (const key of ['toc', 'sticky_cta', 'interactive_cta', 'stats']) {
     if (components?.[key]) breakdown.push({ component: key, label: LABELS[key], credits: creditValue(componentCredits, key) });
   }
   const images = Math.min(Math.max(Number(components?.images) || 0, 0), MAX_BILLED_IMAGES);
@@ -58,15 +64,25 @@ export function pageCredits(project, componentCredits) {
   return creditsForComponents(pageComponents(project), componentCredits);
 }
 
-// What was actually delivered, for the final charge: an image or an
-// interactive CTA that was requested but not produced is not charged.
-// Never more than what was reserved.
+// How many of the page's verified stats (content.stats) are actually cited
+// ([S1]..[Sn]) in the text a reader sees.
+export function citedStatsCount(content) {
+  const ids = new Set((Array.isArray(content?.stats) ? content.stats : []).map((s) => String(s?.id).toLowerCase()));
+  const text = JSON.stringify([content?.answerFirst, content?.sections, content?.faq, content?.conclusion]);
+  const cited = new Set([...text.matchAll(/\[S(\d{1,2})\]/gi)].map((m) => `s${Number(m[1])}`).filter((id) => ids.has(id)));
+  return cited.size;
+}
+
+// What was actually delivered, for the final charge: an image, an
+// interactive CTA or data-backed stats that were requested but not produced
+// are not charged. Never more than what was reserved.
 export function deliveredComponents(requested, content) {
   const madeImages = Array.isArray(content?.images) ? content.images.length : 0;
   const questions = content?.cta?.interactive?.questions;
   return {
     ...requested,
     interactive_cta: Boolean(requested?.interactive_cta && Array.isArray(questions) && questions.length),
+    stats: Boolean(requested?.stats && citedStatsCount(content) >= MIN_BILLED_STATS),
     images: Math.min(Number(requested?.images) || 0, madeImages),
   };
 }

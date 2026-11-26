@@ -19,7 +19,7 @@ import { deployViaVpsService, checkLive } from '../lib/deploy.js';
 import { runExclusiveForProject } from '../lib/githubSync.js';
 import { getContentForEntry, publishEntry, publishViaConnectedTargets, loadCompanyData, buildAiConfig, deletePseoEntry } from './publishEntry.js';
 import { validateWordCountTarget, ABSOLUTE_MAX_WORDS } from './wordCountTarget.js';
-import { validateContentPreferences, readContentPreferences, presentationCapabilities, checkPreferencesSupported } from './contentPreferences.js';
+import { validateContentPreferences, readContentPreferences, projectCapabilities, checkPreferencesSupported } from './contentPreferences.js';
 import { AI_MODELS, AI_PROVIDERS, validateProviderModel } from '../lib/aiProvider.js';
 import { runScheduledPublishes } from './scheduler.js';
 import { isAdminUser } from '../lib/admin.js';
@@ -327,7 +327,7 @@ router.get('/projects/:id/content-preferences', async (req, res) => {
   const { data: project, error } = await supabase.from('lpb_projects').select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
   if (error || !project) return res.status(404).json({ error: 'project not found' });
   const method = await resolvePublishMethod(project);
-  res.json({ contentPreferences: readContentPreferences(project), publishMethod: method, capabilities: presentationCapabilities(method) });
+  res.json({ contentPreferences: readContentPreferences(project), publishMethod: method, capabilities: projectCapabilities(method, project) });
 });
 
 // PUT /api/pseo/projects/:id/content-preferences — body { contentPreferences }
@@ -341,7 +341,7 @@ async function handleSaveContentPreferences(req, res) {
   const { data: project, error } = await supabase.from('lpb_projects').select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
   if (error || !project) return res.status(404).json({ error: 'project not found' });
   const method = await resolvePublishMethod(project);
-  const unsupported = checkPreferencesSupported(result.value, method);
+  const unsupported = checkPreferencesSupported(result.value, method, project);
   if (unsupported) return res.status(400).json({ error: unsupported });
   const saved = await saveContentPreferences(project.id, req.user.id, result.value);
   if (saved.missingColumn) return res.status(500).json({ error: 'Content preferences need a database update (lpb_projects.content_preferences) — apply supabase/schema.sql.' });
@@ -355,7 +355,7 @@ async function handleSaveContentPreferences(req, res) {
     .eq('generation_status', 'idle');
   if (wcError) console.error('[pseo:content-preferences] applying word count to unstarted pages failed:', wcError.message);
   console.log(`[pseo:content-preferences] saved — projectId=${project.id} method=${method || 'none'} value=${JSON.stringify(result.value)}`);
-  res.json({ contentPreferences: result.value, publishMethod: method, capabilities: presentationCapabilities(method) });
+  res.json({ contentPreferences: result.value, publishMethod: method, capabilities: projectCapabilities(method, project) });
 }
 router.put('/projects/:id/content-preferences', handleSaveContentPreferences);
 router.patch('/projects/:id/content-preferences', handleSaveContentPreferences);

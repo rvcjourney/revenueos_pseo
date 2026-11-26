@@ -57,7 +57,8 @@ test('Keyword review: the only page that starts generation (Finalize Keywords); 
 test('Backend: saving preferences never starts a run; analyze-and-run plans keywords without generating', () => {
   const save = between(routes, 'async function handleSaveContentPreferences(req, res)', '\nrouter.put(');
   assert.doesNotMatch(save, /startResumeRun|startAutoRun|publishEntry|getContentForEntry/);
-  assert.match(save, /checkPreferencesSupported\(result\.value, method\)/, 'publishing-method support enforced server-side');
+  // `project` (3rd arg) also enforces the data-backed stats option server-side.
+  assert.match(save, /checkPreferencesSupported\(result\.value, method(, project)?\)/, 'publishing-method support enforced server-side');
   const finalize = between(routes, "router.post('/finalize-keywords'", '\n});\n');
   assert.match(finalize, /startResumeRun\(\{ project \}\)/);
   assert.match(finalize, /A run is already in progress for this project/, 'a repeated finalize cannot start a second run');
