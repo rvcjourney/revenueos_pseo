@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 import { generateText } from '../lib/aiProvider.js';
+import { htmlHasNonLatinScript, toInternationalNumbers } from '../lib/englishText.js';
 import { computeCeiling } from './wordCountTarget.js';
 
 const LOG = '[pseo:content-writer]';
@@ -100,6 +101,13 @@ function stripCodeFence(text) {
 const NO_EM_DASH_INSTRUCTION =
   'Do NOT use em-dashes (—) or en-dashes (–). Use commas, periods, colons, or parentheses instead. Write in a natural, human style.';
 
+// Pages are English only. Enforced in code too: streamClaudeText() rejects
+// (and so retries) any response with non-Latin script other than words that
+// appear exactly in the company data, and converts any lakh/crore figure to
+// international format.
+const ENGLISH_INSTRUCTION =
+  'Write everything in English only: no Hindi or any other language or script. The only exception is a brand or scheme name copied exactly as it is written in the company data above. Use international number formats (thousand, million, billion, trillion), never lakh or crore.';
+
 // Safety net for the instruction above — models sometimes ignore a style
 // rule buried in a long prompt, so every piece of generated prose is run
 // through this before being stored/returned, regardless of what the prompt
@@ -129,9 +137,16 @@ function stripEmDashes(text) {
 // regeneratePiece() below. `stage` is a short label for aiProvider.js's log
 // line, distinct per call site so the log genuinely tells generation apart
 // from regeneration and FAQ apart from body sections.
-async function streamClaudeText(prompt, aiConfig, stage) {
+// A response containing non-Latin script (e.g. Devanagari) throws, so
+// callWithRetry() retries it once and then treats the piece as failed —
+// except non-Latin words that appear exactly in `companyData` (the client's
+// own brand or scheme names). Any lakh/crore figure left in an accepted
+// response is converted to international format (6.5 crore -> 65 million).
+async function streamClaudeText(prompt, aiConfig, stage, companyData = '') {
   const callAi = aiConfig?.generateTextImpl || generateText;
-  return callAi({ prompt, maxTokens: MAX_TOKENS, provider: aiConfig?.provider, model: aiConfig?.model, stage });
+  const text = await callAi({ prompt, maxTokens: MAX_TOKENS, provider: aiConfig?.provider, model: aiConfig?.model, stage });
+  if (htmlHasNonLatinScript(text, { allowedText: companyData })) throw new Error('response contains non-English (non-Latin) text');
+  return toInternationalNumbers(text);
 }
 
 // One retry, never throws — the caller decides what to do with a failure
@@ -426,7 +441,7 @@ function formatStatsBlock(stats, usedIds = []) {
   const used = new Set(usedIds.map((id) => String(id).toLowerCase()));
   const lines = stats.map(
     (s) =>
-      `[${String(s.id).toUpperCase()}] ${s.value} — ${s.label}${s.publishedDate ? ` (${s.publishedDate})` : ''}${used.has(String(s.id).toLowerCase()) ? ' — ALREADY USED earlier on the page, do not use again' : ''}\n    Source sentence: "${s.sentence}"`
+      `[${String(s.id).toUpperCase()}] ${s.displayValue || s.value} — ${s.label}${s.publishedDate ? ` (${s.publishedDate})` : ''}${used.has(String(s.id).toLowerCase()) ? ' — ALREADY USED earlier on the page, do not use again' : ''}\n    Source sentence: "${s.sentence}"`
   );
   return `\nVerified statistics (checked against their sources; the ONLY statistics this page may use):\n${lines.join('\n')}\n`;
 }
@@ -437,7 +452,7 @@ function formatPlannedStats(section, stats) {
   const byId = new Map((Array.isArray(stats) ? stats : []).map((s) => [String(s.id).toLowerCase(), s]));
   const planned = (Array.isArray(section?.stats) ? section.stats : []).map((id) => byId.get(String(id).toLowerCase())).filter(Boolean);
   if (!planned.length) return '';
-  return `\n- Planned statistics for THIS section (you MUST use each one here, exactly as given, followed by its marker): ${planned.map((s) => `[${String(s.id).toUpperCase()}] ${s.value} — ${s.label}`).join('; ')}`;
+  return `\n- Planned statistics for THIS section (you MUST use each one here, exactly as given, followed by its marker): ${planned.map((s) => `[${String(s.id).toUpperCase()}] ${s.displayValue || s.value} — ${s.label}`).join('; ')}`;
 }
 
 // Every [S1]..[Sn] marker in a piece of written HTML, as lowercase ids.
@@ -446,7 +461,7 @@ function statIdsIn(html) {
 }
 
 const STATS_RULE =
-  'Statistics: where one of the verified statistics listed above supports a point in this part of the page, use it. They were checked against their sources, so they take priority over any guidance above that says to avoid statistics or to describe data in general terms. Use each statistic at most once on the whole page (skip any marked ALREADY USED). Write each number exactly as given (same figure, same unit) and put its marker, e.g. [S1], immediately after the sentence that uses it. Never use any other number, percentage, amount or count as a statistic (no estimates, no example or illustrative figures) unless it comes from the company data above. If none of the verified statistics fits, write this part without numbers.';
+  'Statistics: where one of the verified statistics listed above supports a point in this part of the page, use it. They were checked against their sources, so they take priority over any guidance above that says to avoid statistics or to describe data in general terms. Use each statistic at most once on the whole page (skip any marked ALREADY USED). Write each number exactly as given at the start of its line (same figure, same unit, international format; not the lakh/crore form a source sentence may use) and put its marker, e.g. [S1], immediately after the sentence that uses it. Never use any other number, percentage, amount or count as a statistic (no estimates, no example or illustrative figures) unless it comes from the company data above. If none of the verified statistics fits, write this part without numbers.';
 
 function statsRule(stats, fallback) {
   return Array.isArray(stats) && stats.length ? STATS_RULE : fallback;
@@ -495,7 +510,7 @@ As semantic HTML: one or two <p> tags — no heading tag, no <html>/<body>, no m
 
 If a statistic would strengthen this answer, NEVER invent a specific number or source — use neutral attributive phrasing (e.g. "according to industry research") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic is needed here>].
 
-${NO_EM_DASH_INSTRUCTION}
+${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
 
 Output ONLY the HTML.`;
 }
@@ -533,7 +548,7 @@ Do NOT:
 
 As semantic HTML: exactly one or two <p> tags — no heading tag (the "Conclusion" heading itself is rendered separately, not written by you), no <html>/<body>, no markdown code fences, no commentary before/after.
 
-${NO_EM_DASH_INSTRUCTION}
+${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
 
 Output ONLY the HTML.`;
 }
@@ -581,7 +596,7 @@ Rules:
 - ${TABLE_RULE}
 - Write ONLY reader-facing content. NEVER include internal editorial, production, or review instructions in the output — for example, never write anything resembling "before publication, require review by...", "provide this framework as a downloadable checklist", "from the content team", or "the writer/editor should...". If the guidance above mentions a review step, a downloadable asset, or an internal process, either turn it into genuine reader-facing prose (e.g. a real CTA offering to request a resource) or omit it entirely — never restate an internal instruction as if it were content.
 - Do not claim the reader can download a checklist, guide, or resource from this page. No download mechanism exists here — if you want to reference an additional resource, phrase it as something the reader can ASK FOR or REQUEST (tying it to the page's own contact/CTA path), never "download."
-- ${NO_EM_DASH_INSTRUCTION}
+- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
 - Output ONLY this section's inner HTML — no prose commentary, no code fences, no heading tag.`;
 }
 
@@ -610,7 +625,7 @@ Write a concise, 2-3 sentence answer as semantic HTML (a single <p>, or a short 
 Available internal links (use naturally ONLY if genuinely relevant to this specific answer, as <a href="toPath">anchor text</a> — always a real, "/"-prefixed route path from this list, NEVER a page anchor like "#contact" and never an invented path):
 ${internalLinksBlock}
 
-${NO_EM_DASH_INSTRUCTION}
+${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
 
 Output ONLY the HTML for this answer — no prose commentary, no code fences, no JSON, no restating the question.`;
 }
@@ -798,7 +813,8 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
           usedStatIds: [...usedStatIds],
         }),
         aiConfig,
-        'content-writing'
+        'content-writing',
+        companyData
       )
     );
 
@@ -842,7 +858,8 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
         streamClaudeText(
           buildFaqAnswerPrompt({ faqItem, blueprint, companyData, internalLinks, revisionNotes, wordBudget: faqWordBudget, stats, usedStatIds: [...usedStatIds] }),
           aiConfig,
-          'faq-generation'
+          'faq-generation',
+          companyData
         )
       );
       noteOutcome(attempt.error, `FAQ answer "${faqItem?.question}"`);
@@ -876,7 +893,7 @@ export async function writePageContent({ blueprint, companyData, siteProfile, re
   throwIfStopped(shouldStop);
   console.log(`${LOG} writing conclusion (budget ~${CONCLUSION_WORD_BUDGET} words)`);
   const conclusionAttempt = await callWithRetry('conclusion', () =>
-    streamClaudeText(buildConclusionPrompt({ blueprint, companyData, revisionNotes, stats, usedStatIds: [...usedStatIds] }), aiConfig, 'conclusion-generation')
+    streamClaudeText(buildConclusionPrompt({ blueprint, companyData, revisionNotes, stats, usedStatIds: [...usedStatIds] }), aiConfig, 'conclusion-generation', companyData)
   );
   const conclusionBodyHtml = conclusionAttempt.error
     ? `<p><em>[Content generation failed for the conclusion: ${conclusionAttempt.error} — please regenerate.]</em></p>`
@@ -957,7 +974,7 @@ Rules:
 - Keep the same voice/tone as the rest of the page; don't restart the topic from scratch unless the instruction asks for that.
 - ${statsRule(stats, 'NEVER invent a specific statistic, percentage, or source/citation — use neutral attributive phrasing (e.g. "according to industry research") plus a literal inline [STAT: <describe precisely what\'s needed>] marker if a real stat is genuinely needed.')} Keep any existing [Sn] markers next to the numbers they belong to.
 - ${TABLE_RULE}
-- ${NO_EM_DASH_INSTRUCTION}
+- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
 - Output ONLY the revised inner HTML — no prose commentary, no code fences, no heading tag.`;
 }
 
@@ -977,7 +994,7 @@ Rules:
 - Keep answering the H1 question directly and concisely (roughly ${ANSWER_FIRST_WORD_BUDGET} words, up to 80, unless the instruction explicitly asks for more length). Do not begin with generic introductory language (${GENERIC_OPENER_EXAMPLES.map((e) => `"${e}"`).join(', ')}, or similar) — start with the answer itself.
 - Treat the user's instruction as the primary goal — follow it directly.
 - ${statsRule(stats, "NEVER invent a specific statistic/source — use neutral attributive phrasing plus an inline [STAT: <what's needed>] marker if a real stat is genuinely needed.")}
-- ${NO_EM_DASH_INSTRUCTION}
+- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
 - Output as semantic HTML: one or two <p> tags. No heading tag, no <html>/<body>, no markdown code fences, no commentary before/after. Output ONLY the HTML.`;
 }
 
@@ -1002,7 +1019,7 @@ Rules:
 - Treat the user's instruction as the primary goal — follow it directly.
 - Keep it concise and snippet/voice-answer friendly, answering the question directly in the first sentence, unless the instruction explicitly asks for more depth.
 - ${statsRule(stats, "NEVER invent a specific statistic/source — use neutral attributive phrasing plus an inline [STAT: <what's needed>] marker if a real stat is genuinely needed.")}
-- ${NO_EM_DASH_INSTRUCTION}
+- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
 - Output ONLY the revised answer HTML (a <p>, or a short <ul> if genuinely list-like) — no commentary, no code fences, no restating the question.`;
 }
 
@@ -1022,7 +1039,7 @@ Rules:
 - Treat the user's instruction as the primary goal — follow it directly.
 - The button/link itself and any download-offer text are edited separately elsewhere — do not mention a button label or a download in your output, only the headline and body copy.
 - NEVER invent a specific statistic/source/offer not present in the company data above.
-- ${NO_EM_DASH_INSTRUCTION}
+- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
 - Output EXACTLY two lines, nothing else, in this format:
 HEADLINE: <the revised headline, plain text, no HTML>
 BODY: <the revised body, as a single <p>...</p> HTML string>`;
@@ -1080,7 +1097,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
 
   if (pieceType === 'answerFirst') {
     const attempt = await callWithRetry('answer-first regeneration', () =>
-      streamClaudeText(buildRegenerateAnswerFirstPrompt({ existing, instruction, blueprint, companyData, stats }), aiConfig, 'answer-first-regeneration')
+      streamClaudeText(buildRegenerateAnswerFirstPrompt({ existing, instruction, blueprint, companyData, stats }), aiConfig, 'answer-first-regeneration', companyData)
     );
     if (attempt.error) throw new Error(attempt.error);
     return { html: stripEmDashes(stripCodeFence(attempt.text)) };
@@ -1088,7 +1105,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
 
   if (pieceType === 'cta') {
     const attempt = await callWithRetry('CTA regeneration', () =>
-      streamClaudeText(buildRegenerateCtaPrompt({ existing, instruction, blueprint, companyData }), aiConfig, 'cta-regeneration')
+      streamClaudeText(buildRegenerateCtaPrompt({ existing, instruction, blueprint, companyData }), aiConfig, 'cta-regeneration', companyData)
     );
     if (attempt.error) throw new Error(attempt.error);
     const parsed = parseCtaResponse(attempt.text, existing);
@@ -1097,7 +1114,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
 
   if (pieceType === 'faq') {
     const attempt = await callWithRetry('FAQ answer regeneration', () =>
-      streamClaudeText(buildRegenerateFaqPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock, stats }), aiConfig, 'faq-regeneration')
+      streamClaudeText(buildRegenerateFaqPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock, stats }), aiConfig, 'faq-regeneration', companyData)
     );
     if (attempt.error) throw new Error(attempt.error);
     return { answerHtml: stripEmDashes(stripCodeFence(attempt.text)) };
@@ -1105,7 +1122,7 @@ export async function regeneratePiece({ pieceType, existing, instruction, bluepr
 
   if (pieceType === 'section') {
     const attempt = await callWithRetry('section regeneration', () =>
-      streamClaudeText(buildRegenerateSectionPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock, stats }), aiConfig, 'section-regeneration')
+      streamClaudeText(buildRegenerateSectionPrompt({ existing, instruction, blueprint, companyData, internalLinksBlock, stats }), aiConfig, 'section-regeneration', companyData)
     );
     if (attempt.error) throw new Error(attempt.error);
     return { bodyHtml: stripEmDashes(stripCodeFence(attempt.text)) };

@@ -90,7 +90,7 @@ export function minStatsToPlace(stats) {
 
 function formatStatsForPlanner(stats) {
   if (!hasStats(stats)) return '';
-  const lines = stats.map((s) => `[${String(s.id).toUpperCase()}] ${s.value} — ${s.label}${s.publishedDate ? ` (${s.publishedDate})` : ''}`);
+  const lines = stats.map((s) => `[${String(s.id).toUpperCase()}] ${s.displayValue || s.value} — ${s.label}${s.publishedDate ? ` (${s.publishedDate})` : ''}`);
   return `\n\nVerified statistics for this page (already checked against their sources; the ONLY statistics the page may use):\n${lines.join('\n')}\n`;
 }
 

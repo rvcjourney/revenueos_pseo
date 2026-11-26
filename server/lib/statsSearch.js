@@ -1,6 +1,22 @@
 import OpenAI from 'openai';
 import { defaultModelFor, validateProviderModel } from './aiProvider.js';
 import { parseReferenceUrl, extractDomain, classifySource, COMPETITOR_BLOCKLIST } from '../pseo/sourceClassifier.js';
+import { hasNonLatinScript, toInternationalNumbers } from './englishText.js';
+
+// PIB serves the same release in English (lang=1) and Hindi (lang=2): always
+// link — and verify against — the English page.
+export function preferEnglishUrl(url) {
+  try {
+    const u = new URL(url);
+    if (/(^|\.)pib\.gov\.in$/i.test(u.hostname) && u.searchParams.has('lang') && u.searchParams.get('lang') !== '1') {
+      u.searchParams.set('lang', '1');
+      return u.toString();
+    }
+  } catch {
+    // not a URL: leave it as it is
+  }
+  return url;
+}
 
 // Stats research, step 1: one OpenAI Responses API call with the web_search
 // tool that returns 3-6 real statistics, each tied to a page the search
@@ -81,6 +97,7 @@ Rules:
 - Use data published in ${sinceYear} or later wherever possible; use older data only if nothing recent exists.
 - Only industry, market or population-level statistics (a whole sector, country, region or group of businesses or people). Never a figure about one company, one plant or factory, one project, or one permit or licence.
 - At most 2 statistics from the same page.
+- English only: use English-language pages and quote their English text. For Press Information Bureau releases (pib.gov.in) use the English version (lang=1), never the Hindi one.
 - Every statistic must be a specific number (percentage, amount, count, growth rate) that appears on a page your search actually returned.
 - "sentence" must be the exact sentence from that page that contains the number, copied word for word. Never paraphrase it.
 - "sourceUrl" must be the exact URL of the page the sentence came from.
@@ -212,6 +229,7 @@ export async function searchStats({ keyword, topic, country, provider, model, bl
     else if (isBlocked(parsed.domain, blocked)) reason = 'blocked-domain';
     else if (!source) reason = 'url-not-in-search-results';
     else if (isSingleEntityStat(candidate)) reason = 'single-entity';
+    else if (hasNonLatinScript(`${candidate.label} ${candidate.sentence}`)) reason = 'non-english';
     else if ((perSource.get(source.url) || 0) >= MAX_PER_SOURCE) reason = 'max-per-source';
     if (reason) {
       dropped.push({ sourceUrl: candidate.sourceUrl, value: candidate.value, reason });
@@ -220,12 +238,16 @@ export async function searchStats({ keyword, topic, country, provider, model, bl
     if (stats.length >= MAX_STATS) break;
     perSource.set(source.url, (perSource.get(source.url) || 0) + 1);
     const date = str(s?.publishedDate);
+    // `value` and `sentence` stay exactly as on the source page (verification
+    // matches them there); `displayValue` and the label use international
+    // numbers (6.5 crore -> 65 million) for the page itself.
     stats.push({
       id: `s${stats.length + 1}`,
       value: candidate.value,
-      label: candidate.label,
+      displayValue: toInternationalNumbers(candidate.value),
+      label: toInternationalNumbers(candidate.label),
       sentence: candidate.sentence,
-      sourceUrl: source.url,
+      sourceUrl: preferEnglishUrl(source.url),
       sourceTitle: str(s?.sourceTitle) || source.title || null,
       publishedDate: date && date !== 'null' ? date : null,
     });

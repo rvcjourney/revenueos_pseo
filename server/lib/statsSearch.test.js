@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { searchStats, normalizeDomains, buildBlockedDomains, PAID_DATA_DOMAINS, isSingleEntityStat } from './statsSearch.js';
+import { searchStats, normalizeDomains, buildBlockedDomains, PAID_DATA_DOMAINS, isSingleEntityStat, preferEnglishUrl } from './statsSearch.js';
 
 // Responses API output items, as openai 7.5.0 types them.
 const searchCall = (urls, status = 'completed') => ({
@@ -146,6 +146,37 @@ test('isSingleEntityStat: catches company/plant/permit wording, not ordinary ind
   assert.equal(isSingleEntityStat({ label: 'Capacity', sentence: 'The plant can produce 9000 MT/A.' }), true);
   assert.equal(isSingleEntityStat({ label: 'Credit access', sentence: 'About 40% of MSMEs have limited access to formal credit.' }), false);
   assert.equal(isSingleEntityStat({ label: 'Turnover', sentence: "The sector's turnover in FY24 was Rs. 6.14 lakh crore." }), false);
+});
+
+test('English only: a stat whose quote or label has non-Latin script is dropped (code check)', async () => {
+  const PIB = 'https://www.pib.gov.in/PressReleasePage.aspx?PRID=2142170&lang=2&reg=3';
+  const hindiQuote = { value: '6.5 crore', label: 'MSME units', sentence: 'देश में 6.5 crore MSME इकाइयाँ हैं।', sourceUrl: PIB };
+  const hindiLabel = { value: '30.1%', label: 'जीडीपी में हिस्सा', sentence: 'MSMEs account for 30.1% of GDP.', sourceUrl: PIB };
+  const { impl, calls } = fakeGenerate(response([searchCall([PIB]), messageItem(statJson([hindiQuote, hindiLabel]))]));
+  const out = await searchStats({ keyword: 'msme', generateImpl: impl });
+  assert.deepEqual(out.stats, []);
+  assert.deepEqual(out.raw.dropped.map((d) => d.reason), ['non-english', 'non-english']);
+  assert.match(calls[0].instructions, /English only: use English-language pages .* \(pib\.gov\.in\) use the English version \(lang=1\)/);
+});
+
+test('English only: PIB links point at the English release (lang=1); value/sentence stay as on the source, display uses international numbers', async () => {
+  const PIB = 'https://www.pib.gov.in/PressReleasePage.aspx?PRID=2142170&lang=2&reg=3';
+  const s = { value: '6.5 crore', label: '6.5 crore MSME units in India', sentence: 'These 6.5 crore MSME units have together provided employment to 28 crore people.', sourceUrl: PIB };
+  const { impl } = fakeGenerate(response([searchCall([PIB]), messageItem(statJson([s]))]));
+  const [stat] = (await searchStats({ keyword: 'msme', generateImpl: impl })).stats;
+  assert.equal(stat.sourceUrl, 'https://www.pib.gov.in/PressReleasePage.aspx?PRID=2142170&lang=1&reg=3');
+  assert.equal(stat.value, '6.5 crore', 'kept for verification against the source page');
+  assert.equal(stat.sentence, s.sentence, 'kept for verification');
+  assert.equal(stat.displayValue, '65 million');
+  assert.equal(stat.label, '65 million MSME units in India');
+});
+
+test('preferEnglishUrl: only PIB links with a non-English lang are changed', () => {
+  assert.equal(preferEnglishUrl('https://pib.gov.in/x.aspx?PRID=1&lang=2'), 'https://pib.gov.in/x.aspx?PRID=1&lang=1');
+  assert.equal(preferEnglishUrl('https://www.pib.gov.in/x.aspx?PRID=1&lang=1'), 'https://www.pib.gov.in/x.aspx?PRID=1&lang=1');
+  assert.equal(preferEnglishUrl('https://www.pib.gov.in/x.aspx?PRID=1'), 'https://www.pib.gov.in/x.aspx?PRID=1', 'no lang param: unchanged');
+  assert.equal(preferEnglishUrl('https://example.org/a?lang=2'), 'https://example.org/a?lang=2', 'other sites untouched');
+  assert.equal(preferEnglishUrl('not a url'), 'not a url');
 });
 
 test('normalizeDomains: bare lowercase hostnames, deduped, invalid entries dropped', () => {

@@ -30,6 +30,7 @@
 // ============================================================================
 
 import { numbersIn } from '../lib/statsVerify.js';
+import { toInternationalNumbers } from '../lib/englishText.js';
 
 const LOG = '[pseo:seo-validation]';
 
@@ -655,7 +656,11 @@ function validateFactual({ content, companyDataText, knowledgeBase }) {
   // empty one) are strict: every number must be backed by the company data
   // or a verified stat, and any unsupported number fails the page outright.
   const strict = Array.isArray(content.stats);
-  const statNumbers = new Set((strict ? content.stats : []).flatMap((s) => numbersIn(s?.value)));
+  // A stat's number counts in its source form ("6.5 crore") and in the
+  // international form the page uses ("65 million").
+  const statNumbers = new Set(
+    (strict ? content.stats : []).flatMap((s) => [...numbersIn(s?.value), ...numbersIn(s?.displayValue || toInternationalNumbers(s?.value))])
+  );
   const backedByStat = (claim) => {
     const nums = numbersIn(claim);
     return nums.length > 0 && nums.every((n) => statNumbers.has(n));
