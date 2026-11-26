@@ -17,6 +17,9 @@ const COMPONENTS = [
   { key: 'sticky_cta', label: 'Sticky CTA (left or right side)' },
   { key: 'interactive_cta', label: 'Interactive CTA' },
   { key: 'image', label: 'Image (each, up to 2)' },
+  // Must match server/billing/creditRules.js DEFAULT_COMPONENT_CREDITS keys:
+  // PUT /api/credits/admin/settings requires every one of them.
+  { key: 'stats', label: 'Data-backed statistics & charts (only when 2+ stats are used)' },
 ];
 const MODE_LABEL = { shadow: 'Shadow: usage is recorded, nobody is blocked', enforce: 'Enforce: customers without enough credits are blocked', off: 'Off: credits are not used' };
 

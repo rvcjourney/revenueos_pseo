@@ -31,13 +31,17 @@ test('stats are OFF by default and only "true" turns them on', () =>
     assert.equal(statsEnabled(), true);
   }));
 
-test('collectPageStats: null when off or when the project is not on openai — no search either way', () =>
+// A project that turned on "Data-backed statistics & charts".
+const WANTS_STATS = { content_preferences: { stats: true }, ai_provider: 'openai' };
+
+test('collectPageStats: null when off, not on openai, or the project option is off — no search in any case', () =>
   withFlag(undefined, async () => {
     let calls = 0;
     const deps = { searchStats: async () => (calls++, { stats: [] }), verifyStats: async () => ({ stats: [] }) };
-    assert.equal(await collectPageStats({ project: {}, entry: { keyword: 'k' }, aiConfig: { provider: 'openai' }, deps }), null);
+    assert.equal(await collectPageStats({ project: WANTS_STATS, entry: { keyword: 'k' }, aiConfig: { provider: 'openai' }, deps }), null, 'master switch off');
     process.env.PSEO_STATS_ENABLED = 'true';
-    assert.equal(await collectPageStats({ project: {}, entry: { keyword: 'k' }, aiConfig: { provider: 'claude' }, deps }), null);
+    assert.equal(await collectPageStats({ project: WANTS_STATS, entry: { keyword: 'k' }, aiConfig: { provider: 'claude' }, deps }), null, 'not on OpenAI');
+    assert.equal(await collectPageStats({ project: {}, entry: { keyword: 'k' }, aiConfig: { provider: 'openai' }, deps }), null, 'project option off');
     assert.equal(calls, 0);
   }));
 
@@ -49,7 +53,7 @@ test('collectPageStats: blocks the ranking competitors and the client site, then
       verifyStats: async ({ stats }) => ({ stats: stats.slice(0, 1) }),
     };
     const out = await collectPageStats({
-      project: { source_url: 'https://client.example/' },
+      project: { ...WANTS_STATS, source_url: 'https://client.example/' },
       entry: { keyword: 'b2b leads', topic: 'Lead generation' },
       aiConfig: { provider: 'openai', model: 'gpt-5.6-terra' },
       competitorInsights: { topOrganic: [{ link: 'https://rival-agency.example/x' }, { link: 'https://www.reuters.com/y' }] },
@@ -65,7 +69,7 @@ test('collectPageStats: blocks the ranking competitors and the client site, then
 
 test('collectPageStats: any error means no stats ([]), never a thrown error', () =>
   withFlag('true', async () => {
-    const out = await collectPageStats({ project: {}, entry: { keyword: 'k' }, aiConfig: { provider: 'openai' }, deps: { searchStats: async () => { throw new Error('401 invalid_api_key'); } } });
+    const out = await collectPageStats({ project: WANTS_STATS, entry: { keyword: 'k' }, aiConfig: { provider: 'openai' }, deps: { searchStats: async () => { throw new Error('401 invalid_api_key'); } } });
     assert.deepEqual(out, []);
   }));
 

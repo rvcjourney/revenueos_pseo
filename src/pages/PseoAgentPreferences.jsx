@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, useLocation, useNavigate, Link } from 'react-router-dom';
-import { SlidersHorizontal, Image as ImageIcon, ListTree, MousePointerClick, FileText, ArrowLeft } from 'lucide-react';
+import { SlidersHorizontal, Image as ImageIcon, ListTree, MousePointerClick, FileText, ArrowLeft, ChartColumn } from 'lucide-react';
 import { fetchContentPreferences, saveContentPreferences, estimateCredits } from '../api.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../components/ui/Card.jsx';
@@ -25,6 +25,11 @@ import {
   unsupportedReason,
   buildContentPreferences,
   optionsWithCredits,
+  STATS_TITLE,
+  STATS_DESCRIPTION,
+  statsOptions,
+  statsChargeNote,
+  showStatsOption,
 } from '../lib/contentPreferences.js';
 
 const METHOD_LABEL = { github: 'GitHub', vercel: 'Vercel', vps: 'VPS', wordpress: 'WordPress' };
@@ -213,6 +218,18 @@ export default function PseoAgentPreferences() {
                 </p>
               </div>
 
+              {showStatsOption(capabilities) && (
+                <div className="border-t border-gray-100 pt-6">
+                  <SectionLabel icon={ChartColumn}>{STATS_TITLE}</SectionLabel>
+                  <SegmentedControl options={optionsWithCredits(statsOptions(capabilities), 'stats', credits?.componentCredits)} value={form.stats} onChange={set('stats')} disabled={saving} />
+                  {error.field === 'stats' && <InlineError>{error.message}</InlineError>}
+                  <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
+                    {STATS_DESCRIPTION}
+                    {!capabilities.stats.available ? ` ${capabilities.stats.reason}` : ''}
+                  </p>
+                </div>
+              )}
+
               <div className="border-t border-gray-100 pt-6">
                 <SectionLabel icon={FileText}>Word count</SectionLabel>
                 <SegmentedControl
@@ -266,6 +283,7 @@ export default function PseoAgentPreferences() {
                   Credits per page: <span className="font-semibold text-gray-900 tabular-nums">{credits.perPage}</span>
                 </p>
                 <p className="text-xs text-gray-400 mt-0.5">{credits.breakdown.map((b) => `${b.label} ${b.credits}`).join(' + ')}</p>
+                {statsChargeNote(credits) && <p className="text-xs text-gray-400 mt-0.5">{statsChargeNote(credits)}</p>}
               </div>
             )}
             {error.field === 'save' && <Alert tone="danger" className="mb-3">{error.message}</Alert>}

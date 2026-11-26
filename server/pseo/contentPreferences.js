@@ -12,6 +12,7 @@ import { validateWordCountTarget } from './wordCountTarget.js';
 //     cta:    { placement: 'default' | 'end' | 'floating' | 'below-toc',
 //               mode: 'default' | 'standard' | 'interactive' },
 //     wordCountTarget: { min, max } | null      // wordCountTarget.js rules
+//     stats:  true                              // "Data-backed statistics & charts"; false/absent = off
 //   }
 // 'below-toc' = a sticky CTA card under the sidebar TOC PLUS the end-of-article
 // CTA; it needs toc 'left' or 'right' (rejected on save otherwise).
@@ -27,7 +28,7 @@ export const CTA_PLACEMENTS = ['default', 'end', 'floating', 'below-toc'];
 const LEGACY_TOC = { none: 'default' };
 const LEGACY_CTA_PLACEMENT = { sidebar: 'end' };
 export const CTA_MODES = ['default', 'standard', 'interactive'];
-const TOP_LEVEL_KEYS = ['images', 'toc', 'cta', 'wordCountTarget'];
+const TOP_LEVEL_KEYS = ['images', 'toc', 'cta', 'wordCountTarget', 'stats'];
 
 function onlyKeys(obj, allowed, label) {
   const extra = Object.keys(obj).filter((k) => !allowed.includes(k));
@@ -109,7 +110,34 @@ export function validateContentPreferences(input, { allowLegacy = false } = {}) 
     if (!r.valid) return { valid: false, error: `wordCountTarget: ${r.error}` };
     out.wordCountTarget = r.value ?? input.wordCountTarget;
   }
+  if (input.stats !== undefined && input.stats !== null) {
+    if (typeof input.stats !== 'boolean') return { valid: false, error: 'stats must be true or false' };
+    if (input.stats) out.stats = true; // false = the default (off), so it is not stored
+  }
   return { valid: true, value: Object.keys(out).length ? out : null };
+}
+
+// ---- Data-backed statistics & charts (server/pseo/pageStats.js) ----
+//
+// The one gate every part uses (generation, credits, the preferences API):
+// the server's master switch PSEO_STATS_ENABLED=true, AND the project is on
+// the OpenAI provider (web search is OpenAI-only). The project's own
+// `stats: true` preference is checked on top, by statsRequested().
+function projectProvider(project) {
+  return project?.ai_provider || (process.env.AI_PROVIDER === 'openai' ? 'openai' : 'claude');
+}
+
+// `hidden`: the option isn't shown at all (master switch off). A Claude
+// project still sees it, greyed out, with the reason.
+export function statsCapability(project) {
+  if (process.env.PSEO_STATS_ENABLED !== 'true') return { available: false, hidden: true, reason: 'Not enabled on this server.' };
+  if (projectProvider(project) !== 'openai') return { available: false, hidden: false, reason: 'Available with OpenAI only.' };
+  return { available: true, hidden: false, reason: null };
+}
+
+// True only when the project asked for stats AND they can run for it.
+export function statsRequested(project) {
+  return readContentPreferences(project)?.stats === true && statsCapability(project).available;
 }
 
 // Stored value → normalized object (or null). A stored value that no longer
@@ -146,10 +174,21 @@ export function presentationCapabilities(method) {
   };
 }
 
+// What the preferences page may offer for this project: the publishing
+// method's presentation options plus whether data-backed stats can run.
+export function projectCapabilities(method, project) {
+  return { ...presentationCapabilities(method), stats: statsCapability(project) };
+}
+
 // Returns null when every explicit choice is supported by `method`, else a
 // user-facing error naming the unsupported option.
-export function checkPreferencesSupported(prefs, method) {
+// `project` (optional): also checks the data-backed stats option can run.
+export function checkPreferencesSupported(prefs, method, project = null) {
   if (!prefs) return null;
+  if (prefs.stats && project) {
+    const stats = statsCapability(project);
+    if (!stats.available) return `Data-backed statistics & charts: ${stats.reason}`;
+  }
   const caps = presentationCapabilities(method);
   if (prefs.toc && !caps.toc[prefs.toc.placement]) return `TOC placement "${prefs.toc.placement}" is not supported for ${method}.`;
   if (prefs.cta?.placement && !caps.ctaPlacement[prefs.cta.placement]) {
