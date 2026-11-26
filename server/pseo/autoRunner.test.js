@@ -466,8 +466,13 @@ test('a failed site rebuild after a commit does not stop the run', async () => {
 });
 
 test('deployFailedOutcome: committed with a "Not deployed: <reason>" message', () => {
-  const { fields, result } = deployFailedOutcome({ detail: 'npm error ENOENT' });
-  assert.deepEqual(fields, { generation_status: 'committed', generation_error: 'Not deployed: the page was committed to GitHub, but rebuilding the live site failed: npm error ENOENT' });
+  const { fields, result } = deployFailedOutcome({ detail: 'npm error ENOENT' }, 'https://example.com/pseo-pages/k1.html', new Date('2026-11-26T10:00:00Z'));
+  assert.deepEqual(fields, {
+    generation_status: 'committed',
+    generation_error: 'Not deployed: the page was committed to GitHub, but rebuilding the live site failed: npm error ENOENT',
+    expected_url: 'https://example.com/pseo-pages/k1.html',
+    publish_attempted_at: '2026-11-26T10:00:00.000Z',
+  }, 'the URL and time are saved so the page can be re-checked');
   assert.equal(result.committed, true);
   assert.equal(result.live, false);
   assert.equal('published' in result, false, 'never published:false, which would stop an auto-run');

@@ -18,6 +18,7 @@ import {
   Square,
   PauseCircle,
   Trash2,
+  RefreshCw,
 } from 'lucide-react';
 import {
   fetchAutoRunStatus,
@@ -31,6 +32,7 @@ import {
   fetchEntryContent,
   saveEntryContent,
   regenerateEntrySection,
+  recheckPseoEntryLive,
 } from '../api.js';
 import { formatExactTimestamp } from '../lib/formatTimestamp.js';
 import Field from '../components/ui/Field.jsx';
@@ -113,6 +115,8 @@ const ACTIVE_STATUSES = new Set(['generating', 'publishing', 'verifying']);
 // An entry with SOME completed work to build on (content generated, or a
 // previous publish attempt) that isn't currently mid-flight — offered a
 // resume/continue/re-publish action.
+// Published but not confirmed live: "Check live again" re-runs only the live check.
+const RECHECK_STATUSES = new Set(['committed', 'verification_failed']);
 const RESUMABLE_STATUSES = new Set(['generated', 'committed', 'verification_failed', 'stopped', 'failed']);
 
 // Distinguishes what a resume/continue/re-publish click should say it will
@@ -439,6 +443,9 @@ function EntryRow({
   onDelete,
   deleting,
   deleteError,
+  onRecheck,
+  rechecking,
+  recheckNote,
 }) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -503,6 +510,7 @@ function EntryRow({
           </span>
         </p>
       )}
+      {recheckNote && <p className="text-xs text-gray-500 mt-1 break-words">{recheckNote}</p>}
       <InlineError>{retryError}</InlineError>
       <InlineError>{regenerateError}</InlineError>
       <InlineError>{deleteError}</InlineError>
@@ -543,6 +551,16 @@ function EntryRow({
           >
             <ExternalLink className="w-3.5 h-3.5" /> View live page
           </a>
+        )}
+        {RECHECK_STATUSES.has(entry.generation_status) && (
+          <button
+            type="button"
+            disabled={rechecking}
+            onClick={onRecheck}
+            className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:text-accent-hover disabled:opacity-50 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${rechecking ? 'animate-spin' : ''}`} /> {rechecking ? 'Checking…' : 'Check live again'}
+          </button>
         )}
         {isActive && (
           <button
@@ -690,6 +708,8 @@ export default function PseoAgentRun() {
   const [expandedIds, setExpandedIds] = useState(new Set());
   const [retryingId, setRetryingId] = useState(null);
   const [retryErrors, setRetryErrors] = useState({});
+  const [recheckingId, setRecheckingId] = useState(null);
+  const [recheckNotes, setRecheckNotes] = useState({});
   const [regeneratingId, setRegeneratingId] = useState(null);
   const [regenerateErrors, setRegenerateErrors] = useState({});
   const [deletingId, setDeletingId] = useState(null);
@@ -750,6 +770,23 @@ export default function PseoAgentRun() {
       if (timerRef.current) clearTimeout(timerRef.current);
     };
   }, [load, loadPublishTargets]);
+
+  // Live check only (no regenerate, no re-publish, no credits). When the page
+  // is live the server marks it 'live' and the reload turns the row green.
+  async function handleRecheck(entry) {
+    setRecheckingId(entry.id);
+    let note;
+    try {
+      const result = await recheckPseoEntryLive(entry.id);
+      note = result.live ? '' : `Not live yet: ${result.detail || 'the page did not load'}`;
+    } catch (err) {
+      note = err.message;
+    } finally {
+      setRecheckNotes((prev) => ({ ...prev, [entry.id]: note }));
+      setRecheckingId(null);
+      load();
+    }
+  }
 
   async function handleRetry(entry) {
     setRetryingId(entry.id);
@@ -1064,6 +1101,9 @@ export default function PseoAgentRun() {
                     onDelete={() => handleDelete(entry)}
                     deleting={deletingId === entry.id}
                     deleteError={deleteErrors[entry.id]}
+                    onRecheck={() => handleRecheck(entry)}
+                    rechecking={recheckingId === entry.id}
+                    recheckNote={RECHECK_STATUSES.has(entry.generation_status) ? recheckNotes[entry.id] : ''}
                   />
                 ))}
               </div>

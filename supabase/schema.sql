@@ -142,6 +142,13 @@ alter table lpb_pseo_entries add column if not exists published_at timestamptz;
 -- published_at's existing meaning for every other caller.
 alter table lpb_pseo_entries add column if not exists verified_at timestamptz;
 
+-- Saved when a page is published but NOT confirmed live ('committed' /
+-- 'verification_failed'): the URL that was checked and when, so
+-- server/pseo/liveRecheck.js can re-check it ("Check live again" button and a
+-- 10-minute background job over the last 48 hours).
+alter table lpb_pseo_entries add column if not exists expected_url text;
+alter table lpb_pseo_entries add column if not exists publish_attempted_at timestamptz;
+
 -- Auto-publish scheduler (CLAUDE.md §14) — one row per PROJECT, not per
 -- plan: "publish N pages/day" is a steady-state pacing setting for a
 -- project's whole PSEO effort, not something that should reset or need
