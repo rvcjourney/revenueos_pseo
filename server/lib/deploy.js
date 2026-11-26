@@ -44,7 +44,8 @@ export async function deployViaVpsService({ repoFullName, slug, subdomain, appDi
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok) return { ok: true, liveUrl: data.liveUrl };
-    return { ok: false, detail: data.error || `Deploy service HTTP ${res.status}` };
+    // `status` lets callers retry 409 (already building) / 429 (rate limit).
+    return { ok: false, status: res.status, detail: data.error || `Deploy service HTTP ${res.status}` };
   } catch (err) {
     return { ok: false, detail: `Deploy service request failed: ${err.message}` };
   }

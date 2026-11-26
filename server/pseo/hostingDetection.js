@@ -52,6 +52,7 @@ const REPO_WP_CONFIG_RE = /(^|\/)wp-config\.php$/i;
 const REPO_WP_CONTENT_RE = /(^|\/)wp-content\//i;
 const REPO_DOCKERFILE_RE = /(^|\/)Dockerfile$/i;
 const REPO_DOCKER_COMPOSE_RE = /(^|\/)docker-compose\.ya?ml$/i;
+const REPO_NETLIFY_TOML_RE = /(^|\/)netlify\.toml$/i;
 const REPO_CADDYFILE_RE = /(^|\/)Caddyfile$/i;
 const REPO_NGINX_CONF_RE = /(^|\/)nginx\.conf$/i;
 
@@ -63,6 +64,8 @@ function collectRepoConfigSignals(paths) {
   if (vercelJson) signals.push(signal('vercel', 'medium', 'repo-config', `Found ${vercelJson} (Vercel project config committed to the repo)`));
   const vercelDir = paths.find((p) => REPO_VERCEL_DIR_RE.test(p));
   if (vercelDir) signals.push(signal('vercel', 'medium', 'repo-config', `Found ${vercelDir} (Vercel CLI-linked project marker)`));
+  const netlifyToml = paths.find((p) => REPO_NETLIFY_TOML_RE.test(p));
+  if (netlifyToml) signals.push(signal('netlify', 'medium', 'repo-config', `Found ${netlifyToml} (Netlify build config committed to the repo)`));
 
   // Deliberately WEAK, never medium/strong: this is Stage 1's own tech
   // fingerprint, not evidence of who hosts it — WordPress technology does
@@ -114,11 +117,23 @@ function collectLiveHeaderSignals(res) {
   if (get('x-vercel-id') || get('x-vercel-cache') || get('x-matched-path') || server.includes('vercel')) {
     signals.push(signal('vercel', 'strong', 'http-header', 'Response carries a Vercel-specific header (x-vercel-id/x-vercel-cache/x-matched-path or Server: Vercel)'));
   }
+  if (get('x-nf-request-id') || server.includes('netlify')) {
+    signals.push(signal('netlify', 'strong', 'http-header', 'Response carries a Netlify-specific header (x-nf-request-id or Server: Netlify)'));
+  }
+  if (server === 'github.com' && get('x-github-request-id')) {
+    signals.push(signal('github-pages', 'strong', 'http-header', 'Response is served by GitHub Pages (Server: GitHub.com with x-github-request-id)'));
+  }
 
   try {
     const finalHost = new URL(res.url || '').hostname.toLowerCase();
     if (finalHost.endsWith('.vercel.app')) {
       signals.push(signal('vercel', 'strong', 'redirect', `Request resolved to ${finalHost} (a *.vercel.app domain)`));
+    }
+    if (finalHost.endsWith('.netlify.app')) {
+      signals.push(signal('netlify', 'strong', 'redirect', `Request resolved to ${finalHost} (a *.netlify.app domain)`));
+    }
+    if (finalHost.endsWith('.github.io')) {
+      signals.push(signal('github-pages', 'strong', 'redirect', `Request resolved to ${finalHost} (a *.github.io domain)`));
     }
     if (finalHost.endsWith('.b2botix.ai')) {
       signals.push(signal('vps', 'strong', 'redirect', `Request resolved to ${finalHost} — this app's own VPS/Caddy infrastructure`));

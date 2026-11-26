@@ -25,6 +25,7 @@ import { deleteFromVpsTarget } from './publishers/vpsAdapter.js';
 import { deleteFromWordpressTarget } from './publishers/wordpressAdapter.js';
 import { collectPageStats, statsStep, statsToReuse } from './pageStats.js';
 import { buildChartSpecs } from './statCharts.js';
+import { resolveSourceDeployPath, deployAfterCommit } from './deployPath.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
 // server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
@@ -495,7 +496,9 @@ export function resolveExpectedLiveUrl({ publishResult, targetMethod, sourceUrl 
   return null;
 }
 
-export async function publishToVerifiedTarget({ target, project, entry, content, blueprint, siteProfile, logTag, shouldStop = () => isStopRequested(project.id) }) {
+// `afterCommit` (optional, deployPath.js deployAfterCommit()): rebuilds the
+// live site after a successful commit, before the live check.
+export async function publishToVerifiedTarget({ target, project, entry, content, blueprint, siteProfile, logTag, shouldStop = () => isStopRequested(project.id), afterCommit = null }) {
   console.log(`${logTag} publishing via connected target — method=${target.method} projectId=${project.id}`);
   const publishResult = await publishViaTarget({ target, project, entry, content, blueprint, siteProfile });
 
@@ -516,6 +519,21 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
     const { error: updateError } = await supabase.from('lpb_pseo_entries').update({ generation_status: 'failed', generation_error: errMsg }).eq('id', entry.id);
     if (updateError) console.error(`${logTag} Supabase update of generation_status='failed' failed:`, updateError);
     return { ...publishResult, committed: false, live: false, liveUrl: null, expectedUrl: null, verify: null };
+  }
+
+  if (afterCommit) {
+    console.log(`${logTag} committed — rebuilding the live site via the VPS deploy service — entryId=${entry.id}`);
+    const deployed = await afterCommit();
+    if (!deployed?.ok) {
+      const errMsg = `Committed to GitHub, but rebuilding the live site failed: ${deployed?.detail || 'unknown error'}`;
+      console.warn(`${logTag} ${errMsg} — entryId=${entry.id}`);
+      const { error: updateError } = await supabase.from('lpb_pseo_entries').update({ generation_status: 'failed', generation_error: errMsg }).eq('id', entry.id);
+      if (updateError) console.error(`${logTag} Supabase update of generation_status='failed' failed:`, updateError);
+      // published:false so an auto-run stops here (the next page would hit the
+      // same broken build) instead of counting this as 'committed'.
+      return { ...publishResult, ok: false, success: false, published: false, message: errMsg, committed: true, deployFailed: true, live: false, liveUrl: null, expectedUrl: null, verify: null };
+    }
+    console.log(`${logTag} site rebuilt — ${deployed.liveUrl || 'ok'}`);
   }
 
   const sourceUrl = project?.source_url || null;
@@ -582,7 +600,7 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
       console.error(`${logTag} Supabase update after verified live publish failed:`, updateError);
     }
     console.log(`${logTag} LIVE confirmed — entryId=${entry.id} url=${expectedUrl} attempts=${verify.attempts} elapsedMs=${verify.elapsedMs}`);
-  } else if (!decision.stopped && target.method === 'github' && (await getVerifiedDeploymentTarget(project.id)) === null) {
+  } else if (!decision.stopped && !afterCommit && target.method === 'github' && (await getVerifiedDeploymentTarget(project.id)) === null) {
     // Diagnostic-only enrichment (CLAUDE.md's "prevent future publishes from
     // getting silently stuck" fix) — a 'github' source target with no
     // connected deployment target (vps/vercel/wordpress) can commit
@@ -707,9 +725,25 @@ export async function publishViaConnectedTargets({ project, entry, content, blue
     return publishToDeploymentTarget({ sourceTarget, deploymentTarget, project, entry, content: renderContent, blueprint, siteProfile, logTag });
   }
   if (sourceTarget) {
-    return publishToVerifiedTarget({ target: sourceTarget, project, entry, content: renderContent, blueprint, siteProfile, logTag });
+    // Builder projects (no source_url) keep their existing path.
+    if (!project.source_url) return publishToVerifiedTarget({ target: sourceTarget, project, entry, content: renderContent, blueprint, siteProfile, logTag });
+    // External site, GitHub connection, no deployment target: decide how the
+    // commit reaches the live site BEFORE committing (deployPath.js).
+    const deployPath = await resolveSourceDeployPath({ project, sourceTarget });
+    if (deployPath.kind === 'none') return blockPublish({ entry, message: deployPath.message, detail: deployPath.detail, logTag });
+    return publishToVerifiedTarget({ target: sourceTarget, project, entry, content: renderContent, blueprint, siteProfile, logTag, afterCommit: deployAfterCommit(deployPath) });
   }
   return null;
+}
+
+// Nothing would deploy a commit: fail the page with the reason, commit
+// nothing. 'failed' (not 'verification_failed') so an auto-run stops here.
+async function blockPublish({ entry, message, detail, logTag }) {
+  console.warn(`${logTag} publish BLOCKED — entryId=${entry.id} — ${message} (${detail})`);
+  const { error } = await supabase.from('lpb_pseo_entries').update({ generation_status: 'failed', generation_error: message }).eq('id', entry.id);
+  if (error) console.error(`${logTag} Supabase update of generation_status='failed' failed:`, error);
+  // published:false = autoRunner's "failed, keep this message, stop the run".
+  return { ok: false, success: false, published: false, blocked: true, message, committed: false, live: false, liveUrl: null, expectedUrl: null, verify: null };
 }
 
 // Core "keyword -> live page" pipeline for ONE entry — shared by POST
