@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Globe, ExternalLink, FileText } from 'lucide-react';
-import { fetchProjects, fetchPublishedPages } from '../api.js';
+import { Globe, ExternalLink, FileText, RefreshCw } from 'lucide-react';
+import { fetchProjects, fetchPublishedPages, recheckPseoEntryLive } from '../api.js';
 import { formatExactTimestamp } from '../lib/formatTimestamp.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import Card from '../components/ui/Card.jsx';
@@ -30,6 +30,26 @@ export default function PseoAgentPublishedPages() {
   const [project, setProject] = useState(null); // null = loading
   const [pages, setPages] = useState(null); // null = loading
   const [loadError, setLoadError] = useState('');
+  const [recheckingId, setRecheckingId] = useState(null);
+  const [recheckNotes, setRecheckNotes] = useState({});
+
+  // "Check live again": live check only (no re-publish, no credits).
+  async function handleRecheck(page) {
+    setRecheckingId(page.id);
+    let note = '';
+    try {
+      const result = await recheckPseoEntryLive(page.id);
+      if (result.live) {
+        setPages((prev) => prev.map((p) => (p.id === page.id ? { ...p, generationStatus: 'live', liveUrl: result.liveUrl, datePublished: new Date().toISOString() } : p)));
+      } else {
+        note = `Not live yet: ${result.detail || 'the page did not load'}`;
+      }
+    } catch (err) {
+      note = err.message;
+    }
+    setRecheckNotes((prev) => ({ ...prev, [page.id]: note }));
+    setRecheckingId(null);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -130,7 +150,18 @@ export default function PseoAgentPublishedPages() {
                               View Live Page <ExternalLink className="w-3.5 h-3.5" />
                             </a>
                           ) : (
-                            <span className="text-xs text-gray-300">Not live yet</span>
+                            <div className="flex flex-col items-end gap-0.5">
+                              <button
+                                type="button"
+                                disabled={recheckingId === page.id}
+                                onClick={() => handleRecheck(page)}
+                                className="inline-flex items-center gap-1.5 text-xs font-medium text-accent hover:text-accent-hover disabled:opacity-50 transition-colors"
+                              >
+                                <RefreshCw className={`w-3.5 h-3.5 ${recheckingId === page.id ? 'animate-spin' : ''}`} />
+                                {recheckingId === page.id ? 'Checking…' : 'Check live again'}
+                              </button>
+                              {recheckNotes[page.id] && <span className="text-[11px] text-gray-400 max-w-[14rem] text-right">{recheckNotes[page.id]}</span>}
+                            </div>
                           )}
                         </Td>
                       </Tr>

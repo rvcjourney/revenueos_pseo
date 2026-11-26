@@ -17,6 +17,7 @@ import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
 import { resumeInterruptedAutoRuns } from './pseo/autoRunner.js';
 import { runScheduledPublishes } from './pseo/scheduler.js';
+import { runLiveRechecks, RECHECK_INTERVAL_MS } from './pseo/liveRecheck.js';
 import { runDomainVerificationSweep } from './lib/domainVerifyJob.js';
 import { wrapHandler } from './lib/asyncHandler.js';
 import { runWithLpbEmbedFlag } from './lib/requestContext.js';
@@ -218,6 +219,12 @@ if (process.env.PSEO_SCHEDULER_ENABLED === 'true') {
 } else {
   logger.info('[pseo:scheduler] disabled — set PSEO_SCHEDULER_ENABLED=true (on the VPS) to activate the timer');
 }
+
+// Re-checks pages published in the last 48 hours that were not confirmed live
+// (liveRecheck.js): live checks and status updates only, no publishing.
+setInterval(() => {
+  runLiveRechecks().catch((err) => logger.error('[pseo:live-recheck] sweep failed:', err?.stack || err));
+}, RECHECK_INTERVAL_MS).unref();
 
 // Custom-domains background verification sweep (CLAUDE.md §15, Part 4) — a
 // SEPARATE setInterval from the PSEO scheduler above, deliberately: this one

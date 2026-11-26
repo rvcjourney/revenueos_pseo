@@ -45,6 +45,7 @@ import {
 // simply unreferenced here for now.
 import { startResumeRun, isAutoRunActive } from './autoRunner.js';
 import { requestStop } from './runCancellation.js';
+import { recheckEntryLive, RECHECK_COLUMNS } from './liveRecheck.js';
 import { renderStaticHtmlPage } from './staticPageRenderer.js';
 import { chargeSectionRewrite, checkBatchCredits, InsufficientCreditsError } from '../billing/creditCharge.js';
 
@@ -3373,6 +3374,21 @@ router.post('/stop-run', async (req, res) => {
   requestStop(projectId);
   console.log(`[pseo:stop-run] stop requested — projectId=${projectId} userId=${req.user.id}`);
   res.json({ stopped: true });
+});
+
+// "Check live again": re-runs only the live check for a page that was
+// published but not confirmed live. No regenerate, no re-publish, no credits.
+router.post('/recheck-live', async (req, res) => {
+  const { entryId } = req.body || {};
+  if (!entryId) return res.status(400).json({ error: 'entryId is required' });
+  const { data: entry, error } = await supabase
+    .from('lpb_pseo_entries')
+    .select(RECHECK_COLUMNS)
+    .eq('id', entryId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (error || !entry) return res.status(404).json({ error: 'entry not found' });
+  res.json(await recheckEntryLive(entry));
 });
 
 export default router;

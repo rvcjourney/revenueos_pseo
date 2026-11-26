@@ -78,7 +78,7 @@ test('resolveSourceDeployPath: nothing we know of deploys it -> none, with a cle
 
     const ourVps = await resolveSourceDeployPath({ project, sourceTarget: sourceTarget(), deps: { lookupBuilderProject: noBuilderRow, detectHosting: hosting('vps', 'high'), headers: {} } });
     assert.equal(ourVps.kind, 'none');
-    assert.match(ourVps.message, /^Not deployed: this site is served by our VPS, but motm-websites\/client-motsb2b isn't linked to its site build/);
+    assert.equal(ourVps.message, "Waiting for the site to rebuild — we'll re-check automatically.");
   }));
 
 test('publishPlan: every path commits — rebuild for our VPS, plain commit for self-deploy, commit + warning when unknown; nothing blocks', () => {

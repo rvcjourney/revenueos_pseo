@@ -64,7 +64,8 @@ function githubApiHeaders(sourceTarget) {
 
 export function noDeployPathMessage(repoFullName, { hostedOnOurVps = false } = {}) {
   if (hostedOnOurVps) {
-    return `Not deployed: this site is served by our VPS, but ${repoFullName} isn't linked to its site build, so the commit was not deployed. An admin needs to link the repository (builder project github_repo, or a deploy slug on the GitHub connection).`;
+    // The site may still rebuild on its own; liveRecheck.js checks again every 10 minutes.
+    return "Waiting for the site to rebuild — we'll re-check automatically.";
   }
   return `Not deployed: nothing we know of deploys ${repoFullName} to the live site after a commit, so this page may not appear. Connect a deploy path: a deployment target (VPS, Vercel or WordPress) under Manage Connections, a link to the site's build on our VPS, or hosting that deploys automatically from GitHub (Vercel, Netlify or GitHub Pages).`;
 }

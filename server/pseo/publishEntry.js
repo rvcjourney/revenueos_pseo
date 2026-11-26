@@ -26,6 +26,7 @@ import { deleteFromWordpressTarget } from './publishers/wordpressAdapter.js';
 import { collectPageStats, statsStep, statsToReuse } from './pageStats.js';
 import { buildChartSpecs } from './statCharts.js';
 import { resolveSourceDeployPath, publishPlan } from './deployPath.js';
+import { updateEntryFields } from './liveRecheck.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
 // server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
@@ -463,12 +464,17 @@ export function decidePublishVerificationOutcome({ verify, expectedUrl, publishR
     const context = publishResult.message || `Publish via ${publishResult.provider || 'the connected target'} reported success`;
     return {
       live: false,
-      fields: { generation_status: 'verification_failed', generation_error: `${context} — but live verification failed: ${verify.detail || 'unknown reason'}` },
+      fields: { generation_status: 'verification_failed', generation_error: `${context} — but live verification failed: ${verify.detail || 'unknown reason'}`, ...recheckFields(expectedUrl, nowIso) },
     };
   }
   const context = publishResult.message || `Publish via ${publishResult.provider || 'the connected target'} reported success`;
   const errMsg = `${context} — but live verification ${verify.timedOut ? 'timed out' : 'failed'} at ${expectedUrl || '(no URL)'}: ${verify.detail || 'unknown reason'}`;
-  return { live: false, fields: { generation_status: 'committed', generation_error: errMsg } };
+  return { live: false, fields: { generation_status: 'committed', generation_error: errMsg, ...recheckFields(expectedUrl, nowIso) } };
+}
+
+// Saved on a published-but-not-live page so liveRecheck.js can check it again.
+function recheckFields(expectedUrl, nowIso) {
+  return { expected_url: expectedUrl || null, publish_attempted_at: nowIso };
 }
 
 // Decides the URL to live-check against, given an adapter's own publish
@@ -499,11 +505,12 @@ export function resolveExpectedLiveUrl({ publishResult, targetMethod, sourceUrl 
 // The commit worked but the site rebuild after it failed: the page is saved in
 // the repo, so it is 'committed' with a "Not deployed" message (re-publish it
 // later for free), and an auto-run carries on with the next page.
-export function deployFailedOutcome(deployed) {
+// expected_url/publish_attempted_at let liveRecheck.js check it again later.
+export function deployFailedOutcome(deployed, expectedUrl = null, now = new Date()) {
   const message = `Not deployed: the page was committed to GitHub, but rebuilding the live site failed: ${deployed?.detail || 'unknown error'}`;
   return {
-    fields: { generation_status: 'committed', generation_error: message },
-    result: { message, committed: true, deployFailed: true, live: false, stopped: false, liveUrl: null, expectedUrl: null, verify: null },
+    fields: { generation_status: 'committed', generation_error: message, ...recheckFields(expectedUrl, now.toISOString()) },
+    result: { message, committed: true, deployFailed: true, live: false, stopped: false, liveUrl: null, expectedUrl, verify: null },
   };
 }
 
@@ -534,25 +541,25 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
     return { ...publishResult, committed: false, live: false, liveUrl: null, expectedUrl: null, verify: null };
   }
 
-  if (afterCommit) {
-    console.log(`${logTag} committed — rebuilding the live site via the VPS deploy service — entryId=${entry.id}`);
-    const deployed = await afterCommit();
-    if (!deployed?.ok) {
-      const outcome = deployFailedOutcome(deployed);
-      console.warn(`${logTag} ${outcome.fields.generation_error} — entryId=${entry.id}`);
-      const { error: updateError } = await supabase.from('lpb_pseo_entries').update(outcome.fields).eq('id', entry.id);
-      if (updateError) console.error(`${logTag} Supabase update of generation_status='committed' failed:`, updateError);
-      return { ...publishResult, ...outcome.result };
-    }
-    console.log(`${logTag} site rebuilt — ${deployed.liveUrl || 'ok'}`);
-  }
-
   const sourceUrl = project?.source_url || null;
   // Prefer the adapter's OWN reported URL (Vercel's deployment URL, a
   // WordPress post's real permalink, or a resolved VPS pageUrlTemplate) —
   // see resolveExpectedLiveUrl()'s own comment above for why the
   // deriveExpectedLiveUrl() fallback is scoped to the 'github' method only.
   const expectedUrl = resolveExpectedLiveUrl({ publishResult, targetMethod: target.method, sourceUrl });
+
+  if (afterCommit) {
+    console.log(`${logTag} committed — rebuilding the live site via the VPS deploy service — entryId=${entry.id}`);
+    const deployed = await afterCommit();
+    if (!deployed?.ok) {
+      const outcome = deployFailedOutcome(deployed, expectedUrl);
+      console.warn(`${logTag} ${outcome.fields.generation_error} — entryId=${entry.id}`);
+      const { error: updateError } = await updateEntryFields(entry.id, outcome.fields, { logTag });
+      if (updateError) console.error(`${logTag} Supabase update of generation_status='committed' failed:`, updateError);
+      return { ...publishResult, ...outcome.result };
+    }
+    console.log(`${logTag} site rebuilt — ${deployed.liveUrl || 'ok'}`);
+  }
 
   let verify;
   if (expectedUrl) {
@@ -597,12 +604,7 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
     // only on THAT specific failure mode retry without verified_at, so the
     // fields that matter most always land even in an environment that
     // hasn't run the migration yet.
-    let { error: updateError } = await supabase.from('lpb_pseo_entries').update(decision.fields).eq('id', entry.id);
-    if (updateError?.code === 'PGRST204' && /verified_at/.test(updateError.message || '')) {
-      console.warn(`${logTag} 'verified_at' column not found (schema.sql migration not yet applied) — retrying update without it`);
-      const { verified_at, ...withoutVerifiedAt } = decision.fields;
-      ({ error: updateError } = await supabase.from('lpb_pseo_entries').update(withoutVerifiedAt).eq('id', entry.id));
-    }
+    const { error: updateError } = await updateEntryFields(entry.id, decision.fields, { logTag });
     if (updateError) {
       // Same "the operation itself succeeded, this is only a bookkeeping
       // problem" convention as every other final-Supabase-update site in
@@ -629,12 +631,12 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
     decision.fields.generation_error = diagnostic + (decision.fields.generation_error || '');
     const outcomeLabel = decision.fields.generation_status === 'verification_failed' ? 'verification failed (definitive)' : 'committed but NOT confirmed live';
     console.warn(`${logTag} ${outcomeLabel} (no deployment target connected) — entryId=${entry.id} expectedUrl=${expectedUrl || '(none)'} — ${verify.detail}`);
-    const { error: updateError } = await supabase.from('lpb_pseo_entries').update(decision.fields).eq('id', entry.id);
+    const { error: updateError } = await updateEntryFields(entry.id, decision.fields, { logTag });
     if (updateError) console.error(`${logTag} Supabase update of generation_status='${decision.fields.generation_status}' failed:`, updateError);
   } else {
     const outcomeLabel = decision.stopped ? 'stopped by user' : decision.fields.generation_status === 'verification_failed' ? 'verification failed (definitive)' : 'committed but NOT confirmed live';
     console.warn(`${logTag} ${outcomeLabel} — entryId=${entry.id} expectedUrl=${expectedUrl || '(none)'} — ${verify.detail}`);
-    const { error: updateError } = await supabase.from('lpb_pseo_entries').update(decision.fields).eq('id', entry.id);
+    const { error: updateError } = await updateEntryFields(entry.id, decision.fields, { logTag });
     if (updateError) console.error(`${logTag} Supabase update of generation_status='${decision.fields.generation_status}' failed:`, updateError);
   }
 

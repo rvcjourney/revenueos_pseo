@@ -423,6 +423,20 @@ export async function stopPseoRun(projectId) {
   return data;
 }
 
+// "Check live again": re-runs only the live check for a published page that
+// was not confirmed live. No regenerate, no re-publish, no credits.
+// Returns { live, liveUrl?, detail? }.
+export async function recheckPseoEntryLive(entryId) {
+  const res = await fetch(`${API_BASE}/api/pseo/recheck-live`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+    body: JSON.stringify({ entryId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to check the page');
+  return data;
+}
+
 // Continues a sequential run that was INTERRUPTED (most commonly a server
 // restart mid-run — a single page's own failure never stops a run, so this
 // is only ever needed after the whole process was interrupted). Never
