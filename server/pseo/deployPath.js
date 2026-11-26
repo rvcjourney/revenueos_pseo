@@ -14,7 +14,9 @@ import { detectHostingProvider } from './hostingDetection.js';
 //                service: redeploy it after each commit (one rebuild per page)
 //   self-deploy  the live site is on a platform that deploys on push itself
 //                (Vercel / Netlify / GitHub Pages): commit only, as before
-//   none         nothing would deploy the commit: publishing is BLOCKED
+//   none         nothing we know of deploys the commit: commit anyway (some
+//                sites deploy in ways we can't see), and if the page isn't
+//                confirmed live, its message says "Not deployed" and how to fix it
 
 const LOG = '[pseo:deploy-path]';
 
@@ -60,11 +62,11 @@ function githubApiHeaders(sourceTarget) {
   }
 }
 
-export function blockedMessage(repoFullName, { hostedOnOurVps = false } = {}) {
+export function noDeployPathMessage(repoFullName, { hostedOnOurVps = false } = {}) {
   if (hostedOnOurVps) {
-    return `Publishing is blocked: this site is served by our VPS, but ${repoFullName} isn't linked to its site build, so a commit would never reach the live site. An admin needs to link the repository (builder project github_repo, or a deploy slug on the GitHub connection).`;
+    return `Not deployed: this site is served by our VPS, but ${repoFullName} isn't linked to its site build, so the commit was not deployed. An admin needs to link the repository (builder project github_repo, or a deploy slug on the GitHub connection).`;
   }
-  return `Publishing is blocked: nothing deploys ${repoFullName} to the live site after a commit, so new pages would never appear. Connect a deployment target (VPS, Vercel or WordPress) under Manage Connections, or host the site somewhere that deploys automatically from GitHub (Vercel, Netlify or GitHub Pages).`;
+  return `Not deployed: nothing we know of deploys ${repoFullName} to the live site after a commit, so this page may not appear. Connect a deploy path: a deployment target (VPS, Vercel or WordPress) under Manage Connections, a link to the site's build on our VPS, or hosting that deploys automatically from GitHub (Vercel, Netlify or GitHub Pages).`;
 }
 
 export async function resolveSourceDeployPath({ project, sourceTarget, deps = {} }) {
@@ -86,7 +88,14 @@ export async function resolveSourceDeployPath({ project, sourceTarget, deps = {}
 
   const hostedOnOurVps = hosting.provider === 'vps' && hosting.confidence !== 'low';
   console.warn(`${LOG} ${repoFullName} -> NO deploy path (${vps.reason}; hosting=${hosting.provider}/${hosting.confidence})`);
-  return { kind: 'none', repoFullName, message: blockedMessage(repoFullName, { hostedOnOurVps }), detail: `${vps.reason}; hosting detection: ${hosting.reason}` };
+  return { kind: 'none', repoFullName, message: noDeployPathMessage(repoFullName, { hostedOnOurVps }), detail: `${vps.reason}; hosting detection: ${hosting.reason}` };
+}
+
+// What publishToVerifiedTarget() gets for this path: a rebuild after the
+// commit (our VPS), or a "Not deployed" warning (nothing known). Every path
+// commits; nothing is blocked.
+export function publishPlan(path, deps = {}) {
+  return { afterCommit: deployAfterCommit(path, deps), noDeployWarning: path?.kind === 'none' ? path.message : null };
 }
 
 // The deploy service answers 409 while that site is already building and 429

@@ -25,7 +25,7 @@ import { deleteFromVpsTarget } from './publishers/vpsAdapter.js';
 import { deleteFromWordpressTarget } from './publishers/wordpressAdapter.js';
 import { collectPageStats, statsStep, statsToReuse } from './pageStats.js';
 import { buildChartSpecs } from './statCharts.js';
-import { resolveSourceDeployPath, deployAfterCommit } from './deployPath.js';
+import { resolveSourceDeployPath, publishPlan } from './deployPath.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
 // server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
@@ -498,7 +498,9 @@ export function resolveExpectedLiveUrl({ publishResult, targetMethod, sourceUrl 
 
 // `afterCommit` (optional, deployPath.js deployAfterCommit()): rebuilds the
 // live site after a successful commit, before the live check.
-export async function publishToVerifiedTarget({ target, project, entry, content, blueprint, siteProfile, logTag, shouldStop = () => isStopRequested(project.id), afterCommit = null }) {
+// `noDeployWarning` (optional): nothing we know of deploys this repo; used as
+// the message prefix if the page isn't confirmed live (never on success).
+export async function publishToVerifiedTarget({ target, project, entry, content, blueprint, siteProfile, logTag, shouldStop = () => isStopRequested(project.id), afterCommit = null, noDeployWarning = null }) {
   console.log(`${logTag} publishing via connected target — method=${target.method} projectId=${project.id}`);
   const publishResult = await publishViaTarget({ target, project, entry, content, blueprint, siteProfile });
 
@@ -600,7 +602,7 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
       console.error(`${logTag} Supabase update after verified live publish failed:`, updateError);
     }
     console.log(`${logTag} LIVE confirmed — entryId=${entry.id} url=${expectedUrl} attempts=${verify.attempts} elapsedMs=${verify.elapsedMs}`);
-  } else if (!decision.stopped && !afterCommit && target.method === 'github' && (await getVerifiedDeploymentTarget(project.id)) === null) {
+  } else if (!decision.stopped && !afterCommit && (noDeployWarning || (target.method === 'github' && (await getVerifiedDeploymentTarget(project.id)) === null))) {
     // Diagnostic-only enrichment (CLAUDE.md's "prevent future publishes from
     // getting silently stuck" fix) — a 'github' source target with no
     // connected deployment target (vps/vercel/wordpress) can commit
@@ -612,8 +614,9 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
     // branch is handled entirely above and is unaffected), and costs one
     // extra read only on this already-non-live path, never on a normal
     // successful publish.
-    const diagnostic =
-      'No deployment target is connected for this project — the GitHub commit likely succeeded, but nothing will deploy it to a live server unless this repository has its own external CI/CD. Connect a VPS/Vercel/WordPress deployment target under Manage Connections if this site does not already auto-deploy from GitHub. ';
+    const diagnostic = noDeployWarning
+      ? `${noDeployWarning} `
+      : 'No deployment target is connected for this project — the GitHub commit likely succeeded, but nothing will deploy it to a live server unless this repository has its own external CI/CD. Connect a VPS/Vercel/WordPress deployment target under Manage Connections if this site does not already auto-deploy from GitHub. ';
     decision.fields.generation_error = diagnostic + (decision.fields.generation_error || '');
     const outcomeLabel = decision.fields.generation_status === 'verification_failed' ? 'verification failed (definitive)' : 'committed but NOT confirmed live';
     console.warn(`${logTag} ${outcomeLabel} (no deployment target connected) — entryId=${entry.id} expectedUrl=${expectedUrl || '(none)'} — ${verify.detail}`);
@@ -728,22 +731,15 @@ export async function publishViaConnectedTargets({ project, entry, content, blue
     // Builder projects (no source_url) keep their existing path.
     if (!project.source_url) return publishToVerifiedTarget({ target: sourceTarget, project, entry, content: renderContent, blueprint, siteProfile, logTag });
     // External site, GitHub connection, no deployment target: decide how the
-    // commit reaches the live site BEFORE committing (deployPath.js).
+    // commit reaches the live site BEFORE committing (deployPath.js): rebuild
+    // our VPS site after the commit, or commit as before (with a "Not
+    // deployed" warning if nothing we know of deploys it).
     const deployPath = await resolveSourceDeployPath({ project, sourceTarget });
-    if (deployPath.kind === 'none') return blockPublish({ entry, message: deployPath.message, detail: deployPath.detail, logTag });
-    return publishToVerifiedTarget({ target: sourceTarget, project, entry, content: renderContent, blueprint, siteProfile, logTag, afterCommit: deployAfterCommit(deployPath) });
+    const plan = publishPlan(deployPath);
+    if (plan.noDeployWarning) console.warn(`${logTag} no known deploy path — committing anyway — ${deployPath.detail}`);
+    return publishToVerifiedTarget({ target: sourceTarget, project, entry, content: renderContent, blueprint, siteProfile, logTag, ...plan });
   }
   return null;
-}
-
-// Nothing would deploy a commit: fail the page with the reason, commit
-// nothing. 'failed' (not 'verification_failed') so an auto-run stops here.
-async function blockPublish({ entry, message, detail, logTag }) {
-  console.warn(`${logTag} publish BLOCKED — entryId=${entry.id} — ${message} (${detail})`);
-  const { error } = await supabase.from('lpb_pseo_entries').update({ generation_status: 'failed', generation_error: message }).eq('id', entry.id);
-  if (error) console.error(`${logTag} Supabase update of generation_status='failed' failed:`, error);
-  // published:false = autoRunner's "failed, keep this message, stop the run".
-  return { ok: false, success: false, published: false, blocked: true, message, committed: false, live: false, liveUrl: null, expectedUrl: null, verify: null };
 }
 
 // Core "keyword -> live page" pipeline for ONE entry — shared by POST

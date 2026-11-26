@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findVpsDeploy, resolveSourceDeployPath, deployAfterCommit, blockedMessage } from './deployPath.js';
+import { findVpsDeploy, resolveSourceDeployPath, deployAfterCommit, noDeployPathMessage, publishPlan } from './deployPath.js';
 import { detectHostingProvider } from './hostingDetection.js';
 
 const ORG = 'motm-websites';
@@ -66,20 +66,28 @@ test('resolveSourceDeployPath: site on Vercel / Netlify / GitHub Pages -> self-d
     }
   }));
 
-test('resolveSourceDeployPath: nothing deploys it -> none, with a clear blocking message', () =>
+test('resolveSourceDeployPath: nothing we know of deploys it -> none, with a clear "Not deployed" message', () =>
   withOrg(async () => {
     const unknown = await resolveSourceDeployPath({ project, sourceTarget: sourceTarget(), deps: { lookupBuilderProject: noBuilderRow, detectHosting: hosting('unknown', 'low'), headers: {} } });
     assert.equal(unknown.kind, 'none');
-    assert.equal(unknown.message, blockedMessage(`${ORG}/client-motsb2b`));
-    assert.match(unknown.message, /^Publishing is blocked: nothing deploys motm-websites\/client-motsb2b to the live site/);
+    assert.equal(unknown.message, noDeployPathMessage(`${ORG}/client-motsb2b`));
+    assert.match(unknown.message, /^Not deployed: nothing we know of deploys motm-websites\/client-motsb2b to the live site after a commit, so this page may not appear\. Connect a deploy path:/);
 
     const weakVercel = await resolveSourceDeployPath({ project, sourceTarget: sourceTarget(), deps: { lookupBuilderProject: noBuilderRow, detectHosting: hosting('vercel', 'low'), headers: {} } });
     assert.equal(weakVercel.kind, 'none', 'a low-confidence guess is not a deploy path');
 
     const ourVps = await resolveSourceDeployPath({ project, sourceTarget: sourceTarget(), deps: { lookupBuilderProject: noBuilderRow, detectHosting: hosting('vps', 'high'), headers: {} } });
     assert.equal(ourVps.kind, 'none');
-    assert.match(ourVps.message, /this site is served by our VPS, but motm-websites\/client-motsb2b isn't linked to its site build/);
+    assert.match(ourVps.message, /^Not deployed: this site is served by our VPS, but motm-websites\/client-motsb2b isn't linked to its site build/);
   }));
+
+test('publishPlan: every path commits — rebuild for our VPS, plain commit for self-deploy, commit + warning when unknown; nothing blocks', () => {
+  const vps = publishPlan({ kind: 'vps-service', repoFullName: 'o/r', slug: 's' }, { deploy: async () => ({ ok: true }) });
+  assert.equal(typeof vps.afterCommit, 'function');
+  assert.equal(vps.noDeployWarning, null);
+  assert.deepEqual(publishPlan({ kind: 'self-deploy', provider: 'vercel' }), { afterCommit: null, noDeployWarning: null });
+  assert.deepEqual(publishPlan({ kind: 'none', message: 'Not deployed: …' }), { afterCommit: null, noDeployWarning: 'Not deployed: …' });
+});
 
 test('deployAfterCommit: one VPS rebuild per page with the repo, slug and app dir; nothing for self-deploy', async () => {
   const calls = [];

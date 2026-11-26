@@ -447,26 +447,36 @@ test('E5: an unrecognized publish result shape (no live/committed/stopped field 
   assert.match(store.get('e1').generation_error, /unrecognized result shape/i);
 });
 
-// GitHub publish with no way to deploy (deployPath.js): both the "blocked"
-// and the "committed but the site rebuild failed" results must fail the page
-// with their own message and STOP the run, never count as 'committed'.
-test('a blocked GitHub publish and a failed site rebuild both fail the page with their message and stop the run', async () => {
-  const shapes = {
-    blocked: { ok: false, success: false, published: false, blocked: true, message: 'Publishing is blocked: nothing deploys o/r to the live site after a commit, so new pages would never appear.', committed: false, live: false },
-    rebuild: { ok: false, success: false, published: false, deployFailed: true, message: 'Committed to GitHub, but rebuilding the live site failed: Deploy service HTTP 500', committed: true, live: false },
-  };
-  for (const [name, shape] of Object.entries(shapes)) {
-    const entries = [
-      { id: 'e1', keyword: 'k1', generation_status: 'queued' },
-      { id: 'e2', keyword: 'k2', generation_status: 'queued' },
-    ];
-    const { store, calls, deps } = makeStore(entries);
-    deps.publishEntry = async ({ entry }) => (calls.push(`publish:${entry.id}`), shape);
-    const result = await processEntriesSequentially({ project: { id: 'p1' }, entries, logTag: '[test]', deps });
-    assert.equal(result.stopped, true, name);
-    assert.equal(result.reason, 'publish-failed', name);
-    assert.equal(store.get('e1').generation_status, 'failed', name);
-    assert.equal(store.get('e1').generation_error, shape.message, `${name}: the clear message is kept`);
-    assert.ok(!calls.includes('publish:e2'), `${name}: the next page is never published`);
-  }
+// GitHub publish to a VPS-built site (deployPath.js): a commit whose site
+// rebuild failed must fail the page with its own message and STOP the run,
+// never count as 'committed'.
+test('a failed site rebuild fails the page with its message and stops the run', async () => {
+  const shape = { ok: false, success: false, published: false, deployFailed: true, message: 'Committed to GitHub, but rebuilding the live site failed: Deploy service HTTP 500', committed: true, live: false };
+  const entries = [
+    { id: 'e1', keyword: 'k1', generation_status: 'queued' },
+    { id: 'e2', keyword: 'k2', generation_status: 'queued' },
+  ];
+  const { store, calls, deps } = makeStore(entries);
+  deps.publishEntry = async ({ entry }) => (calls.push(`publish:${entry.id}`), shape);
+  const result = await processEntriesSequentially({ project: { id: 'p1' }, entries, logTag: '[test]', deps });
+  assert.equal(result.stopped, true);
+  assert.equal(result.reason, 'publish-failed');
+  assert.equal(store.get('e1').generation_status, 'failed');
+  assert.equal(store.get('e1').generation_error, shape.message, 'the clear message is kept');
+  assert.ok(!calls.includes('publish:e2'), 'the next page is never published');
+});
+
+// No known deploy path: the page is committed as before (with a "Not
+// deployed" message if not confirmed live) — the run is NOT stopped, so no
+// site that publishes today stops publishing.
+test('a "Not deployed" commit (no known deploy path) does not stop the run', async () => {
+  const entries = [
+    { id: 'e1', keyword: 'k1', generation_status: 'queued' },
+    { id: 'e2', keyword: 'k2', generation_status: 'queued' },
+  ];
+  const { calls, deps } = makeStore(entries);
+  deps.publishEntry = async ({ entry }) => (calls.push(`publish:${entry.id}`), { ok: true, committed: true, live: false });
+  const result = await processEntriesSequentially({ project: { id: 'p1' }, entries, logTag: '[test]', deps });
+  assert.notEqual(result.stopped, true);
+  assert.ok(calls.includes('publish:e2'), 'page 2 is still published');
 });
