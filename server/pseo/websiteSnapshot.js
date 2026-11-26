@@ -752,7 +752,7 @@ function collectInlineStyleCssText($) {
 // established. Now async (previously synchronous) — both call sites below
 // already run inside an async function, so this is a pure signature change,
 // not a new async boundary for either caller.
-async function extractChromeFromDom($, normalizedUrl, fetchImpl = globalThis.fetch) {
+export async function extractChromeFromDom($, normalizedUrl, fetchImpl = globalThis.fetch) {
   const header = $('header').first();
   const footer = $('footer').first();
   // Only a genuinely separate top-level <nav> is reported here — one

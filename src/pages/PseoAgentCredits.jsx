@@ -10,6 +10,7 @@ import Alert from '../components/ui/Alert.jsx';
 import PageHeader from '../components/ui/PageHeader.jsx';
 import { Table, Th, Td, Tr } from '../components/ui/Table.jsx';
 import CreditAdminSections from '../components/pseo-agent/CreditAdminSections.jsx';
+import ShellAdminSection from '../components/pseo-agent/ShellAdminSection.jsx';
 
 // The credit system page: the signed-in user's balance and history, plus the
 // admin part (give credits, accounts, credit values) for credit admins only
@@ -120,6 +121,7 @@ export default function PseoAgentCredits() {
                   )}
                 </Card>
                 {account.isCreditAdmin && <CreditAdminSections onChange={() => setReloadKey((k) => k + 1)} />}
+                {account.isCreditAdmin && <ShellAdminSection />}
               </>
             )
           )}

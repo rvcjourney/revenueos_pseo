@@ -2,6 +2,7 @@ import path from 'node:path';
 import { GITHUB_API, githubHeaders } from '../lib/githubSync.js';
 import { scoreAppDirCandidates } from '../lib/validate.js';
 import { readWebsiteSnapshot, renderExternalChromeViaPlaywright } from './websiteSnapshot.js';
+import { loadSiteShell } from './siteShell.js';
 import { buildDesignProfile } from './themeResolution.js';
 
 const LOG = '[pseo:read-site]';
@@ -830,6 +831,12 @@ async function buildExternalSiteProfile(project, options = {}) {
     // project — see detectRepoChrome()) — null when the site read found
     // nothing usable, same convention as themeTokens.
     externalChrome: data.externalChrome || null,
+    // The stored site shell (siteShell.js), when captured: static/VPS pages are
+    // wrapped in it instead of the externalChrome scraped above.
+    siteShell: await (options.loadSiteShell || loadSiteShell)(project).catch((err) => {
+      errors.push(`stored site shell not loaded: ${err.message}`);
+      return null;
+    }),
   };
   // These two nested `notes` fields default (via emptyProfile) to phrasing
   // meant for a genuinely FAILED GitHub scan ("profile extraction failed

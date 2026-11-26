@@ -28,6 +28,7 @@
 //   blindly, even from this codebase's own earlier stage.
 
 import { sanitizeCapturedHtml } from './websiteSnapshot.js';
+import { renderShellHead, renderShellWrappers, attrsHtml } from './siteShell.js';
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
 import { applyStatCitations, stripStatRefs, renderDataSourcesHtml } from './statCitations.js';
@@ -502,6 +503,24 @@ function usableExternalChrome(siteProfile) {
   return chrome.headerHtml || chrome.footerHtml || chrome.navHtml ? chrome : null;
 }
 
+// The stored site shell (siteShell.js) when the project has one, shaped like
+// externalChrome for the template below; otherwise the per-page scrape.
+function pageChrome(siteProfile) {
+  const shell = siteProfile?.siteShell;
+  if (shell && (shell.headerHtml || shell.footerHtml)) {
+    const scraped = siteProfile.externalChrome || {};
+    return {
+      shell,
+      headerHtml: shell.headerHtml,
+      footerHtml: shell.footerHtml,
+      assetBaseUrl: shell.origin,
+      accentColor: shell.accentColor || scraped.accentColor || null,
+      designTokens: shell.designTokens || scraped.designTokens || null,
+    };
+  }
+  return usableExternalChrome(siteProfile);
+}
+
 function buildChromeStylesheetLinks(chrome) {
   const urls = [...(chrome.stylesheetUrls || []), ...(chrome.fontUrls || [])];
   return urls.map((url) => `<link rel="stylesheet" href="${escapeHtml(url)}" />`).join('\n');
@@ -627,7 +646,10 @@ function toRgbaTint(color, alpha) {
 // than omitting the tag entirely. When omitted (null/undefined), no
 // canonical tag is emitted at all — same "never invent" discipline as
 // accentColor/designTokens elsewhere in this file.
-export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, siteProfile = null, canonicalUrl = null }) {
+// `shellCssHref(name)` (optional): published URL of a stored-shell CSS file
+// (siteShell.js shellCssFiles()); without it the shell's CSS is inlined.
+// `analytics: false` leaves the site's analytics tag out (previews).
+export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, siteProfile = null, canonicalUrl = null, shellCssHref = null, analytics = true }) {
   content = applyStatCitations(content); // [Sn] -> source links; no-op without content.stats
   // `title` (the <title> tag / meta title / JSON-LD headline) can stay
   // AI-written/SEO-optimized — that's a legitimate separate concern. The H1
@@ -715,7 +737,7 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
       // resolves "#id" against the homepage. Link to this page's own public
       // path instead (from the canonical URL); a one-line progressive
       // enhancement keeps the visitor's exact URL (query string included).
-      const baseHref = usableExternalChrome(siteProfile)?.assetBaseUrl || null;
+      const baseHref = pageChrome(siteProfile)?.assetBaseUrl || null;
       let pageHref = '';
       if (baseHref) {
         try {
@@ -744,7 +766,7 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
     ...(companyName ? { author: { '@type': 'Organization', name: companyName }, publisher: { '@type': 'Organization', name: companyName } } : {}),
   };
 
-  const chrome = usableExternalChrome(siteProfile);
+  const chrome = pageChrome(siteProfile);
 
   if (chrome) {
     // Site-aware mode: wrap generated content in the site's OWN captured
@@ -773,7 +795,10 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
         ? sanitizeCapturedHtml(chrome.navHtml)
         : buildFallbackHeaderHtml(chrome, companyName);
     const footerHtml = sanitizeCapturedHtml(chrome.footerHtml || '');
-    const stylesheetLinks = buildChromeStylesheetLinks(chrome);
+    const stylesheetLinks = chrome.shell ? renderShellHead(chrome.shell, { cssHref: shellCssHref, analytics }) : buildChromeStylesheetLinks(chrome);
+    const wrap = chrome.shell ? renderShellWrappers(chrome.shell) : { open: '', close: '' };
+    const htmlAttrs = chrome.shell ? attrsHtml({ lang: 'en', ...chrome.shell.htmlAttrs }) : ' lang="en"';
+    const bodyAttrs = chrome.shell ? attrsHtml(chrome.shell.bodyAttrs) : '';
     const baseTag = chrome.assetBaseUrl ? `<base href="${escapeHtml(chrome.assetBaseUrl)}/" />` : '';
     // Accent color — matches the destination site's own real brand color
     // (websiteSnapshot.js's detectAccentColor(), always returned as a
@@ -845,7 +870,7 @@ export function renderStaticHtmlPage({ content = {}, entry = {}, companyName, si
     const contentTextColor = tokens.bodyTextColor || null;
 
     const html = `<!doctype html>
-<html lang="en">
+<html${htmlAttrs}>
 <head>
 ${baseTag}
 <meta charset="utf-8" />
@@ -964,7 +989,7 @@ ${stylesheetLinks}
 ${buildStaticArticleCss('.pseo-generated-content', { accent: accentColor, text: contentTextColor, headingFont: headingFontFamily })}${presentationCss('.pseo-generated-content', accentColor)}
 </style>
 </head>
-<body>
+<body${bodyAttrs}>${wrap.open}
 ${headerHtml}
 <main class="pseo-generated-content prose">
   <div class="pseo-hero">
@@ -977,7 +1002,7 @@ ${headerHtml}
   ${resourceCtaHtml}
   ${ctaHtml}
 </main>${floatingCtaHtml}
-${footerHtml}
+${footerHtml}${wrap.close}
 </body>
 </html>`;
 

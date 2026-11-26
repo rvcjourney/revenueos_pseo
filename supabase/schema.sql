@@ -395,3 +395,22 @@ alter table lpb_pseo_entries add column if not exists word_count_target jsonb;
 alter table lpb_projects add column if not exists content_preferences jsonb;
 
 -- Credit system: see supabase/credits.sql (run it once in the SQL editor).
+
+-- Stored site shell (server/pseo/siteShell.js): the client site's real
+-- header, footer, page wrappers, head CSS references, <html>/<body>
+-- attributes, favicon and analytics tag, captured once from an inner page in
+-- a headless browser. Static/VPS pages are wrapped in it instead of
+-- re-scraping the site for every page. The CSS text lives in
+-- lpb_site_shell_css (one row per content-hashed file name) so project rows,
+-- which are often read with select('*'), stay small.
+alter table lpb_projects add column if not exists site_shell jsonb;
+
+create table if not exists lpb_site_shell_css (
+  project_id text not null references lpb_projects(id) on delete cascade,
+  name text not null,
+  css text not null,
+  created_at timestamptz not null default now(),
+  primary key (project_id, name)
+);
+-- Server (service role) only, like the credit tables.
+alter table lpb_site_shell_css enable row level security;

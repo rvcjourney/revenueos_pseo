@@ -10,6 +10,7 @@ import Skeleton from '../components/ui/Skeleton.jsx';
 import Alert, { InlineError } from '../components/ui/Alert.jsx';
 import SegmentedControl from '../components/ui/SegmentedControl.jsx';
 import SectionLabel from '../components/ui/SectionLabel.jsx';
+import SiteShellCard from '../components/pseo-agent/SiteShellCard.jsx';
 import {
   WORD_COUNT_ABSOLUTE_MAX,
   WORD_COUNT_OPTIONS,
@@ -275,6 +276,9 @@ export default function PseoAgentPreferences() {
               </div>
             </div>
           </Card>
+
+          {/* Only static HTML pages (VPS upload, GitHub static files) use the stored header & footer. */}
+          {(publishMethod === 'vps' || publishMethod === 'github') && <SiteShellCard projectId={projectId} />}
 
           <Card padding="lg">
             {credits && (
