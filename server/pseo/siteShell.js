@@ -473,8 +473,11 @@ export function renderShellWrappers(shell) {
 
 // A page was published as a static HTML file (the only kind the shell wraps):
 // VPS SFTP uploads, a GitHub output folder, or the GitHub pseo-pages/ fallback.
+// A project can have both a VPS upload and a GitHub repo: a page counts as
+// static if either connection publishes it as a static file (each page is
+// re-published through its own connection, targetChoice.js).
 export function isStaticPage(entry, { deploymentTarget, sourceTarget }) {
-  if (deploymentTarget) return deploymentTarget.method === 'vps' && Boolean(deploymentTarget.config?.sshHost);
+  if (deploymentTarget?.method === 'vps' && deploymentTarget.config?.sshHost) return true;
   if (sourceTarget?.method !== 'github') return false;
   if (sourceTarget.config?.pseoOutputFolder) return true;
   return /\.html(\?|$)/i.test(entry.page_path || entry.expected_url || '');
@@ -485,26 +488,54 @@ export const REPUBLISHED_STATUSES = ['live', 'committed', 'verification_failed']
 // Re-publishes already-published static pages from their saved content with
 // the current shell: no AI, no credits. One at a time; one failure doesn't
 // stop the rest. `publish(entry)` is publishViaConnectedTargets() bound by the caller.
+// Published static pages, including ones with no saved content: those are
+// reported as skipped (splitRenderable) rather than silently left out.
 export function staticPagesToRerender({ entries, deploymentTarget, sourceTarget }) {
-  return entries.filter((e) => e.generated_content && REPUBLISHED_STATUSES.includes(e.generation_status) && isStaticPage(e, { deploymentTarget, sourceTarget }));
+  return entries.filter((e) => REPUBLISHED_STATUSES.includes(e.generation_status) && isStaticPage(e, { deploymentTarget, sourceTarget }));
+}
+
+// A page can only be re-rendered from saved content that has sections; an
+// empty or missing generated_content would publish a blank article.
+export const NO_CONTENT_REASON = 'no saved content, re-publish needed';
+export function hasRenderableContent(entry) {
+  const content = entry?.generated_content;
+  return Boolean(content && typeof content === 'object' && Array.isArray(content.sections) && content.sections.length);
+}
+export function splitRenderable(pages) {
+  return {
+    renderable: pages.filter(hasRenderableContent),
+    skipped: pages.filter((p) => !hasRenderableContent(p)).map((p) => ({ entryId: p.id, keyword: p.keyword || null, reason: NO_CONTENT_REASON })),
+  };
 }
 
 export async function rerenderStaticPages({ pages, publish, logTag = LOG }) {
-  const failedIds = [];
-  for (const entry of pages) {
+  const { renderable, skipped } = splitRenderable(pages);
+  const failures = [];
+  for (const entry of renderable) {
     try {
       await publish(entry);
     } catch (err) {
-      failedIds.push(entry.id);
+      failures.push({ entryId: entry.id, keyword: entry.keyword || null, reason: err.message });
       console.error(`${logTag} re-render failed — entryId=${entry.id}: ${err.message}`);
     }
   }
-  return rerenderSummary(pages.length, failedIds, logTag);
+  return rerenderSummary(pages.length, failures, skipped, logTag);
 }
 
-export function rerenderSummary(total, failedIds, logTag = LOG) {
-  console.log(`${logTag} re-render finished — ${total - failedIds.length} page(s) re-published, ${failedIds.length} failed`);
-  return { total, done: total - failedIds.length, failed: failedIds.length, failedIds };
+// failures/skipped: [{ entryId, keyword, reason }]. `problems` (first 50) is
+// what the admin report shows per page.
+export const MAX_REPORTED_PROBLEMS = 50;
+export function rerenderSummary(total, failures = [], skipped = [], logTag = LOG) {
+  const done = total - failures.length - skipped.length;
+  console.log(`${logTag} re-render finished — ${done} page(s) re-published, ${failures.length} failed, ${skipped.length} skipped`);
+  return {
+    total,
+    done,
+    failed: failures.length,
+    skipped: skipped.length,
+    failedIds: failures.map((f) => f.entryId),
+    problems: [...failures, ...skipped].slice(0, MAX_REPORTED_PROBLEMS).map((p) => ({ ...p, reason: String(p.reason).slice(0, 300) })),
+  };
 }
 
 // ---- automatic capture ----
@@ -513,8 +544,7 @@ export function rerenderSummary(total, failedIds, logTag = LOG) {
 // GitHub source with no deployment target (static fallback or output folder;
 // a React/Next.js repo just never uses its shell).
 export function projectUsesShell({ deploymentTarget, sourceTarget }) {
-  if (deploymentTarget) return deploymentTarget.method === 'vps' && Boolean(deploymentTarget.config?.sshHost);
-  return sourceTarget?.method === 'github';
+  return (deploymentTarget?.method === 'vps' && Boolean(deploymentTarget.config?.sshHost)) || sourceTarget?.method === 'github';
 }
 
 async function readStoredShell(projectId) {
@@ -579,7 +609,7 @@ export async function captureAllShells({ projects, deps, onProgress = () => {} }
       const pages = staticPagesToRerender({ entries: await deps.loadEntries(project), deploymentTarget, sourceTarget });
       row.pages = pages.length;
       const result = pages.length ? await deps.rerender({ ...project, site_shell: captured.shell }, pages) : { done: 0, failed: 0 };
-      Object.assign(row, { status: 'done', rerendered: result.done, failed: result.failed, failedIds: result.failedIds || [], warnings: captured.shell.warnings });
+      Object.assign(row, { status: 'done', rerendered: result.done, failed: result.failed, skipped: result.skipped || 0, problems: result.problems || [], failedIds: result.failedIds || [], warnings: captured.shell.warnings });
     } catch (err) {
       Object.assign(row, { status: 'failed', detail: err.message });
     }
@@ -626,7 +656,7 @@ export async function retryPagesNotOnShell({ projects, deps, onProgress = () => 
       const pages = pagesNotOnCurrentShell({ entries: await deps.loadEntries(project), shellHash: project.site_shell?.hash, deploymentTarget, sourceTarget });
       row.pages = pages.length;
       const result = pages.length ? await deps.rerender(project, pages) : { done: 0, failed: 0 };
-      Object.assign(row, { status: 'done', rerendered: result.done, failed: result.failed, retry: `${pages.length} page(s) not on the current header & footer` });
+      Object.assign(row, { status: 'done', rerendered: result.done, failed: result.failed, skipped: result.skipped || 0, problems: result.problems || [], retry: `${pages.length} page(s) not on the current header & footer` });
     } catch (err) {
       Object.assign(row, { status: 'failed', detail: err.message });
     }

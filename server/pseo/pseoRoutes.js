@@ -34,6 +34,7 @@ import {
   DEPLOYMENT_METHODS,
   getVerifiedSourceTarget,
   getVerifiedDeploymentTarget,
+  getVerifiedPublishTargets,
 } from './publishTargets.js';
 // startAutoRun() (plans a fresh calendar AND runs it, fire-and-forget, in one
 // step) is no longer called from this file — POST /analyze-and-run now stops
@@ -46,7 +47,8 @@ import {
 import { startResumeRun, isAutoRunActive } from './autoRunner.js';
 import { requestStop } from './runCancellation.js';
 import { recheckEntryLive, RECHECK_COLUMNS } from './liveRecheck.js';
-import { captureSiteShell, saveSiteShell, loadSiteShell, rerenderStaticPages, rerenderSummary, staticPagesToRerender, ensureSiteShell, projectUsesShell, captureAllShells, retryPagesNotOnShell } from './siteShell.js';
+import { planRerender } from './targetChoice.js';
+import { captureSiteShell, saveSiteShell, loadSiteShell, rerenderSummary, staticPagesToRerender, ensureSiteShell, projectUsesShell, captureAllShells, retryPagesNotOnShell } from './siteShell.js';
 import { isCreditAdmin } from '../billing/creditService.js';
 import { pickSourceTarget, pickDeploymentTarget } from './publishTargets.js';
 import { renderStaticHtmlPage } from './staticPageRenderer.js';
@@ -3487,35 +3489,41 @@ router.post('/site-shell/refresh', async (req, res) => {
 // Re-publishes `pages` from saved content with the project's (new) shell.
 // GitHub source: a few commits for all pages and one site rebuild
 // (republishStaticPagesToGithub). VPS upload: one page at a time (no commits,
-// no rebuild). Pages with a publish already in progress are counted as failed.
-// -> { total, done, failed, failedIds }
+// no rebuild). Pages with a publish already in progress are counted as failed;
+// pages with no saved content are skipped. Each failure/skip has a reason.
+// -> rerenderSummary(): { total, done, failed, skipped, failedIds, problems }
 async function rerenderWithShell(project, pages) {
   const logTag = `[pseo:site-shell:rerender] ${project.id}`;
   const siteProfile = await readSiteProfile(project);
-  const [deploymentTarget, sourceTarget] = await Promise.all([getVerifiedDeploymentTarget(project.id), getVerifiedSourceTarget(project.id)]);
-  if (!deploymentTarget && sourceTarget?.method === 'github') {
-    const claimed = pages.filter((entry) => beginEntryPublish(entry.id));
-    const busyIds = pages.filter((entry) => !claimed.includes(entry)).map((entry) => entry.id);
+  // Each page through the connection it was published with (targetChoice.js).
+  const plan = planRerender({ pages, targets: await getVerifiedPublishTargets(project.id) });
+  const failures = [];
+  const fail = (entry, reason) => failures.push({ entryId: entry.id, keyword: entry.keyword || null, reason });
+
+  const claimed = plan.githubPages.filter((entry) => beginEntryPublish(entry.id));
+  for (const entry of plan.githubPages) if (!claimed.includes(entry)) fail(entry, 'a publish is already in progress for this page');
+  try {
+    const results = claimed.length ? await republishStaticPagesToGithub({ project, sourceTarget: plan.githubTarget, pages: claimed, siteProfile, logTag }) : [];
+    for (const r of results) if (!r.ok) fail(claimed.find((e) => e.id === r.entryId) || { id: r.entryId }, r.error);
+  } finally {
+    for (const entry of claimed) endEntryPublish(entry.id);
+  }
+
+  for (const entry of plan.otherPages) {
+    if (!beginEntryPublish(entry.id)) {
+      fail(entry, 'a publish is already in progress for this page');
+      continue;
+    }
     try {
-      const results = await republishStaticPagesToGithub({ project, sourceTarget, pages: claimed, siteProfile, logTag });
-      return rerenderSummary(pages.length, [...busyIds, ...results.filter((r) => !r.ok).map((r) => r.entryId)], logTag);
+      const result = await publishViaConnectedTargets({ project, entry, content: entry.generated_content, blueprint: entry.page_blueprint, siteProfile, logTag: '[pseo:site-shell:rerender]' });
+      if (!(result?.ok ?? result?.success)) fail(entry, result?.message || 'publish failed');
+    } catch (err) {
+      fail(entry, err.message);
     } finally {
-      for (const entry of claimed) endEntryPublish(entry.id);
+      endEntryPublish(entry.id);
     }
   }
-  return rerenderStaticPages({
-    pages,
-    logTag,
-    publish: async (entry) => {
-      if (!beginEntryPublish(entry.id)) throw new Error('a publish is already in progress for this page');
-      try {
-        const result = await publishViaConnectedTargets({ project, entry, content: entry.generated_content, blueprint: entry.page_blueprint, siteProfile, logTag: '[pseo:site-shell:rerender]' });
-        if (!(result?.ok ?? result?.success)) throw new Error(result?.message || 'publish failed');
-      } finally {
-        endEntryPublish(entry.id);
-      }
-    },
-  });
+  return rerenderSummary(pages.length, failures, plan.skipped, logTag);
 }
 
 // Admin: capture a fresh shell for every project that publishes static

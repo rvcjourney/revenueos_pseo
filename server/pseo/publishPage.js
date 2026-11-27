@@ -37,7 +37,9 @@ export async function fetchFileText(org, repoName, ref, filePath, headers = gith
 
 // The error keeps the HTTP status (commitFilesToRepo() retries 409/422) and
 // GitHub's own message ("Update is not a fast forward", ...).
+export const GITHUB_TOKEN_EXPIRED = 'GitHub token expired, reconnect in Publishing settings';
 async function githubWriteError(what, res) {
+  if (res.status === 401) return Object.assign(new Error(`${GITHUB_TOKEN_EXPIRED} (${what}: HTTP 401)`), { status: 401 });
   const text = await res.text().catch(() => '');
   const err = new Error(`${what}: HTTP ${res.status}${text ? ` ${text.slice(0, 300)}` : ''}`);
   err.status = res.status;
@@ -46,14 +48,14 @@ async function githubWriteError(what, res) {
 
 async function getBranchHeadSha(org, repoName, branch, headers) {
   const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/ref/heads/${branch}`, { headers });
-  if (!res.ok) throw new Error(`Failed to fetch branch ref: HTTP ${res.status}`);
+  if (!res.ok) throw await githubWriteError('Failed to fetch branch ref', res);
   const data = await res.json();
   return data.object.sha;
 }
 
 async function getCommitTreeSha(org, repoName, commitSha, headers) {
   const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/commits/${commitSha}`, { headers });
-  if (!res.ok) throw new Error(`Failed to fetch commit ${commitSha}: HTTP ${res.status}`);
+  if (!res.ok) throw await githubWriteError(`Failed to fetch commit ${commitSha}`, res);
   const data = await res.json();
   return data.tree.sha;
 }
@@ -64,7 +66,7 @@ async function createBlob(org, repoName, content, headers) {
     headers,
     body: JSON.stringify({ content, encoding: 'utf-8' }),
   });
-  if (!res.ok) throw new Error(`Failed to create blob: HTTP ${res.status}`);
+  if (!res.ok) throw await githubWriteError('Failed to create blob', res);
   const data = await res.json();
   return data.sha;
 }

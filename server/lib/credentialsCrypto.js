@@ -54,6 +54,9 @@ export function encryptCredential(plaintext) {
 }
 
 export function decryptCredential(payload) {
+  // A connection row with no stored credential (e.g. saved without a token)
+  // would otherwise fail deep in Buffer.from() with "Received null".
+  if (typeof payload !== 'string' || !payload) throw new Error('No saved credentials for this publishing connection — reconnect it in Publishing settings');
   const key = getKey();
   const buf = Buffer.from(payload, 'base64');
   const iv = buf.subarray(0, IV_LENGTH);

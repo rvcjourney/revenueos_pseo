@@ -9,7 +9,7 @@ import { publishPage } from './publishPage.js';
 import { extractKnowledgeBase } from './knowledgeExtraction.js';
 import { mergeAndDedupeResearch } from './contentMergeDedupe.js';
 import { validatePage } from './seoValidation.js';
-import { getVerifiedSourceTarget, getVerifiedDeploymentTarget, publishViaTarget } from './publishTargets.js';
+import { getVerifiedSourceTarget, getVerifiedDeploymentTarget, getVerifiedPublishTargets, pickSourceTarget, publishViaTarget } from './publishTargets.js';
 import { deriveExpectedLiveUrl, verifyPageLive, verifyPageRemoved } from './liveCheck.js';
 import { isStopRequested } from './runCancellation.js';
 import { resolveWordCountTarget } from './wordCountTarget.js';
@@ -28,6 +28,7 @@ import { buildChartSpecs } from './statCharts.js';
 import { resolveSourceDeployPath, publishPlan } from './deployPath.js';
 import { updateEntryFields } from './liveRecheck.js';
 import { ensureSiteShell, projectUsesShell, shellStampFor } from './siteShell.js';
+import { choosePublishTarget, hasCredentials, isSourceTarget } from './targetChoice.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
 // server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
@@ -544,10 +545,12 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
 
   // A static page written with the stored site shell: record which shell, so
   // "Retry failed pages" can find pages not on the current one (siteShell.js).
+  // Also which connection published it, so a re-publish uses the same one (targetChoice.js).
   const shellHash = shellStampFor(siteProfile, publishResult);
-  if (shellHash) {
-    const { error: stampError } = await updateEntryFields(entry.id, { site_shell_hash: shellHash }, { logTag });
-    if (stampError) console.warn(`${logTag} saving site_shell_hash failed (harmless):`, stampError);
+  const stamp = { ...(target.id ? { publish_target_id: target.id } : {}), ...(shellHash ? { site_shell_hash: shellHash } : {}) };
+  if (Object.keys(stamp).length) {
+    const { error: stampError } = await updateEntryFields(entry.id, stamp, { logTag });
+    if (stampError) console.warn(`${logTag} saving publish_target_id/site_shell_hash failed (harmless):`, stampError);
   }
 
   const sourceUrl = project?.source_url || null;
@@ -721,9 +724,29 @@ async function publishToDeploymentTarget({ sourceTarget, deploymentTarget, proje
 // documented limitation, not a silent bug. The SOURCE lookup (github) is
 // NOT scoped this way — it's the exact same lookup/behavior this codebase
 // already had before multi-connection support existed.
-export async function publishViaConnectedTargets({ project, entry, content, blueprint, siteProfile, logTag }) {
-  const sourceTarget = await getVerifiedSourceTarget(project.id);
-  const deploymentTarget = project.source_url ? await getVerifiedDeploymentTarget(project.id) : null;
+export async function publishViaConnectedTargets({ project, entry, content, blueprint, siteProfile, logTag, deps = {} }) {
+  const targets = await (deps.getVerifiedPublishTargets || getVerifiedPublishTargets)(project.id);
+  let sourceTarget;
+  let deploymentTarget = null;
+  if (!project.source_url) {
+    sourceTarget = pickSourceTarget(targets); // builder projects: their own repo, as before
+  } else {
+    // The page's own connection (or, for a new page, one with credentials) —
+    // targetChoice.js. Never a connection with no saved credentials.
+    const choice = choosePublishTarget({ entry, targets });
+    if (!choice.target) {
+      if (!choice.reason) return null; // no connection at all
+      console.warn(`${logTag} not published — ${choice.reason} (${choice.method || 'no usable connection'}) — entryId=${entry?.id}`);
+      return { ok: false, success: false, published: false, committed: false, live: false, message: choice.reason };
+    }
+    console.log(`${logTag} publishing via ${choice.target.method} (${choice.how}) — entryId=${entry?.id}`);
+    if (isSourceTarget(choice.target)) {
+      sourceTarget = choice.target;
+    } else {
+      deploymentTarget = choice.target;
+      sourceTarget = pickSourceTarget(targets.filter(hasCredentials)); // only Vercel uses it (commit first)
+    }
+  }
 
   // A static/VPS page for a project with no stored header & footer yet:
   // capture it now (siteShell.js), once, so every page uses the same shell.
@@ -820,7 +843,8 @@ export async function republishStaticPagesToGithub({ project, sourceTarget, page
       if (!check.live && plan.noDeployWarning) fields = { ...fields, generation_error: `${plan.noDeployWarning} ${fields.generation_error || ''}`.trim() };
     }
     const shellHash = shellStampFor(siteProfile, result); // this page now carries the current shell
-    const { error } = await update(entry.id, shellHash ? { ...fields, site_shell_hash: shellHash } : fields, { logTag });
+    const stamped = { ...fields, ...(sourceTarget.id ? { publish_target_id: sourceTarget.id } : {}), ...(shellHash ? { site_shell_hash: shellHash } : {}) };
+    const { error } = await update(entry.id, stamped, { logTag });
     if (error) console.error(`${logTag} saving the result for ${entry.id} failed:`, error);
     result.status = fields.generation_status;
   }
