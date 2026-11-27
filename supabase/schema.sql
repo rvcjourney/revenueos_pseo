@@ -420,3 +420,8 @@ alter table lpb_site_shell_css enable row level security;
 -- stamp is missing or older than their project's current shell are what the
 -- admin "Retry failed pages" re-renders.
 alter table lpb_pseo_entries add column if not exists site_shell_hash text;
+
+-- The publishing connection a page was last published with
+-- (server/pseo/targetChoice.js): when a project has more than one (e.g. a
+-- GitHub repo and a VPS upload), a re-publish goes through the same one.
+alter table lpb_pseo_entries add column if not exists publish_target_id uuid references lpb_pseo_publish_targets(id) on delete set null;

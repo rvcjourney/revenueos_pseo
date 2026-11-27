@@ -80,7 +80,7 @@ export async function getPublishTargetsForProject(projectId, userId) {
 // earlier in the same request) — every VERIFIED row for a project,
 // regardless of method. The three functions below are the actual call
 // sites everything else uses; this is only their shared query.
-async function getVerifiedPublishTargets(projectId) {
+export async function getVerifiedPublishTargets(projectId) {
   const { data, error } = await supabase
     .from('lpb_pseo_publish_targets')
     .select('*')

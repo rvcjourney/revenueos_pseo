@@ -191,3 +191,22 @@ test('batch: 30 pages -> 2 commits (25 + 5), manifest updated once per commit, a
   assert.equal(results.filter((r) => r.ok).length, 25);
   assert.deepEqual(results[29], { entryId: 'e29', ok: false, error: '[commit] Failed to update branch ref: HTTP 422' });
 });
+
+test('GitHub 401 -> "GitHub token expired, reconnect in Publishing settings", not retried', async () => {
+  const gh = fakeGithub();
+  gh.hooks.failStatus = 401;
+  const delays = [];
+  await assert.rejects(
+    withFetch(gh.impl, () => commitFilesToRepo('org', 'repo', 'main', [{ path: 'a', content: 'A' }], 'msg', HEADERS, { sleep: async (ms) => delays.push(ms) })),
+    (err) => err.status === 401 && err.message.startsWith('GitHub token expired, reconnect in Publishing settings')
+  );
+  assert.equal(delays.length, 0);
+  // A 401 on the very first call (reading the branch) says the same.
+  const expired = async () => ({ ok: false, status: 401, json: async () => ({}), text: async () => 'Bad credentials' });
+  await assert.rejects(withFetch(expired, () => commitFilesToRepo('org', 'repo', 'main', [{ path: 'a', content: 'A' }], 'msg', HEADERS, noSleep)), /^Error: GitHub token expired, reconnect in Publishing settings \(Failed to fetch branch ref: HTTP 401\)$/);
+});
+
+test('a connection with no saved credential fails with a clear reason (not Buffer "Received null")', async () => {
+  const { decryptCredential } = await import('../lib/credentialsCrypto.js');
+  for (const empty of [null, undefined, '']) assert.throws(() => decryptCredential(empty), /^Error: No saved credentials for this publishing connection — reconnect it in Publishing settings$/);
+});

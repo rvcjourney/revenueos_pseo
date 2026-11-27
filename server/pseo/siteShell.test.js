@@ -288,16 +288,17 @@ test('static pages: VPS SFTP, a GitHub output folder, or the GitHub .html fallba
   assert.equal(isStaticPage(page('/insights/x'), { sourceTarget: { method: 'github', config: {} } }), false, 'a React route');
 });
 
-test('re-render: only published static pages with saved content, one at a time, a failure does not stop the rest', async () => {
+test('re-render: published static pages, one at a time; a failure does not stop the rest; no saved content -> skipped with a reason', async () => {
+  const saved = { sections: [{ heading: 'H', bodyHtml: '<p>x</p>' }] };
   const entries = [
-    { id: 'a', generation_status: 'live', generated_content: {}, page_path: '/pseo-pages/a.html' },
-    { id: 'b', generation_status: 'committed', generated_content: {}, expected_url: 'https://s/pseo-pages/b.html' },
-    { id: 'c', generation_status: 'verification_failed', generated_content: {}, page_path: '/pseo-pages/c.html' },
-    { id: 'd', generation_status: 'idle', generated_content: {}, page_path: '/pseo-pages/d.html' },
-    { id: 'e', generation_status: 'live', generated_content: null, page_path: '/pseo-pages/e.html' },
+    { id: 'a', keyword: 'kw a', generation_status: 'live', generated_content: saved, page_path: '/pseo-pages/a.html' },
+    { id: 'b', keyword: 'kw b', generation_status: 'committed', generated_content: saved, expected_url: 'https://s/pseo-pages/b.html' },
+    { id: 'c', keyword: 'kw c', generation_status: 'verification_failed', generated_content: saved, page_path: '/pseo-pages/c.html' },
+    { id: 'd', keyword: 'kw d', generation_status: 'idle', generated_content: saved, page_path: '/pseo-pages/d.html' },
+    { id: 'e', keyword: 'kw e', generation_status: 'live', generated_content: null, page_path: '/pseo-pages/e.html' },
   ];
   const pages = staticPagesToRerender({ entries, sourceTarget: { method: 'github', config: {} } });
-  assert.deepEqual(pages.map((p) => p.id), ['a', 'b', 'c']);
+  assert.deepEqual(pages.map((p) => p.id), ['a', 'b', 'c', 'e'], 'a page with no saved content is listed, so it can be reported');
   const order = [];
   const result = await rerenderStaticPages({
     pages,
@@ -306,16 +307,27 @@ test('re-render: only published static pages with saved content, one at a time, 
       if (entry.id === 'b') throw new Error('boom');
     },
   });
-  assert.deepEqual(order, ['a', 'b', 'c']);
-  assert.deepEqual(result, { total: 3, done: 2, failed: 1, failedIds: ['b'] });
+  assert.deepEqual(order, ['a', 'b', 'c'], 'e is never published (it would crash or publish a blank page)');
+  assert.deepEqual(result, {
+    total: 4,
+    done: 2,
+    failed: 1,
+    skipped: 1,
+    failedIds: ['b'],
+    problems: [
+      { entryId: 'b', keyword: 'kw b', reason: 'boom' },
+      { entryId: 'e', keyword: 'kw e', reason: 'no saved content, re-publish needed' },
+    ],
+  });
 });
 
 // ---- automatic capture + admin "capture all" ----
 import { ensureSiteShell, projectUsesShell, captureAllShells } from './siteShell.js';
 
-test('projectUsesShell: VPS SFTP, or GitHub with no deployment target', () => {
+test('projectUsesShell: a VPS SFTP upload or a GitHub repo (each page publishes through its own connection)', () => {
   assert.equal(projectUsesShell({ deploymentTarget: { method: 'vps', config: { sshHost: 'h' } } }), true);
-  assert.equal(projectUsesShell({ deploymentTarget: { method: 'wordpress', config: {} }, sourceTarget: { method: 'github' } }), false);
+  assert.equal(projectUsesShell({ deploymentTarget: { method: 'wordpress', config: {} }, sourceTarget: { method: 'github' } }), true, 'its GitHub static pages use the shell');
+  assert.equal(projectUsesShell({ deploymentTarget: { method: 'wordpress', config: {} } }), false);
   assert.equal(projectUsesShell({ sourceTarget: { method: 'github', config: {} } }), true);
   assert.equal(projectUsesShell({ sourceTarget: { method: 'nextjs', config: {} } }), false);
   assert.equal(projectUsesShell({}), false);
@@ -411,12 +423,20 @@ test('capture all: one site at a time, active runs skipped, failures reported, o
 });
 
 // ---- which shell each page carries: "Retry failed pages" from the database ----
-import { rerenderSummary, shellStampFor, pagesNotOnCurrentShell, retryPagesNotOnShell } from './siteShell.js';
+import { rerenderSummary, shellStampFor, pagesNotOnCurrentShell, retryPagesNotOnShell, hasRenderableContent, splitRenderable, NO_CONTENT_REASON } from './siteShell.js';
 
-test('re-render summary keeps the ids of failed pages', async () => {
-  assert.deepEqual(rerenderSummary(3, ['b']), { total: 3, done: 2, failed: 1, failedIds: ['b'] });
-  const result = await rerenderStaticPages({ pages: [{ id: 'a' }, { id: 'b' }], publish: async (e) => { if (e.id === 'b') throw new Error('422'); } });
-  assert.deepEqual(result.failedIds, ['b']);
+test('re-render summary keeps failed ids and each page\'s reason (first 50)', async () => {
+  const fail = (i) => ({ entryId: `f${i}`, keyword: null, reason: 'x'.repeat(400) });
+  const summary = rerenderSummary(60, Array.from({ length: 55 }, (_, i) => fail(i)), [{ entryId: 's', keyword: 'k', reason: NO_CONTENT_REASON }]);
+  assert.deepEqual([summary.done, summary.failed, summary.skipped, summary.failedIds.length], [4, 55, 1, 55]);
+  assert.equal(summary.problems.length, 50);
+  assert.equal(summary.problems[0].reason.length, 300, 'long reasons are trimmed');
+});
+
+test('saved content check: null, {}, and no sections all count as "no saved content"', () => {
+  assert.equal(hasRenderableContent({ generated_content: { sections: [{ heading: 'h' }] } }), true);
+  for (const c of [null, undefined, {}, { sections: [] }, { sections: null }, 'text']) assert.equal(hasRenderableContent({ generated_content: c }), false, JSON.stringify(c));
+  assert.deepEqual(splitRenderable([{ id: 'x', keyword: 'k', generated_content: null }]).skipped, [{ entryId: 'x', keyword: 'k', reason: 'no saved content, re-publish needed' }]);
 });
 
 test('shellStampFor: only a static .html file written with a stored shell is stamped', () => {
@@ -467,7 +487,7 @@ test('retry failed pages (from the database): per site, only pages not on its sh
   assert.equal(report[2].detail, 'GitHub down');
 });
 
-test('capture all records each site\'s failed page ids for "Retry failed pages"', async () => {
+test('capture all records each site\'s failed and skipped pages with their reasons', async () => {
   const report = await captureAllShells({
     projects: [{ project: { id: 'p1', source_url: 'https://a.example' }, sourceTarget: { method: 'github', config: {} } }],
     deps: {
@@ -475,8 +495,10 @@ test('capture all records each site\'s failed page ids for "Retry failed pages"'
       capture: async () => ({ shell: { warnings: [] }, css: {} }),
       save: async () => {},
       loadEntries: async () => [{ id: 'e1', generation_status: 'live', generated_content: {}, page_path: '/pseo-pages/e1.html' }],
-      rerender: async () => rerenderSummary(1, ['e1']),
+      rerender: async () => rerenderSummary(2, [{ entryId: 'e1', keyword: 'k1', reason: 'GitHub token expired, reconnect in Publishing settings (Failed to fetch branch ref: HTTP 401)' }], [{ entryId: 'e2', keyword: 'k2', reason: NO_CONTENT_REASON }]),
     },
   });
   assert.deepEqual(report[0].failedIds, ['e1']);
+  assert.equal(report[0].skipped, 1);
+  assert.deepEqual(report[0].problems.map((p) => p.reason), ['GitHub token expired, reconnect in Publishing settings (Failed to fetch branch ref: HTTP 401)', NO_CONTENT_REASON]);
 });

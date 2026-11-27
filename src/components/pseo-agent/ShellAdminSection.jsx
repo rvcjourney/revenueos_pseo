@@ -14,7 +14,7 @@ const STATUS_TEXT = {
 
 function rowText(row, kind) {
   if (row.status !== 'done') return `${STATUS_TEXT[row.status] || row.status}${row.detail ? `: ${row.detail}` : ''}`;
-  const pages = `${row.rerendered ?? 0}/${row.pages ?? 0} page(s) re-rendered${row.failed ? `, ${row.failed} failed` : ''}`;
+  const pages = `${row.rerendered ?? 0}/${row.pages ?? 0} page(s) re-rendered${row.failed ? `, ${row.failed} failed` : ''}${row.skipped ? `, ${row.skipped} skipped` : ''}`;
   return kind === 'retry' ? pages : `Captured · ${pages}`;
 }
 
@@ -81,6 +81,15 @@ export default function ShellAdminSection() {
           {job.report.map((row) => (
             <li key={row.projectId} className="break-words">
               <span className="font-medium text-gray-800">{row.url}</span> — {rowText(row, job.kind)}
+              {row.problems?.length > 0 && (
+                <ul className="mt-0.5 ml-4 list-disc text-[11px] text-amber-700">
+                  {row.problems.map((p) => (
+                    <li key={p.entryId} className="break-words">
+                      {p.keyword || p.entryId}: {p.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </li>
           ))}
         </ul>
