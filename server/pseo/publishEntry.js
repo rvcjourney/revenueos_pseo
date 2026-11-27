@@ -29,7 +29,7 @@ import { resolveSourceDeployPath, publishPlan } from './deployPath.js';
 import { updateEntryFields } from './liveRecheck.js';
 import { ensureSiteShell, projectUsesShell, shellStampFor } from './siteShell.js';
 import { choosePublishTarget, hasCredentials, isSourceTarget } from './targetChoice.js';
-import { NOT_SERVING_MESSAGE, runUrlCheck } from './urlProbe.js';
+import { NOT_SERVING_MESSAGE, runUrlCheck, isUnservedStaticFile } from './urlProbe.js';
 import { autoFixContent } from './contentAutoFix.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
@@ -566,7 +566,7 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
   // The connection's URL check (urlProbe.js) found the site doesn't serve its
   // folder: keep the commit, but say so now instead of rebuilding and waiting
   // 8 minutes for a URL that can't answer.
-  if (target.method === 'github' && target.config?.urlCheck?.status === 'not-serving') {
+  if (target.method === 'github' && isUnservedStaticFile(target.config?.urlCheck, publishResult.filePath)) {
     const expectedUrl = resolveExpectedLiveUrl({ publishResult, targetMethod: target.method, sourceUrl: project?.source_url || null });
     const fields = notServingFields(target, expectedUrl);
     const { error: updateError } = await updateEntryFields(entry.id, fields, { logTag });
@@ -847,7 +847,7 @@ export async function republishStaticPagesToGithub({ project, sourceTarget, page
   const results = await (deps.publishStaticBatchToGithub || publishStaticBatchToGithub)({ target: sourceTarget, project, items, siteProfile });
   const committed = results.filter((r) => r.ok);
   if (!committed.length) return results;
-  if (sourceTarget.config?.urlCheck?.status === 'not-serving') {
+  if (committed.every((r) => isUnservedStaticFile(sourceTarget.config?.urlCheck, r.filePath))) {
     for (const result of committed) {
       const expectedUrl = resolveExpectedLiveUrl({ publishResult: { url: result.url, filePath: result.filePath }, targetMethod: 'github', sourceUrl: project.source_url });
       const fields = { ...notServingFields(sourceTarget, expectedUrl), ...(sourceTarget.id ? { publish_target_id: sourceTarget.id } : {}) };
