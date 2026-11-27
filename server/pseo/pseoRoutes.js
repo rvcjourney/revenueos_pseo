@@ -17,7 +17,7 @@ import { renderPageTsx, relativeImportPath, findToken } from './renderPage.js';
 import { publishPage, fetchFileText, insertPageImport, insertOrReplaceRoute, commitFilesToRepo } from './publishPage.js';
 import { deployViaVpsService, checkLive } from '../lib/deploy.js';
 import { runExclusiveForProject } from '../lib/githubSync.js';
-import { getContentForEntry, publishEntry, publishViaConnectedTargets, loadCompanyData, buildAiConfig, deletePseoEntry } from './publishEntry.js';
+import { getContentForEntry, publishEntry, publishViaConnectedTargets, loadCompanyData, buildAiConfig, deletePseoEntry, republishStaticPagesToGithub } from './publishEntry.js';
 import { validateWordCountTarget, ABSOLUTE_MAX_WORDS } from './wordCountTarget.js';
 import { validateContentPreferences, readContentPreferences, projectCapabilities, checkPreferencesSupported } from './contentPreferences.js';
 import { AI_MODELS, AI_PROVIDERS, validateProviderModel } from '../lib/aiProvider.js';
@@ -46,7 +46,7 @@ import {
 import { startResumeRun, isAutoRunActive } from './autoRunner.js';
 import { requestStop } from './runCancellation.js';
 import { recheckEntryLive, RECHECK_COLUMNS } from './liveRecheck.js';
-import { captureSiteShell, saveSiteShell, loadSiteShell, rerenderStaticPages, staticPagesToRerender, ensureSiteShell, projectUsesShell, captureAllShells } from './siteShell.js';
+import { captureSiteShell, saveSiteShell, loadSiteShell, rerenderStaticPages, rerenderSummary, staticPagesToRerender, ensureSiteShell, projectUsesShell, captureAllShells, retryPagesNotOnShell } from './siteShell.js';
 import { isCreditAdmin } from '../billing/creditService.js';
 import { pickSourceTarget, pickDeploymentTarget } from './publishTargets.js';
 import { renderStaticHtmlPage } from './staticPageRenderer.js';
@@ -3485,15 +3485,32 @@ router.post('/site-shell/refresh', async (req, res) => {
 });
 
 // Re-publishes `pages` from saved content with the project's (new) shell.
+// GitHub source: a few commits for all pages and one site rebuild
+// (republishStaticPagesToGithub). VPS upload: one page at a time (no commits,
+// no rebuild). Pages with a publish already in progress are counted as failed.
+// -> { total, done, failed, failedIds }
 async function rerenderWithShell(project, pages) {
+  const logTag = `[pseo:site-shell:rerender] ${project.id}`;
   const siteProfile = await readSiteProfile(project);
+  const [deploymentTarget, sourceTarget] = await Promise.all([getVerifiedDeploymentTarget(project.id), getVerifiedSourceTarget(project.id)]);
+  if (!deploymentTarget && sourceTarget?.method === 'github') {
+    const claimed = pages.filter((entry) => beginEntryPublish(entry.id));
+    const busyIds = pages.filter((entry) => !claimed.includes(entry)).map((entry) => entry.id);
+    try {
+      const results = await republishStaticPagesToGithub({ project, sourceTarget, pages: claimed, siteProfile, logTag });
+      return rerenderSummary(pages.length, [...busyIds, ...results.filter((r) => !r.ok).map((r) => r.entryId)], logTag);
+    } finally {
+      for (const entry of claimed) endEntryPublish(entry.id);
+    }
+  }
   return rerenderStaticPages({
     pages,
-    logTag: `[pseo:site-shell:rerender] ${project.id}`,
+    logTag,
     publish: async (entry) => {
       if (!beginEntryPublish(entry.id)) throw new Error('a publish is already in progress for this page');
       try {
-        await publishViaConnectedTargets({ project, entry, content: entry.generated_content, blueprint: entry.page_blueprint, siteProfile, logTag: '[pseo:site-shell:rerender]' });
+        const result = await publishViaConnectedTargets({ project, entry, content: entry.generated_content, blueprint: entry.page_blueprint, siteProfile, logTag: '[pseo:site-shell:rerender]' });
+        if (!(result?.ok ?? result?.success)) throw new Error(result?.message || 'publish failed');
       } finally {
         endEntryPublish(entry.id);
       }
@@ -3509,18 +3526,13 @@ let captureAllJob = { running: false, startedAt: null, report: [] };
 router.post('/admin/site-shells/capture-all', async (req, res) => {
   if (!isCreditAdmin(req.user)) return res.status(403).json({ error: 'Admins only.' });
   if (captureAllJob.running) return res.status(409).json({ error: 'Already running.', ...captureAllJob });
-  const [{ data: projects, error }, { data: targets, error: targetsError }] = await Promise.all([
-    supabase.from('lpb_projects').select('*').not('source_url', 'is', null),
-    supabase.from('lpb_pseo_publish_targets').select('*').eq('status', 'verified'),
-  ]);
-  if (error || targetsError) return res.status(500).json({ error: (error || targetsError).message });
-  const queue = (projects || [])
-    .map((project) => {
-      const own = (targets || []).filter((t) => t.project_id === project.id);
-      return { project, deploymentTarget: pickDeploymentTarget(own), sourceTarget: pickSourceTarget(own) };
-    })
-    .filter(projectUsesShell);
-  captureAllJob = { running: true, startedAt: new Date().toISOString(), report: [] };
+  let queue;
+  try {
+    queue = await loadShellProjects();
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+  captureAllJob = { running: true, startedAt: new Date().toISOString(), kind: 'capture', report: [] };
   captureAllShells({
     projects: queue,
     onProgress: (report) => {
@@ -3535,6 +3547,54 @@ router.post('/admin/site-shells/capture-all', async (req, res) => {
     },
   })
     .catch((err) => console.error('[pseo:site-shell:capture-all] failed:', err))
+    .finally(() => {
+      captureAllJob.running = false;
+    });
+  res.json({ ...captureAllJob, projects: queue.length });
+});
+
+// Static/VPS projects with their verified targets (admin site-shell actions).
+async function loadShellProjects() {
+  const [{ data: projects, error }, { data: targets, error: targetsError }] = await Promise.all([
+    supabase.from('lpb_projects').select('*').not('source_url', 'is', null),
+    supabase.from('lpb_pseo_publish_targets').select('*').eq('status', 'verified'),
+  ]);
+  if (error || targetsError) throw new Error((error || targetsError).message);
+  return (projects || [])
+    .map((project) => {
+      const own = (targets || []).filter((t) => t.project_id === project.id);
+      return { project, deploymentTarget: pickDeploymentTarget(own), sourceTarget: pickSourceTarget(own) };
+    })
+    .filter(projectUsesShell);
+}
+
+// Admin "Retry failed pages": every published static page whose stamped
+// site_shell_hash is missing or differs from its project's current shell
+// (a failed re-render, or published before the shell) is re-rendered from
+// saved content (no AI, no credits), one site at a time, skipping projects
+// with an active run. Read from the database, so it survives restarts.
+router.post('/admin/site-shells/retry-failed', async (req, res) => {
+  if (!isCreditAdmin(req.user)) return res.status(403).json({ error: 'Admins only.' });
+  if (captureAllJob.running) return res.status(409).json({ error: 'Already running.', ...captureAllJob });
+  let queue;
+  try {
+    queue = (await loadShellProjects()).filter(({ project }) => project.site_shell?.hash);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+  captureAllJob = { running: true, startedAt: new Date().toISOString(), kind: 'retry', report: [] };
+  retryPagesNotOnShell({
+    projects: queue,
+    onProgress: (report) => {
+      captureAllJob.report = report;
+    },
+    deps: {
+      isRunActive: isAutoRunActive,
+      loadEntries: async (project) => (await supabase.from('lpb_pseo_entries').select('*').eq('project_id', project.id)).data || [],
+      rerender: rerenderWithShell,
+    },
+  })
+    .catch((err) => console.error('[pseo:site-shell:retry-failed] failed:', err))
     .finally(() => {
       captureAllJob.running = false;
     });

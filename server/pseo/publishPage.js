@@ -35,6 +35,15 @@ export async function fetchFileText(org, repoName, ref, filePath, headers = gith
   return Buffer.from(data.content, 'base64').toString('utf8');
 }
 
+// The error keeps the HTTP status (commitFilesToRepo() retries 409/422) and
+// GitHub's own message ("Update is not a fast forward", ...).
+async function githubWriteError(what, res) {
+  const text = await res.text().catch(() => '');
+  const err = new Error(`${what}: HTTP ${res.status}${text ? ` ${text.slice(0, 300)}` : ''}`);
+  err.status = res.status;
+  return err;
+}
+
 async function getBranchHeadSha(org, repoName, branch, headers) {
   const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/ref/heads/${branch}`, { headers });
   if (!res.ok) throw new Error(`Failed to fetch branch ref: HTTP ${res.status}`);
@@ -66,7 +75,7 @@ async function createTree(org, repoName, baseTreeSha, entries, headers) {
     headers,
     body: JSON.stringify({ base_tree: baseTreeSha, tree: entries }),
   });
-  if (!res.ok) throw new Error(`Failed to create tree: HTTP ${res.status}`);
+  if (!res.ok) throw await githubWriteError('Failed to create tree', res);
   const data = await res.json();
   return data.sha;
 }
@@ -77,7 +86,7 @@ async function createCommit(org, repoName, message, treeSha, parentSha, headers)
     headers,
     body: JSON.stringify({ message, tree: treeSha, parents: [parentSha] }),
   });
-  if (!res.ok) throw new Error(`Failed to create commit: HTTP ${res.status}`);
+  if (!res.ok) throw await githubWriteError('Failed to create commit', res);
   const data = await res.json();
   return data.sha;
 }
@@ -94,10 +103,7 @@ async function updateBranchRef(org, repoName, branch, commitSha, headers) {
     headers,
     body: JSON.stringify({ sha: commitSha }),
   });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`Failed to update branch ref (possibly a non-fast-forward conflict): HTTP ${res.status} ${text}`);
-  }
+  if (!res.ok) throw await githubWriteError('Failed to update branch ref (possibly a non-fast-forward conflict)', res);
 }
 
 // Generic "write N files to a repo in one commit" primitive — head sha ->
@@ -123,22 +129,59 @@ async function updateBranchRef(org, repoName, branch, commitSha, headers) {
 // (e.g. update the posts array AND delete the page's own .tsx file in one
 // commit) — both go into the same tree/commit, so a page's removal is one
 // atomic operation, never a partial state visible between two commits.
-export async function commitFilesToRepo(org, repoName, branch, files, message, headers = githubHeaders()) {
-  const headSha = await getBranchHeadSha(org, repoName, branch, headers);
-  const baseTreeSha = await getCommitTreeSha(org, repoName, headSha, headers);
-  const treeEntries = [];
-  for (const file of files) {
-    if (file.delete) {
-      treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha: null });
-      continue;
+// Commits `files` to `branch` as ONE commit on top of the branch's latest
+// head. `files` is an array, or a function ({ headSha }) => array for files
+// built from the repo's current content (e.g. a manifest) — re-run on every
+// attempt so a retry never overwrites a change made since.
+//
+// Every GitHub publish path goes through here, so:
+//  - commits to the same repo+branch are serialized in this process (the
+//    auto-run, re-render and manual publish never race each other), and
+//  - a 409/422 from the tree/commit/ref step ("Update is not a fast
+//    forward", "Reference cannot be updated", "Failed to create tree": another
+//    commit landed, or GitHub served a stale head just after our previous
+//    commit) is retried on a freshly read head, up to MAX_COMMIT_RETRIES
+//    times with exponential backoff + jitter.
+export const MAX_COMMIT_RETRIES = 5;
+const COMMIT_RETRY_BASE_MS = 500;
+const RETRYABLE_COMMIT_STATUSES = new Set([409, 422]);
+
+export function commitLockKey(org, repoName, branch) {
+  return `github-commit:${org}/${repoName}@${branch}`.toLowerCase();
+}
+
+export async function commitFilesToRepo(org, repoName, branch, files, message, headers = githubHeaders(), opts = {}) {
+  return runExclusiveForProject(commitLockKey(org, repoName, branch), () => commitWithRetry(org, repoName, branch, files, message, headers, opts));
+}
+
+async function commitWithRetry(org, repoName, branch, files, message, headers, { sleep = (ms) => new Promise((r) => setTimeout(r, ms)), random = Math.random } = {}) {
+  const blobCache = new Map(); // content -> blob sha; blobs don't depend on the head
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const headSha = await getBranchHeadSha(org, repoName, branch, headers);
+      const baseTreeSha = await getCommitTreeSha(org, repoName, headSha, headers);
+      const list = typeof files === 'function' ? await files({ headSha }) : files;
+      const treeEntries = [];
+      for (const file of list) {
+        if (file.delete) {
+          treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha: null });
+          continue;
+        }
+        if (!blobCache.has(file.content)) blobCache.set(file.content, await createBlob(org, repoName, file.content, headers));
+        treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha: blobCache.get(file.content) });
+      }
+      const newTreeSha = await createTree(org, repoName, baseTreeSha, treeEntries, headers);
+      const newCommitSha = await createCommit(org, repoName, message, newTreeSha, headSha, headers);
+      await updateBranchRef(org, repoName, branch, newCommitSha, headers);
+      if (attempt) console.log(`${LOG} [commit] ${org}/${repoName}@${branch} committed on retry ${attempt}`);
+      return newCommitSha;
+    } catch (err) {
+      if (!RETRYABLE_COMMIT_STATUSES.has(err.status) || attempt >= MAX_COMMIT_RETRIES) throw err;
+      const delay = COMMIT_RETRY_BASE_MS * 2 ** attempt + Math.floor(random() * COMMIT_RETRY_BASE_MS);
+      console.warn(`${LOG} [commit] ${org}/${repoName}@${branch}: ${err.message.slice(0, 160)} — retry ${attempt + 1}/${MAX_COMMIT_RETRIES} on the latest head in ${delay}ms`);
+      await sleep(delay);
     }
-    const blobSha = await createBlob(org, repoName, file.content, headers);
-    treeEntries.push({ path: file.path, mode: '100644', type: 'blob', sha: blobSha });
   }
-  const newTreeSha = await createTree(org, repoName, baseTreeSha, treeEntries, headers);
-  const newCommitSha = await createCommit(org, repoName, message, newTreeSha, headSha, headers);
-  await updateBranchRef(org, repoName, branch, newCommitSha, headers);
-  return newCommitSha;
 }
 
 function escapeRegExp(str) {

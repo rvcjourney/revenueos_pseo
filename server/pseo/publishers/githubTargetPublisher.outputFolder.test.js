@@ -253,7 +253,9 @@ test('explicit folder: the configured branch is used for reads, the commit and t
   });
 
   assert.ok(gh.requests.some((r) => r.method === 'PATCH' && r.url.endsWith('/git/refs/heads/release/pseo')));
-  assert.ok(gh.requests.some((r) => r.url.includes('/contents/pseo-pages/index.json?ref=release/pseo')));
+  assert.ok(gh.requests.some((r) => r.method === 'GET' && r.url.endsWith('/git/ref/heads/release/pseo')));
+  // The manifest is read at that branch's head commit — the exact version the commit is built on.
+  assert.ok(gh.requests.some((r) => r.url.includes('/contents/pseo-pages/index.json?ref=head-sha')));
   assert.ok(!gh.requests.some((r) => r.url.includes('heads/pseo-pages')), 'folder must never be used as a branch');
 });
 

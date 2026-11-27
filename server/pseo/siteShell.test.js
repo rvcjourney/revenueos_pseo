@@ -307,7 +307,7 @@ test('re-render: only published static pages with saved content, one at a time, 
     },
   });
   assert.deepEqual(order, ['a', 'b', 'c']);
-  assert.deepEqual(result, { total: 3, done: 2, failed: 1 });
+  assert.deepEqual(result, { total: 3, done: 2, failed: 1, failedIds: ['b'] });
 });
 
 // ---- automatic capture + admin "capture all" ----
@@ -408,4 +408,75 @@ test('capture all: one site at a time, active runs skipped, failures reported, o
     deps: { isRunActive: () => false, capture: async ({ sourceUrl }) => (sourceUrl.includes('a.') ? Promise.reject(new Error('timeout')) : { shell: { warnings: [] }, css: {} }), save: async () => {}, loadEntries: async () => [], rerender: async () => ({}) },
   });
   assert.deepEqual(failed.map((r) => [r.status, r.detail || null]), [['failed', 'timeout'], ['done', null]], 'one failed site does not stop the rest');
+});
+
+// ---- which shell each page carries: "Retry failed pages" from the database ----
+import { rerenderSummary, shellStampFor, pagesNotOnCurrentShell, retryPagesNotOnShell } from './siteShell.js';
+
+test('re-render summary keeps the ids of failed pages', async () => {
+  assert.deepEqual(rerenderSummary(3, ['b']), { total: 3, done: 2, failed: 1, failedIds: ['b'] });
+  const result = await rerenderStaticPages({ pages: [{ id: 'a' }, { id: 'b' }], publish: async (e) => { if (e.id === 'b') throw new Error('422'); } });
+  assert.deepEqual(result.failedIds, ['b']);
+});
+
+test('shellStampFor: only a static .html file written with a stored shell is stamped', () => {
+  const withShell = { siteShell: { hash: 'h2' } };
+  assert.equal(shellStampFor(withShell, { filePath: '/pseo-pages/a.html' }), 'h2');
+  assert.equal(shellStampFor(withShell, { filePath: '/var/www/site/a.html' }), 'h2', 'VPS upload');
+  assert.equal(shellStampFor(withShell, { filePath: '/insights/a' }), null, 'a React route does not use the shell');
+  assert.equal(shellStampFor(withShell, { filePath: 'app/pseo/a/page.tsx' }), null, 'Next.js');
+  assert.equal(shellStampFor({ siteShell: null }, { filePath: '/pseo-pages/a.html' }), null, 'no shell yet');
+});
+
+test('pages not on the current shell: never stamped or an older stamp; static published pages only', () => {
+  const github = { method: 'github', config: {} };
+  const entries = [
+    { id: 'current', generation_status: 'live', generated_content: {}, page_path: '/pseo-pages/a.html', site_shell_hash: 'h2' },
+    { id: 'old', generation_status: 'live', generated_content: {}, page_path: '/pseo-pages/b.html', site_shell_hash: 'h1' },
+    { id: 'never', generation_status: 'committed', generated_content: {}, expected_url: 'https://s/pseo-pages/c.html', site_shell_hash: null },
+    { id: 'route', generation_status: 'live', generated_content: {}, page_path: '/insights/d', site_shell_hash: null },
+    { id: 'draft', generation_status: 'generated', generated_content: {}, page_path: null, site_shell_hash: null },
+  ];
+  assert.deepEqual(pagesNotOnCurrentShell({ entries, shellHash: 'h2', sourceTarget: github }).map((e) => e.id), ['old', 'never']);
+  assert.deepEqual(pagesNotOnCurrentShell({ entries, shellHash: null, sourceTarget: github }), [], 'no shell -> nothing to retry');
+});
+
+test('retry failed pages (from the database): per site, only pages not on its shell, active runs skipped, failures reported', async () => {
+  const github = { method: 'github', config: {} };
+  const stale = (id, hash) => ({ id, generation_status: 'live', generated_content: {}, page_path: `/pseo-pages/${id}.html`, site_shell_hash: hash });
+  const entries = { p1: [stale('a', 'h1'), stale('b', 'new1')], p2: [stale('x', null)], p3: [stale('y', null)] };
+  const rerendered = [];
+  const report = await retryPagesNotOnShell({
+    projects: [
+      { project: { id: 'p1', source_url: 'https://a.example', site_shell: { hash: 'new1' } }, sourceTarget: github },
+      { project: { id: 'p2', source_url: 'https://b.example', site_shell: { hash: 'new2' } }, sourceTarget: github },
+      { project: { id: 'p3', source_url: 'https://c.example', site_shell: { hash: 'new3' } }, sourceTarget: github },
+    ],
+    deps: {
+      isRunActive: (id) => id === 'p2',
+      loadEntries: async (project) => entries[project.id],
+      rerender: async (project, pages) => {
+        rerendered.push(`${project.id}:${pages.map((p) => p.id).join(',')}`);
+        if (project.id === 'p3') throw new Error('GitHub down');
+        return { done: pages.length, failed: 0 };
+      },
+    },
+  });
+  assert.deepEqual(rerendered, ['p1:a', 'p3:y']);
+  assert.deepEqual(report.map((r) => [r.projectId, r.status, r.pages ?? null, r.rerendered ?? null]), [['p1', 'done', 1, 1], ['p2', 'skipped', null, null], ['p3', 'failed', 1, null]]);
+  assert.equal(report[2].detail, 'GitHub down');
+});
+
+test('capture all records each site\'s failed page ids for "Retry failed pages"', async () => {
+  const report = await captureAllShells({
+    projects: [{ project: { id: 'p1', source_url: 'https://a.example' }, sourceTarget: { method: 'github', config: {} } }],
+    deps: {
+      isRunActive: () => false,
+      capture: async () => ({ shell: { warnings: [] }, css: {} }),
+      save: async () => {},
+      loadEntries: async () => [{ id: 'e1', generation_status: 'live', generated_content: {}, page_path: '/pseo-pages/e1.html' }],
+      rerender: async () => rerenderSummary(1, ['e1']),
+    },
+  });
+  assert.deepEqual(report[0].failedIds, ['e1']);
 });

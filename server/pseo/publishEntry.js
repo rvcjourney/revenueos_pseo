@@ -20,14 +20,14 @@ import { generateInteractiveCta } from './interactiveCta.js';
 import { resolvePresentation, isDefaultPresentation } from './pageLayout.js';
 import { analyzePreviousPage, buildRegenerationRevisionNotes } from './regenerateAnalysis.js';
 import { removePageFromRepo } from './publishPage.js';
-import { removePageFromGithubTarget } from './publishers/githubTargetPublisher.js';
+import { removePageFromGithubTarget, publishStaticBatchToGithub } from './publishers/githubTargetPublisher.js';
 import { deleteFromVpsTarget } from './publishers/vpsAdapter.js';
 import { deleteFromWordpressTarget } from './publishers/wordpressAdapter.js';
 import { collectPageStats, statsStep, statsToReuse } from './pageStats.js';
 import { buildChartSpecs } from './statCharts.js';
 import { resolveSourceDeployPath, publishPlan } from './deployPath.js';
 import { updateEntryFields } from './liveRecheck.js';
-import { ensureSiteShell, projectUsesShell } from './siteShell.js';
+import { ensureSiteShell, projectUsesShell, shellStampFor } from './siteShell.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
 // server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
@@ -542,6 +542,14 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
     return { ...publishResult, committed: false, live: false, liveUrl: null, expectedUrl: null, verify: null };
   }
 
+  // A static page written with the stored site shell: record which shell, so
+  // "Retry failed pages" can find pages not on the current one (siteShell.js).
+  const shellHash = shellStampFor(siteProfile, publishResult);
+  if (shellHash) {
+    const { error: stampError } = await updateEntryFields(entry.id, { site_shell_hash: shellHash }, { logTag });
+    if (stampError) console.warn(`${logTag} saving site_shell_hash failed (harmless):`, stampError);
+  }
+
   const sourceUrl = project?.source_url || null;
   // Prefer the adapter's OWN reported URL (Vercel's deployment URL, a
   // WordPress post's real permalink, or a resolved VPS pageUrlTemplate) —
@@ -759,6 +767,64 @@ export async function publishViaConnectedTargets({ project, entry, content, blue
     return publishToVerifiedTarget({ target: sourceTarget, project, entry, content: renderContent, blueprint, siteProfile, logTag, ...plan });
   }
   return null;
+}
+
+// Re-publishes many already-published static pages of a GitHub-source
+// project (site-shell re-render) from their saved content: no AI, no credits.
+// Same rendering as publishViaConnectedTargets() (CTA destination,
+// presentation), but the pages go in a few commits, the site is rebuilt ONCE
+// at the end, and then each page is live-checked. Returns one result per page:
+// { entryId, ok, status?, error? }. A page whose commit failed is left as it
+// was (it is still live with its old copy).
+export const RECHECK_AFTER_TIMEOUT_MS = 30 * 1000;
+export async function republishStaticPagesToGithub({ project, sourceTarget, pages, siteProfile, logTag = '[pseo:republish-batch]', deps = {} }) {
+  const update = deps.updateEntryFields || updateEntryFields;
+  const verify = deps.verifyPageLive || verifyPageLive;
+  const destination = project.source_url ? await (deps.resolveContactDestination || resolveContactDestination)({ siteUrl: project.source_url, siteProfile }) : null;
+  const items = pages.map((entry) => {
+    let content = entry.generated_content;
+    if (destination && content?.cta) content = withContactDestination(content, destination);
+    const presentation = resolvePresentation(project, 'github', content);
+    return { entry, content: isDefaultPresentation(presentation) ? content : { ...content, presentation } };
+  });
+
+  const results = await (deps.publishStaticBatchToGithub || publishStaticBatchToGithub)({ target: sourceTarget, project, items, siteProfile });
+  const committed = results.filter((r) => r.ok);
+  if (!committed.length) return results;
+
+  // One rebuild for all the pages (our VPS deploy service), or none when the
+  // site deploys itself; "Not deployed" when nothing we know of deploys it.
+  const plan = (deps.publishPlan || publishPlan)(await (deps.resolveSourceDeployPath || resolveSourceDeployPath)({ project, sourceTarget }));
+  const deployed = plan.afterCommit ? await plan.afterCommit() : { ok: true };
+  if (plan.afterCommit) console.log(`${logTag} ${committed.length} page(s) committed — site rebuild ${deployed?.ok ? 'done' : `failed: ${deployed?.detail}`}`);
+
+  let quickCheck = false;
+  for (const result of committed) {
+    const entry = pages.find((e) => e.id === result.entryId);
+    const expectedUrl = resolveExpectedLiveUrl({ publishResult: { url: result.url, filePath: result.filePath }, targetMethod: 'github', sourceUrl: project.source_url });
+    let fields;
+    if (!deployed?.ok) {
+      fields = deployFailedOutcome(deployed, expectedUrl).fields;
+    } else {
+      const check = await verify({
+        url: expectedUrl,
+        entryId: entry.id,
+        homepageUrl: project.source_url,
+        expectedMarkers: [entry.keyword, entry.generated_content?.meta?.title, result.filePath].filter(Boolean),
+        logTag: '[pseo:live-check]',
+        // Once one page timed out the site isn't serving new commits yet: don't wait 8 minutes per page.
+        ...(quickCheck ? { timeoutMs: RECHECK_AFTER_TIMEOUT_MS } : {}),
+      });
+      if (!check.live && check.timedOut) quickCheck = true;
+      fields = decidePublishVerificationOutcome({ verify: check, expectedUrl, publishResult: { ok: true, filePath: result.filePath, message: `Re-published to ${sourceTarget.config?.owner}/${sourceTarget.config?.repo} (${result.commitSha?.slice(0, 7)})` } }).fields;
+      if (!check.live && plan.noDeployWarning) fields = { ...fields, generation_error: `${plan.noDeployWarning} ${fields.generation_error || ''}`.trim() };
+    }
+    const shellHash = shellStampFor(siteProfile, result); // this page now carries the current shell
+    const { error } = await update(entry.id, shellHash ? { ...fields, site_shell_hash: shellHash } : fields, { logTag });
+    if (error) console.error(`${logTag} saving the result for ${entry.id} failed:`, error);
+    result.status = fields.generation_status;
+  }
+  return results;
 }
 
 // Core "keyword -> live page" pipeline for ONE entry — shared by POST

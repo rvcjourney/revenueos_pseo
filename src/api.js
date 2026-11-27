@@ -161,6 +161,15 @@ export async function startCaptureAllShells() {
   return data;
 }
 
+// Admin: re-render every published static page not yet on its site's current
+// header & footer (saved content, no AI, no credits). Returns the job { running, report }.
+export async function retryFailedShellPages() {
+  const res = await fetch(`${API_BASE}/api/pseo/admin/site-shells/retry-failed`, { method: 'POST', headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to start the retry');
+  return data;
+}
+
 export async function fetchCaptureAllShells() {
   const res = await fetch(`${API_BASE}/api/pseo/admin/site-shells/capture-all`, { headers: await authHeaders() });
   const data = await res.json();
