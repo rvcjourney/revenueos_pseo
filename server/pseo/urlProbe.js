@@ -6,6 +6,8 @@ import { resolvePseoOutputFolder, DEFAULT_STATIC_OUTPUT } from './publishers/git
 import { supabase } from '../lib/supabase.js';
 import { updateEntryFields, recheckEntryLive } from './liveRecheck.js';
 import { resolveSourceDeployPath, publishPlan } from './deployPath.js';
+import { fetchTree } from './readSite.js';
+import { detectNextjsLayout, getNextjsPagePaths } from './nextjsComponentGenerator.js';
 
 // Which public URL serves the pages a GitHub connection commits?
 //
@@ -21,7 +23,9 @@ import { resolveSourceDeployPath, publishPlan } from './deployPath.js';
 const LOG = '[pseo:url-check]';
 export const NOT_SERVING_MESSAGE = 'Site is not serving this folder — ask a developer';
 export const PROBE_FILE = 'pseo-url-check';
-const PROBE_WAIT_MS = 8 * 60 * 1000;
+// A probe page appears after the site's own rebuild: wait at least as long as
+// the live check does (PSEO_LIVE_CHECK_TIMEOUT_MS, raised for slow sites).
+const PROBE_WAIT_MS = Math.max(8 * 60 * 1000, Number(process.env.PSEO_LIVE_CHECK_TIMEOUT_MS) || 0);
 const PROBE_INTERVAL_MS = 20 * 1000;
 // Common "this folder is the web root" prefixes (Vite/Next public/, static
 // site builders' output folders): the URL drops them.
@@ -127,6 +131,61 @@ async function servedFolders({ ctx, origin, deps, fetchImpl, exclude }) {
   return found;
 }
 
+// A generated Next.js route's title (nextjsComponentGenerator.js writes
+// `export const metadata = { "title": "..." }`), else its <h1>{"..."}</h1>.
+export function nextRouteMarker(code) {
+  const m = /"title":\s*"((?:[^"\\]|\\.)*)"/.exec(String(code || '')) || /<h1>\{"((?:[^"\\]|\\.)*)"\}<\/h1>/.exec(String(code || ''));
+  if (!m) return null;
+  try {
+    return JSON.parse(`"${m[1]}"`);
+  } catch {
+    return m[1];
+  }
+}
+
+// A Next.js repo (no output folder) gets its pages as ROUTES
+// (nextjsPublisher.js: <app>/pseo/<slug>/page.tsx, served at /pseo/<slug>),
+// not files in a folder, so the URL is known; it is only confirmed against
+// route pages already live. Never 'not-serving': a route that 404s may just
+// not be built yet (slow Next.js rebuilds), so those pages keep their normal
+// rebuild + live check. -> result, or null when the repo isn't Next.js.
+async function checkNextjsRoutes({ ctx, origin, base, deps, fetchImpl }) {
+  const paths = await deps.listTree(ctx);
+  const layout = paths && detectNextjsLayout(paths);
+  if (!layout) return null;
+  const { filePath: fileTemplate, routePath } = getNextjsPagePaths(layout, '{slug}');
+  const before = fileTemplate.split('{slug}')[0]; // e.g. src/app/pseo/
+  // <before><slug>/page.tsx (App Router) or <before><slug>.tsx (Pages Router), any page extension.
+  const routeRe = layout.routerType === 'app' ? /^([^/]+)\/page\.(t|j)sx?$/ : /^([^/]+)\.(t|j)sx?$/;
+  const routeFiles = paths.filter((p) => p.startsWith(before) && routeRe.test(p.slice(before.length))).slice(0, 3);
+  const pattern = `${origin}${routePath}`;
+  const files = [];
+  for (const path of routeFiles) {
+    const marker = nextRouteMarker(await deps.readFile({ ...ctx, path }).catch(() => null));
+    if (marker) files.push({ slug: routeRe.exec(path.slice(before.length))[1], marker, path });
+  }
+  const kind = { ...base, folder: before.replace(/\/$/, ''), kind: 'nextjs-route', testedFiles: files.map((f) => f.path) };
+  if (!files.length) return { ...kind, status: 'unchecked', message: 'Next.js site: no route pages yet; each page is confirmed by its own live check' };
+  const tried = [];
+  for (const f of files) {
+    const r = await serves(urlFor(pattern, f.slug), f.marker, fetchImpl);
+    tried.push({ url: r.url, status: r.status, servesFile: r.ok });
+    if (!r.ok) {
+      return { ...kind, status: 'unchecked', tried, message: `Next.js site: ${r.url} did not answer with its page yet (a rebuild may still be running); each page is confirmed by its own live check` };
+    }
+  }
+  return { ...kind, status: 'ok', urlPattern: pattern, tried };
+}
+
+// True when the page just published is a static file in the folder a URL
+// check found unserved: only then may "not serving" skip the rebuild and the
+// live check (a Next.js route or any other output never does).
+export function isUnservedStaticFile(urlCheck, filePath) {
+  if (urlCheck?.status !== 'not-serving' || !urlCheck.folder) return false;
+  const p = String(filePath || '').replace(/^\/+/, '');
+  return p.startsWith(`${urlCheck.folder}/`) && /\.html$/i.test(p) && !p.slice(urlCheck.folder.length + 1).includes('/');
+}
+
 // Finds and returns the URL pattern for a GitHub connection's pages:
 // { status: 'ok', urlPattern, ... } | { status: 'not-serving', message, suggestions, ... }
 // | { status: 'unchecked' } (empty folder and probing not allowed).
@@ -146,11 +205,18 @@ export async function checkTargetUrls({ target, project, allowProbe = true, deps
     listFolder: deps.listFolder || listFolder,
     readFile: deps.readFile || ((c) => fetchFileText(c.owner, c.repo, c.branch, c.path, c.headers)),
     commit: deps.commit || ((c, files, message) => commitFilesToRepo(c.owner, c.repo, c.branch, files, message, c.headers)),
+    listTree: deps.listTree || ((c) => fetchTree(c.owner, c.repo, c.branch, c.headers)),
   };
   const origin = new URL(project.source_url).origin;
   const output = resolvePseoOutputFolder(target.config) || DEFAULT_STATIC_OUTPUT;
   const folder = output.repoDir;
   const base = { folder, checkedAt: now().toISOString() };
+
+  // No output folder + a Next.js repo: pages are routes, not files here.
+  if (!output.explicit) {
+    const routes = await checkNextjsRoutes({ ctx, origin, base, deps: d, fetchImpl });
+    if (routes) return routes;
+  }
 
   let files = await samplePages({ ctx, folder, limit: 3, deps: d });
   let probe = null;
@@ -196,6 +262,15 @@ export async function checkTargetUrls({ target, project, allowProbe = true, deps
 
 // ---- run for a saved connection ----
 
+// A page's slug from its saved path: pseo-pages/<slug>.html, or a Next.js
+// route file <app>/pseo/<slug>/page.tsx (App Router) / pages/pseo/<slug>.tsx.
+export function slugFromPagePath(pagePath) {
+  const parts = String(pagePath || '').split('/').filter(Boolean);
+  let last = parts.pop() || '';
+  if (/^page\.(t|j)sx?$/i.test(last)) last = parts.pop() || '';
+  return last.replace(/\.(html?|tsx?|jsx?)$/i, '');
+}
+
 // Pages of this connection that aren't confirmed live, re-pointed at the
 // working URL pattern and re-checked (they may have been live all along at a
 // URL we never checked). -> number now live.
@@ -204,8 +279,9 @@ export async function recheckPagesWithPattern({ entries, target, pattern, update
   let live = 0;
   for (const entry of entries) {
     if (!['committed', 'verification_failed'].includes(entry.generation_status)) continue;
-    const mine = entry.publish_target_id ? entry.publish_target_id === target.id : String(entry.page_path || '').startsWith(`/${folder}/`);
-    const slug = String(entry.page_path || '').split('/').pop().replace(/\.html$/i, '');
+    const checkedFolder = target.config?.urlCheck?.folder || folder;
+    const mine = entry.publish_target_id ? entry.publish_target_id === target.id : String(entry.page_path || '').replace(/^\/+/, '').startsWith(`${checkedFolder}/`);
+    const slug = slugFromPagePath(entry.page_path);
     if (!mine || !slug) continue;
     const url = urlFor(pattern, slug);
     await update(entry.id, { expected_url: url });

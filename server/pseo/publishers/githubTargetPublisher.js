@@ -393,7 +393,7 @@ export async function publishToGithubTarget({ target, project, entry, content, b
   // smart routing and the Next.js hand-off below are never consulted for it.
   if (explicitOutput) {
     console.log(`${LOG} explicit pseoOutputFolder "${explicitOutput.repoDir}" — skipping automatic destination selection`);
-    return publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output: explicitOutput, urlPattern: target.config?.urlPattern, LOG });
+    return publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output: explicitOutput, urlPattern: staticUrlPattern(target), LOG });
   }
 
   try {
@@ -416,7 +416,13 @@ export async function publishToGithubTarget({ target, project, entry, content, b
     return nextResult;
   }
 
-  return publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output: DEFAULT_STATIC_OUTPUT, urlPattern: target.config?.urlPattern, LOG });
+  return publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output: DEFAULT_STATIC_OUTPUT, urlPattern: staticUrlPattern(target), LOG });
+}
+
+// The connection's checked URL pattern for STATIC page files (urlProbe.js); a
+// Next.js route pattern (/pseo/{slug}) describes routes, not these files.
+function staticUrlPattern(target) {
+  return target?.config?.urlCheck?.kind === 'nextjs-route' ? null : target?.config?.urlPattern || null;
 }
 
 // One static page, rendered the way publishStaticToFolder() publishes it:
@@ -479,7 +485,7 @@ export async function publishStaticBatchToGithub({ target, project, items, siteP
 
   const results = [];
   for (let i = 0; i < items.length; i += groupSize) {
-    const group = items.slice(i, i + groupSize).map((item) => ({ item, page: renderStaticPageFile({ project, entry: item.entry, content: item.content, siteProfile, output, urlPattern: target.config?.urlPattern }) }));
+    const group = items.slice(i, i + groupSize).map((item) => ({ item, page: renderStaticPageFile({ project, entry: item.entry, content: item.content, siteProfile, output, urlPattern: staticUrlPattern(target) }) }));
     const message = `pseo: re-publish ${group.length} page(s)`;
     try {
       const commitSha = await commit(owner, repo, branch, staticCommitFiles({ owner, repo, headers, output, pages: group.map((g) => g.page), siteProfile }), message, headers);
