@@ -595,7 +595,7 @@ const CLAIM_PATTERNS = [
   /\b[\d,]{2,}\+?\s*(?:clients?|customers?|projects?|employees?|locations?|awards?|countries?)\b/gi,
 ];
 
-function extractClaims(text) {
+export function extractClaims(text) {
   const claims = new Set();
   for (const re of CLAIM_PATTERNS) {
     const matches = text.match(re) || [];

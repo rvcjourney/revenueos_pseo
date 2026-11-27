@@ -1,0 +1,309 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { candidatePatterns, markerOf, findServingPattern, checkTargetUrls, runUrlCheck, recheckPagesWithPattern, checkAllConnections, NOT_SERVING_MESSAGE } from './urlProbe.js';
+import { renderStaticPageFile, DEFAULT_STATIC_OUTPUT, resolvePseoOutputFolder } from './publishers/githubTargetPublisher.js';
+import { publishedTargetFor } from './targetChoice.js';
+import { deriveStaticPageUrl } from './liveRecheck.js';
+import { notServingFields, republishStaticPagesToGithub, publishViaConnectedTargets } from './publishEntry.js';
+
+const SITE = 'https://motmultiply.com';
+const page = (title) => `<!doctype html><html><head><title>${title}</title></head><body><h1>${title}</h1></body></html>`;
+
+// A fake website: `routes` maps a path to the HTML it serves; anything else
+// gets `fallback` (a 404, or a SPA's catch-all 200 homepage).
+function site(routes, { fallback = null } = {}) {
+  const calls = [];
+  const impl = async (url) => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (routes[path] !== undefined) return { ok: true, status: 200, text: async () => routes[path] };
+    if (fallback) return { ok: true, status: 200, text: async () => fallback };
+    return { ok: false, status: 404, text: async () => 'Not found' };
+  };
+  return { impl, calls };
+}
+
+test('candidate URLs: folder with and without .html, a web-root folder (public/) dropped, then the site root', () => {
+  assert.deepEqual(candidatePatterns(SITE, 'pseo-pages'), [`${SITE}/pseo-pages/{slug}.html`, `${SITE}/pseo-pages/{slug}`, `${SITE}/{slug}.html`, `${SITE}/{slug}`]);
+  assert.deepEqual(candidatePatterns(SITE, 'public/guides'), [
+    `${SITE}/public/guides/{slug}.html`,
+    `${SITE}/public/guides/{slug}`,
+    `${SITE}/guides/{slug}.html`,
+    `${SITE}/guides/{slug}`,
+    `${SITE}/{slug}.html`,
+    `${SITE}/{slug}`,
+  ]);
+  assert.equal(markerOf(page('Hello &amp; World')), 'Hello &amp; World');
+  assert.equal(markerOf('<h1>Only <b>H1</b></h1>'), 'Only H1');
+});
+
+test('a URL only counts when it returns THIS file (its title), not a catch-all 200 page', async () => {
+  const spa = site({}, { fallback: page('MOTM Multiply — Home') });
+  const r = await findServingPattern({ origin: SITE, folder: 'pseo-pages', files: [{ slug: 'a', marker: 'Page A' }], fetchImpl: spa.impl });
+  assert.equal(r.pattern, null);
+  assert.equal(r.tried.length, 4);
+});
+
+test('motmultiply case: a slug also published from a served folder is not proof; every sampled page must be served', async () => {
+  // a.html is served at /a.html (it also exists in pseo-pages/); b.html exists only in the misnamed folder.
+  const web = site({ '/a.html': page('Page A'), '/a': page('Page A') });
+  const files = [{ slug: 'a', marker: 'Page A' }, { slug: 'b', marker: 'Page B' }];
+  assert.equal((await findServingPattern({ origin: SITE, folder: 'Motm-technologies-landing-page-for-ads', files, fetchImpl: web.impl })).pattern, null);
+  const served = site({ '/a.html': page('Page A'), '/b.html': page('Page B') });
+  assert.equal((await findServingPattern({ origin: SITE, folder: 'pseo-pages', files, fetchImpl: served.impl })).pattern, `${SITE}/{slug}.html`);
+});
+
+// A fake repo for checkTargetUrls: { 'dir/file.html': html }.
+function repo(files) {
+  const listFolder = async ({ path }) => {
+    const prefix = path ? `${path}/` : '';
+    const names = new Map();
+    for (const p of Object.keys(files)) {
+      if (!p.startsWith(prefix)) continue;
+      const rest = p.slice(prefix.length);
+      const [first, ...more] = rest.split('/');
+      names.set(first, { name: first, type: more.length ? 'dir' : 'file', path: `${prefix}${first}` });
+    }
+    return [...names.values()];
+  };
+  return { listFolder, readFile: async ({ path }) => files[path] };
+}
+
+const TARGET = (folder) => ({ id: 't1', method: 'github', config: { owner: 'motm-websites', repo: 'site', ...(folder ? { pseoOutputFolder: folder } : {}) } });
+const PROJECT = { id: 'p1', source_url: `${SITE}/` };
+
+test('existing pages in the folder are tested first (no commit): the working pattern is returned', async () => {
+  const { listFolder, readFile } = repo({ 'pseo-pages/a.html': page('Page A'), 'pseo-pages/index.json': '[]' });
+  const web = site({ '/a.html': page('Page A') });
+  const r = await checkTargetUrls({ target: TARGET(), project: PROJECT, deps: { headers: {}, listFolder, readFile, fetchImpl: web.impl, commit: async () => assert.fail('no probe commit when pages exist') } });
+  assert.equal(r.status, 'ok');
+  assert.equal(r.urlPattern, `${SITE}/{slug}.html`);
+  assert.deepEqual(r.testedFiles, ['pseo-pages/a.html']);
+});
+
+test('a folder the site does not serve: "not serving" with the folders it does serve (motmultiply)', async () => {
+  const { listFolder, readFile } = repo({
+    'Motm-technologies-landing-page-for-ads/a.html': page('Page A'),
+    'insights/post.html': page('Insight Post'),
+    'scripts/deploy.sh': '#!/bin/sh',
+  });
+  const web = site({ '/insights/post.html': page('Insight Post') });
+  const r = await checkTargetUrls({ target: TARGET('Motm-technologies-landing-page-for-ads'), project: PROJECT, deps: { headers: {}, listFolder, readFile, fetchImpl: web.impl } });
+  assert.equal(r.status, 'not-serving');
+  assert.equal(r.message, NOT_SERVING_MESSAGE);
+  assert.equal(r.message, 'Site is not serving this folder — ask a developer');
+  assert.deepEqual(r.suggestions, [{ folder: 'insights', pattern: `${SITE}/insights/{slug}.html` }]);
+});
+
+test('an empty folder: a tiny noindex probe page is committed, the site rebuilt, the URLs polled until it appears, then the probe deleted', async () => {
+  const { listFolder, readFile } = repo({});
+  const commits = [];
+  let rebuilt = 0;
+  let polls = 0;
+  let probe;
+  const fetchImpl = async (url) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith('.html') && path.startsWith('/pseo-pages/')) polls++;
+    if (polls >= 3 && probe && path === `/pseo-pages/${probe.slug}.html`) return { ok: true, status: 200, text: async () => probe.html };
+    return { ok: false, status: 404, text: async () => '' };
+  };
+  const r = await checkTargetUrls({
+    target: TARGET(),
+    project: PROJECT,
+    deps: {
+      headers: {},
+      listFolder,
+      readFile,
+      fetchImpl,
+      sleep: async () => {},
+      intervalMs: 1,
+      waitMs: 60_000,
+      afterCommit: async () => rebuilt++,
+      commit: async (ctx, files, message) => {
+        commits.push({ files, message });
+        if (!files[0].delete) probe = { slug: files[0].path.split('/').pop().replace('.html', ''), html: files[0].content };
+      },
+    },
+  });
+  assert.equal(commits.length, 2, 'the probe page, then its deletion');
+  assert.deepEqual(commits[1], { files: [{ path: commits[0].files[0].path, delete: true }], message: 'pseo: remove URL check page' });
+  assert.equal(r.probeDeleted, true);
+  assert.match(commits[0].files[0].path, /^pseo-pages\/pseo-url-check-[0-9a-f]{12}\.html$/);
+  assert.match(commits[0].files[0].content, /<meta name="robots" content="noindex">/);
+  assert.equal(rebuilt, 1);
+  assert.equal(r.status, 'ok');
+  assert.equal(r.urlPattern, `${SITE}/pseo-pages/{slug}.html`);
+});
+
+test('saving the result: the pattern is stored on the connection and its red pages are re-checked at the new URL', async () => {
+  const saved = [];
+  const updates = [];
+  const rechecked = [];
+  const entries = [
+    { id: 'red', generation_status: 'verification_failed', page_path: '/pseo-pages/how-to-x.html', expected_url: `${SITE}/how-to-x` },
+    { id: 'other-conn', generation_status: 'committed', publish_target_id: 'vps-1', page_path: '/var/www/x.html' },
+    { id: 'live', generation_status: 'live', page_path: '/pseo-pages/y.html' },
+  ];
+  const result = await runUrlCheck({
+    target: TARGET(),
+    project: PROJECT,
+    deps: {
+      check: async () => ({ status: 'ok', urlPattern: `${SITE}/{slug}.html`, folder: 'pseo-pages' }),
+      save: async (id, config) => saved.push({ id, config }),
+      loadEntries: async () => entries,
+      update: async (id, fields) => updates.push({ id, fields }),
+      recheck: async (entry) => (rechecked.push(entry.expected_url), { live: true }),
+    },
+  });
+  assert.deepEqual(saved, [{ id: 't1', config: { owner: 'motm-websites', repo: 'site', urlCheck: { status: 'ok', urlPattern: `${SITE}/{slug}.html`, folder: 'pseo-pages', pagesNowLive: 1 }, urlPattern: `${SITE}/{slug}.html` } }]);
+  assert.deepEqual(updates, [{ id: 'red', fields: { expected_url: `${SITE}/how-to-x.html` } }]);
+  assert.deepEqual(rechecked, [`${SITE}/how-to-x.html`]);
+  assert.equal(result.pagesNowLive, 1);
+});
+
+test('not serving: the old pattern is removed from the connection; nothing is re-checked', async () => {
+  const saved = [];
+  const target = { ...TARGET(), config: { ...TARGET().config, urlPattern: 'https://old/{slug}' } };
+  await runUrlCheck({
+    target,
+    project: PROJECT,
+    deps: { check: async () => ({ status: 'not-serving', message: NOT_SERVING_MESSAGE }), save: async (id, config) => saved.push(config), loadEntries: async () => assert.fail('no re-check') },
+  });
+  assert.equal('urlPattern' in saved[0], false);
+  assert.equal(saved[0].urlCheck.status, 'not-serving');
+});
+
+test('recheckPagesWithPattern only touches this connection\'s red pages', async () => {
+  const target = TARGET('content/pages');
+  const entries = [
+    { id: 'mine', generation_status: 'committed', page_path: '/content/pages/a.html' },
+    { id: 'stamped-mine', generation_status: 'committed', publish_target_id: 't1', page_path: '/elsewhere/b.html' },
+    { id: 'not-mine', generation_status: 'committed', page_path: '/pseo-pages/c.html' },
+  ];
+  const urls = [];
+  await recheckPagesWithPattern({ entries, target, pattern: `${SITE}/guides/{slug}`, update: async () => {}, recheck: async (e) => (urls.push(e.expected_url), { live: false }) });
+  assert.deepEqual(urls, [`${SITE}/guides/a`, `${SITE}/guides/b`]);
+});
+
+// ---- the saved pattern is used everywhere ----
+
+test('publishing uses the saved pattern for the page URL, canonical tag and manifest path', () => {
+  const content = { meta: { title: 'How To X' }, sections: [{ heading: 'H', bodyHtml: '<p>x</p>' }], faq: [] };
+  const withPattern = renderStaticPageFile({ project: PROJECT, entry: { keyword: 'how to x' }, content, siteProfile: null, output: DEFAULT_STATIC_OUTPUT, urlPattern: `${SITE}/{slug}.html` });
+  assert.equal(withPattern.url, `${SITE}/how-to-x.html`);
+  assert.equal(withPattern.publicPath, '/how-to-x.html');
+  assert.equal(withPattern.filePath, 'pseo-pages/how-to-x.html', 'the repo path is unchanged');
+  assert.match(withPattern.html, /<link rel="canonical" href="https:\/\/motmultiply\.com\/how-to-x\.html" \/>/);
+  const without = renderStaticPageFile({ project: PROJECT, entry: { keyword: 'how to x' }, content, siteProfile: null, output: resolvePseoOutputFolder({ pseoOutputFolder: 'Motm-x' }) });
+  assert.equal(without.url, `${SITE}/how-to-x`, 'unchecked connection: the old guess, as before');
+});
+
+test('the live re-check and the connection choice recognise the saved pattern', () => {
+  const target = { ...TARGET('Motm-x'), config: { ...TARGET('Motm-x').config, urlPattern: `${SITE}/{slug}.html` } };
+  assert.equal(deriveStaticPageUrl({ sourceUrl: SITE, target, entry: { keyword: 'how to x' } }), `${SITE}/how-to-x.html`);
+  assert.equal(publishedTargetFor({ expected_url: `${SITE}/how-to-x.html` }, [target]), target);
+});
+
+test('a not-serving connection: committed pages say so at once (no rebuild, no 8-minute wait)', async () => {
+  const target = { id: 't1', method: 'github', config: { owner: 'o', repo: 'r', urlCheck: { status: 'not-serving', folder: 'Motm-x', suggestions: [{ folder: 'insights', pattern: 'p' }] } } };
+  const fields = notServingFields(target, `${SITE}/a`, new Date('2026-11-27T00:00:00Z'));
+  assert.deepEqual(fields, {
+    generation_status: 'committed',
+    generation_error: 'Not deployed: Site is not serving this folder — ask a developer (Motm-x/ in o/r is not served by the site; folders it does serve: insights/)',
+    expected_url: `${SITE}/a`,
+    publish_attempted_at: '2026-11-27T00:00:00.000Z',
+  });
+  const updates = [];
+  let rebuilds = 0;
+  let checks = 0;
+  await republishStaticPagesToGithub({
+    project: PROJECT,
+    sourceTarget: target,
+    pages: [{ id: 'e1', keyword: 'a', generated_content: { sections: [] } }],
+    siteProfile: null,
+    deps: {
+      resolveContactDestination: async () => ({ verified: false }),
+      publishStaticBatchToGithub: async () => [{ entryId: 'e1', ok: true, filePath: '/Motm-x/a.html', url: `${SITE}/a` }],
+      resolveSourceDeployPath: async () => assert.fail('no rebuild'),
+      publishPlan: () => ({ afterCommit: async () => rebuilds++ }),
+      verifyPageLive: async () => (checks++, { live: false }),
+      updateEntryFields: async (id, f) => (updates.push(f), { error: null }),
+    },
+  });
+  assert.equal(rebuilds + checks, 0);
+  assert.match(updates[0].generation_error, /^Not deployed: Site is not serving this folder — ask a developer/);
+  assert.equal(updates[0].publish_target_id, 't1');
+});
+
+test('probe page: if deleting it fails, the check still succeeds and reports the file left in the repo', async () => {
+  const { listFolder, readFile } = repo({});
+  let probe;
+  const fetchImpl = async (url) => (probe && new URL(url).pathname === `/pseo-pages/${probe.slug}.html` ? { ok: true, status: 200, text: async () => probe.html } : { ok: false, status: 404, text: async () => '' });
+  const r = await checkTargetUrls({
+    target: TARGET(),
+    project: PROJECT,
+    deps: {
+      headers: {},
+      listFolder,
+      readFile,
+      fetchImpl,
+      sleep: async () => {},
+      commit: async (ctx, files) => {
+        if (files[0].delete) throw new Error('HTTP 403');
+        probe = { slug: files[0].path.split('/').pop().replace('.html', ''), html: files[0].content };
+      },
+    },
+  });
+  assert.equal(r.status, 'ok');
+  assert.match(r.probeLeftInRepo, /^pseo-pages\/pseo-url-check-[0-9a-f]{12}\.html$/);
+});
+
+test('on a publish (allowProbe false) an empty folder is never probed and nothing is saved', async () => {
+  const { listFolder, readFile } = repo({});
+  const r = await checkTargetUrls({ target: TARGET(), project: PROJECT, allowProbe: false, deps: { headers: {}, listFolder, readFile, commit: async () => assert.fail('no probe on publish') } });
+  assert.equal(r.status, 'unchecked');
+  const saved = [];
+  const run = await runUrlCheck({ target: TARGET(), project: PROJECT, allowProbe: false, deps: { check: async (args) => (assert.equal(args.allowProbe, false), r), save: async (...a) => saved.push(a) } });
+  assert.equal(run.config, null);
+  assert.equal(saved.length, 0, 'checked again once the folder has pages');
+});
+
+test('check all connections: one at a time, projects with an active run skipped, each result summarised', async () => {
+  const order = [];
+  const items = [
+    { project: { id: 'p1', source_url: 'https://a.example' }, target: { id: 't1' } },
+    { project: { id: 'p2', source_url: 'https://b.example' }, target: { id: 't2' } },
+    { project: { id: 'p3', source_url: 'https://c.example' }, target: { id: 't3' } },
+    { project: { id: 'p4', source_url: 'https://d.example' }, target: { id: 't4' } },
+  ];
+  const results = {
+    t1: { status: 'ok', urlPattern: 'https://a.example/{slug}.html', pagesNowLive: 3 },
+    t3: { status: 'not-serving', message: NOT_SERVING_MESSAGE, folder: 'Motm-x', suggestions: [{ folder: 'insights' }] },
+    t4: { status: 'error', message: 'URL check failed: HTTP 401' },
+  };
+  const report = await checkAllConnections({
+    items,
+    deps: { isRunActive: (id) => id === 'p2', run: async ({ target }) => (order.push(target.id), results[target.id]) },
+  });
+  assert.deepEqual(order, ['t1', 't3', 't4']);
+  assert.deepEqual(report.map((r) => [r.projectId, r.status, r.detail]), [
+    ['p1', 'done', 'pages served at https://a.example/{slug}.html; 3 page(s) now live'],
+    ['p2', 'skipped', 'a generation run is active'],
+    ['p3', 'done', 'Site is not serving this folder — ask a developer (Motm-x/); folders it serves: insights/'],
+    ['p4', 'failed', 'URL check failed: HTTP 401'],
+  ]);
+});
+
+test('first publish: a GitHub connection with no saved URL check is checked first (existing pages only, no probe); a checked one is not', async () => {
+  const github = { id: 'gh', method: 'github', config: { owner: 'o', repo: 'r' }, encrypted_credentials: 'enc' };
+  const calls = [];
+  const run = async (args) => (calls.push(args), { status: 'ok', urlPattern: `${SITE}/{slug}.html`, config: { ...args.target.config, urlPattern: `${SITE}/{slug}.html`, urlCheck: { status: 'ok' } } });
+  const publish = (target) =>
+    publishViaConnectedTargets({ project: PROJECT, entry: { id: 'e1' }, content: { sections: [] }, blueprint: null, siteProfile: { siteShell: { hash: 'h' } }, logTag: '[t]', deps: { getVerifiedPublishTargets: async () => [target], runUrlCheck: run, resolveSourceDeployPath: async () => { throw new Error('stop here'); } } }).catch((err) => assert.equal(err.message, 'stop here'));
+  await publish(github);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].allowProbe, false);
+  assert.equal(calls[0].target, github);
+  await publish({ ...github, config: { ...github.config, urlCheck: { status: 'ok' } } });
+  assert.equal(calls.length, 1, 'already checked: not checked again on every publish');
+});

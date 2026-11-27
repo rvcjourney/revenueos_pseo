@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { PanelsTopLeft } from 'lucide-react';
-import { startCaptureAllShells, fetchCaptureAllShells, retryFailedShellPages } from '../../api.js';
+import { startCaptureAllShells, fetchCaptureAllShells, retryFailedShellPages, checkAllPageUrls } from '../../api.js';
 import Card from '../ui/Card.jsx';
 import Button from '../ui/Button.jsx';
 import Alert from '../ui/Alert.jsx';
@@ -13,6 +13,7 @@ const STATUS_TEXT = {
 };
 
 function rowText(row, kind) {
+  if (kind === 'urls') return `${row.status === 'done' ? 'Checked' : STATUS_TEXT[row.status] || row.status}${row.detail ? `: ${row.detail}` : ''}`;
   if (row.status !== 'done') return `${STATUS_TEXT[row.status] || row.status}${row.detail ? `: ${row.detail}` : ''}`;
   const pages = `${row.rerendered ?? 0}/${row.pages ?? 0} page(s) re-rendered${row.failed ? `, ${row.failed} failed` : ''}${row.skipped ? `, ${row.skipped} skipped` : ''}`;
   return kind === 'retry' ? pages : `Captured · ${pages}`;
@@ -59,7 +60,8 @@ export default function ShellAdminSection() {
       <p className="text-xs text-gray-500 leading-relaxed mb-3">
         Captures each website&apos;s header, footer and styles for every project that publishes static pages (GitHub static, GitHub output folder, VPS upload), then
         re-publishes their published static pages from saved content. &quot;Retry failed pages&quot; re-publishes every published page not yet on its site&apos;s
-        current header & footer. One site at a time; projects with a running batch are skipped. No AI, no credits.
+        current header & footer. &quot;Check page URLs&quot; finds which web address serves each GitHub connection&apos;s pages (or flags a
+        folder the site doesn&apos;t serve) and re-checks their pages. One site at a time; projects with a running batch are skipped. No AI, no credits.
       </p>
       <div className="flex flex-wrap gap-2">
         <Button onClick={() => run(startCaptureAllShells)} loading={job?.running} disabled={job?.running}>
@@ -68,6 +70,11 @@ export default function ShellAdminSection() {
         {!job?.running && (
           <Button variant="secondary" onClick={() => run(retryFailedShellPages)}>
             Retry failed pages
+          </Button>
+        )}
+        {!job?.running && (
+          <Button variant="secondary" onClick={() => run(checkAllPageUrls)}>
+            Check page URLs for all connections
           </Button>
         )}
       </div>

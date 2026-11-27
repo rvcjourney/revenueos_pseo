@@ -393,7 +393,7 @@ export async function publishToGithubTarget({ target, project, entry, content, b
   // smart routing and the Next.js hand-off below are never consulted for it.
   if (explicitOutput) {
     console.log(`${LOG} explicit pseoOutputFolder "${explicitOutput.repoDir}" — skipping automatic destination selection`);
-    return publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output: explicitOutput, LOG });
+    return publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output: explicitOutput, urlPattern: target.config?.urlPattern, LOG });
   }
 
   try {
@@ -416,7 +416,7 @@ export async function publishToGithubTarget({ target, project, entry, content, b
     return nextResult;
   }
 
-  return publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output: DEFAULT_STATIC_OUTPUT, LOG });
+  return publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output: DEFAULT_STATIC_OUTPUT, urlPattern: target.config?.urlPattern, LOG });
 }
 
 // One static page, rendered the way publishStaticToFolder() publishes it:
@@ -426,15 +426,18 @@ export async function publishToGithubTarget({ target, project, entry, content, b
 // never drifts from the URL the page is verified at. Stored site shell CSS is
 // linked from <folder>/_shell/ (committed with the page); a set output folder
 // is copied to the site in a site-specific way, so there it's inlined.
-export function renderStaticPageFile({ project, entry, content, siteProfile, output }) {
+// `urlPattern` (the connection's checked public URL, urlProbe.js) wins over
+// the folder-based guess for the page URL, canonical tag and live check.
+export function renderStaticPageFile({ project, entry, content, siteProfile, output, urlPattern = null }) {
   const preTitle = content?.meta?.title || entry?.keyword || 'Untitled Page';
   const preSlug = slugifyForFile(entry?.keyword || preTitle);
-  const canonicalUrl = deriveExpectedLiveUrl(project?.source_url, output.publicPathFor(preSlug));
+  const canonicalUrl = urlPattern ? urlPattern.replace('{slug}', preSlug) : deriveExpectedLiveUrl(project?.source_url, output.publicPathFor(preSlug));
   const shell = siteProfile?.siteShell || null;
   const shellCssHref = shell && !output.explicit ? (name) => `/${output.repoDir}/_shell/${name}` : null;
   const { html, fileSlug, title } = renderStaticHtmlPage({ content, entry, companyName: project?.company_name, siteProfile, canonicalUrl, shellCssHref });
-  const publicPath = output.publicPathFor(fileSlug);
-  return { fileSlug, filePath: output.fileFor(fileSlug), html, title, keyword: entry?.keyword || null, publicPath, url: output.explicit ? deriveExpectedLiveUrl(project?.source_url, publicPath) : null };
+  const url = urlPattern ? urlPattern.replace('{slug}', fileSlug) : output.explicit ? deriveExpectedLiveUrl(project?.source_url, output.publicPathFor(fileSlug)) : null;
+  const publicPath = url ? new URL(url).pathname : output.publicPathFor(fileSlug);
+  return { fileSlug, filePath: output.fileFor(fileSlug), html, title, keyword: entry?.keyword || null, publicPath, url };
 }
 
 // The files for one commit of static pages, as commitFilesToRepo()'s function
@@ -476,7 +479,7 @@ export async function publishStaticBatchToGithub({ target, project, items, siteP
 
   const results = [];
   for (let i = 0; i < items.length; i += groupSize) {
-    const group = items.slice(i, i + groupSize).map((item) => ({ item, page: renderStaticPageFile({ project, entry: item.entry, content: item.content, siteProfile, output }) }));
+    const group = items.slice(i, i + groupSize).map((item) => ({ item, page: renderStaticPageFile({ project, entry: item.entry, content: item.content, siteProfile, output, urlPattern: target.config?.urlPattern }) }));
     const message = `pseo: re-publish ${group.length} page(s)`;
     try {
       const commitSha = await commit(owner, repo, branch, staticCommitFiles({ owner, repo, headers, output, pages: group.map((g) => g.page), siteProfile }), message, headers);
@@ -493,9 +496,9 @@ export async function publishStaticBatchToGithub({ target, project, items, siteP
 // Renders the static HTML page and commits it plus the updated manifest into
 // `output` (DEFAULT_STATIC_OUTPUT for the automatic fallback, or the
 // resolvePseoOutputFolder() result for an explicit folder) in one commit.
-async function publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output, LOG }) {
+async function publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output, urlPattern = null, LOG }) {
   // Rendering (siteProfile chrome/shell, canonical URL): renderStaticPageFile().
-  const page = renderStaticPageFile({ project, entry, content, siteProfile, output });
+  const page = renderStaticPageFile({ project, entry, content, siteProfile, output, urlPattern });
   const { fileSlug, filePath } = page;
 
   console.log(`${LOG} publishing — repo=${owner}/${repo} branch=${branch} file=${filePath}`);
@@ -548,6 +551,7 @@ async function publishStaticToFolder({ owner, repo, branch, headers, project, en
       liveUrl: null,
       commitSha,
       filePath: `/${filePath}`,
+      ...(page.url ? { url: page.url } : {}), // only once the connection's URL was checked (urlPattern)
       repo: `${owner}/${repo}`,
       message:
         'Committed to GitHub. If this repository is connected to a CI/CD host (Vercel, Netlify, GitHub Pages, etc.), it may deploy automatically — deployment itself was not verified by this app.',
@@ -558,8 +562,7 @@ async function publishStaticToFolder({ owner, repo, branch, headers, project, en
   // page_path, used directly by delete) while `url` is the extensionless
   // public URL — resolveExpectedLiveUrl() prefers `url`, so live
   // verification checks the extensionless URL, never the .html file.
-  const publicPath = output.publicPathFor(fileSlug);
-  const url = deriveExpectedLiveUrl(project?.source_url, publicPath);
+  const { publicPath, url } = page;
   return {
     ok: true,
     committed: true,

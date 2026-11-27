@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { GitBranch, Rocket, CheckCircle2, XCircle, Trash2 } from 'lucide-react';
-import { fetchPublishTargets, savePublishTarget, deletePublishTarget } from '../api.js';
+import { fetchPublishTargets, savePublishTarget, deletePublishTarget, checkPublishTargetUrl } from '../api.js';
 import Card from './ui/Card.jsx';
 import Field from './ui/Field.jsx';
 import Button from './ui/Button.jsx';
@@ -48,7 +48,39 @@ function targetSummary(target) {
   return target.method;
 }
 
-function ConnectedRow({ target, disconnecting, confirming, onStartDisconnect, onCancelDisconnect, onDisconnect, rowError }) {
+// GitHub connections: which public URL serves the committed pages (checked by
+// the server against real pages, urlProbe.js), or why none does.
+function UrlCheck({ target, checking, onCheck }) {
+  if (target.method !== 'github') return null;
+  const check = target.config?.urlCheck;
+  return (
+    <div className="mt-2 text-xs">
+      {check?.status === 'ok' && (
+        <p className="text-gray-600 break-words">
+          Pages are served at <span className="font-mono">{target.config.urlPattern}</span>
+        </p>
+      )}
+      {check?.status === 'not-serving' && (
+        <div className="text-danger">
+          <p className="font-medium">{check.message}</p>
+          <p className="text-gray-600 mt-0.5 break-words">
+            {check.folder}/ is not served at any of: {(check.tried || []).map((t) => t.url).slice(0, 4).join(', ')}
+          </p>
+          {check.suggestions?.length > 0 && (
+            <p className="text-gray-600 mt-0.5 break-words">Folders this site does serve: {check.suggestions.map((sug) => `${sug.folder}/ (${sug.pattern})`).join(', ')}</p>
+          )}
+        </div>
+      )}
+      {check?.status === 'error' && <p className="text-amber-700">{check.message}</p>}
+      {!check && <p className="text-gray-500">Page URL not checked yet.</p>}
+      <button type="button" onClick={onCheck} disabled={checking} className="mt-1 text-accent font-medium hover:underline disabled:opacity-50">
+        {checking ? 'Checking… (up to a few minutes)' : 'Check page URL'}
+      </button>
+    </div>
+  );
+}
+
+function ConnectedRow({ target, disconnecting, confirming, onStartDisconnect, onCancelDisconnect, onDisconnect, rowError, checkingUrl, onCheckUrl }) {
   return (
     <div className="rounded-xl border border-gray-200 bg-gray-50/60 px-3.5 py-3">
       <div className="flex items-center gap-3 flex-wrap">
@@ -70,6 +102,7 @@ function ConnectedRow({ target, disconnecting, confirming, onStartDisconnect, on
           </span>
         )}
       </div>
+      <UrlCheck target={target} checking={checkingUrl} onCheck={onCheckUrl} />
       {rowError && <p className="text-xs text-danger mt-1.5">{rowError}</p>}
     </div>
   );
@@ -97,6 +130,7 @@ export default function PublishTargetsSection({ projectId }) {
   const [disconnectingId, setDisconnectingId] = useState(null);
   const [confirmDisconnectId, setConfirmDisconnectId] = useState(null);
   const [rowErrors, setRowErrors] = useState({});
+  const [checkingUrlId, setCheckingUrlId] = useState(null);
 
   useEffect(() => {
     fetchPublishTargets(projectId)
@@ -171,8 +205,31 @@ export default function PublishTargetsSection({ projectId }) {
     }
   }
 
+  // Starts the server's URL check, then polls until its result arrives.
+  async function handleCheckUrl(target) {
+    setCheckingUrlId(target.id);
+    setRowErrors((prev) => ({ ...prev, [target.id]: '' }));
+    try {
+      await checkPublishTargetUrl(target.id);
+      const before = target.config?.urlCheck?.checkedAt || null;
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 10000));
+        const fresh = await fetchPublishTargets(projectId);
+        setTargets(fresh);
+        const now = fresh.find((t) => t.id === target.id)?.config?.urlCheck?.checkedAt || null;
+        if (now && now !== before) break;
+      }
+    } catch (err) {
+      setRowErrors((prev) => ({ ...prev, [target.id]: err.message }));
+    } finally {
+      setCheckingUrlId(null);
+    }
+  }
+
   function connectedRowProps(target) {
     return {
+      checkingUrl: checkingUrlId === target.id,
+      onCheckUrl: () => handleCheckUrl(target),
       target,
       disconnecting: disconnectingId === target.id,
       confirming: confirmDisconnectId === target.id,
