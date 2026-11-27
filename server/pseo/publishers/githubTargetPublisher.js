@@ -419,76 +419,88 @@ export async function publishToGithubTarget({ target, project, entry, content, b
   return publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output: DEFAULT_STATIC_OUTPUT, LOG });
 }
 
+// One static page, rendered the way publishStaticToFolder() publishes it:
+// { fileSlug, filePath, html, title, keyword, publicPath, url }.
+// Canonical URL: same slug renderStaticHtmlPage() uses (slugifyForFile()) and
+// the same host+path the live check uses (deriveExpectedLiveUrl()), so the tag
+// never drifts from the URL the page is verified at. Stored site shell CSS is
+// linked from <folder>/_shell/ (committed with the page); a set output folder
+// is copied to the site in a site-specific way, so there it's inlined.
+export function renderStaticPageFile({ project, entry, content, siteProfile, output }) {
+  const preTitle = content?.meta?.title || entry?.keyword || 'Untitled Page';
+  const preSlug = slugifyForFile(entry?.keyword || preTitle);
+  const canonicalUrl = deriveExpectedLiveUrl(project?.source_url, output.publicPathFor(preSlug));
+  const shell = siteProfile?.siteShell || null;
+  const shellCssHref = shell && !output.explicit ? (name) => `/${output.repoDir}/_shell/${name}` : null;
+  const { html, fileSlug, title } = renderStaticHtmlPage({ content, entry, companyName: project?.company_name, siteProfile, canonicalUrl, shellCssHref });
+  const publicPath = output.publicPathFor(fileSlug);
+  return { fileSlug, filePath: output.fileFor(fileSlug), html, title, keyword: entry?.keyword || null, publicPath, url: output.explicit ? deriveExpectedLiveUrl(project?.source_url, publicPath) : null };
+}
+
+// The files for one commit of static pages, as commitFilesToRepo()'s function
+// form: the manifest is read at the head being committed on (every retry
+// re-reads it), so a page published meanwhile is never dropped from it.
+// Re-publishing a page replaces its manifest row instead of duplicating it.
+export function staticCommitFiles({ owner, repo, headers, output, pages, siteProfile }) {
+  const shell = siteProfile?.siteShell || null;
+  const shellFiles = shell && !output.explicit ? shellCssFiles(shell, output.repoDir).map(({ path, content }) => ({ path, content })) : [];
+  return async ({ headSha }) => {
+    let manifest = [];
+    try {
+      manifest = JSON.parse(await fetchFileText(owner, repo, headSha, output.manifestPath, headers));
+      if (!Array.isArray(manifest)) manifest = [];
+    } catch {
+      manifest = []; // no manifest yet, or unreadable: this file is owned by this pipeline
+    }
+    const nowIso = new Date().toISOString();
+    const slugs = new Set(pages.map((p) => p.fileSlug));
+    const rows = pages.map((p) => ({ slug: p.fileSlug, path: p.publicPath, title: p.title, keyword: p.keyword, publishedAt: nowIso }));
+    manifest = [...rows, ...manifest.filter((m) => !slugs.has(m.slug))];
+    return [...pages.map((p) => ({ path: p.filePath, content: p.html })), { path: output.manifestPath, content: JSON.stringify(manifest, null, 2) }, ...shellFiles];
+  };
+}
+
+// Re-publishes many static pages to one repo in a few commits (groups of
+// `groupSize`) instead of one commit per page: used by the site-shell
+// re-render. Same files, paths and manifest as publishStaticToFolder().
+// Returns one result per item: { entryId, ok, commitSha, filePath, url, error }.
+export const STATIC_BATCH_SIZE = 25;
+export async function publishStaticBatchToGithub({ target, project, items, siteProfile, groupSize = STATIC_BATCH_SIZE, deps = {} }) {
+  const LOG = '[pseo:publish:github-target:batch]';
+  const { owner, repo, branch: configBranch } = target.config || {};
+  const branch = configBranch || 'main';
+  if (!owner || !repo) throw new Error('[github-target] publish target is missing owner/repo configuration');
+  const headers = targetHeaders(decryptCredential(target.encrypted_credentials));
+  const output = resolvePseoOutputFolder(target.config) || DEFAULT_STATIC_OUTPUT;
+  const commit = deps.commitFilesToRepo || commitFilesToRepo;
+
+  const results = [];
+  for (let i = 0; i < items.length; i += groupSize) {
+    const group = items.slice(i, i + groupSize).map((item) => ({ item, page: renderStaticPageFile({ project, entry: item.entry, content: item.content, siteProfile, output }) }));
+    const message = `pseo: re-publish ${group.length} page(s)`;
+    try {
+      const commitSha = await commit(owner, repo, branch, staticCommitFiles({ owner, repo, headers, output, pages: group.map((g) => g.page), siteProfile }), message, headers);
+      console.log(`${LOG} ${owner}/${repo}@${branch}: ${group.length} page(s) in commit ${commitSha.slice(0, 7)}`);
+      for (const { item, page } of group) results.push({ entryId: item.entry.id, ok: true, commitSha, filePath: `/${page.filePath}`, url: page.url });
+    } catch (err) {
+      console.error(`${LOG} ${owner}/${repo}@${branch}: commit of ${group.length} page(s) failed — ${err.message}`);
+      for (const { item } of group) results.push({ entryId: item.entry.id, ok: false, error: `[commit] ${err.message}` });
+    }
+  }
+  return results;
+}
+
 // Renders the static HTML page and commits it plus the updated manifest into
 // `output` (DEFAULT_STATIC_OUTPUT for the automatic fallback, or the
 // resolvePseoOutputFolder() result for an explicit folder) in one commit.
 async function publishStaticToFolder({ owner, repo, branch, headers, project, entry, content, siteProfile, output, LOG }) {
-  // FIX (siteProfile propagation): this call used to omit siteProfile
-  // entirely, so usableExternalChrome() (staticPageRenderer.js) always saw
-  // undefined and the chrome-wrapped rendering mode — header/nav/footer/
-  // stylesheet/accent-color matching the connected site's own real design —
-  // was structurally unreachable for every static-fallback publish, even
-  // when a real externalChrome had already been captured for this project.
-  // siteProfile is now forwarded from publishToGithubTarget()'s own
-  // parameter (threaded all the way from getContentForEntry(), unchanged by
-  // this fix); renderStaticHtmlPage() itself is untouched — it already
-  // handled an optional siteProfile correctly, it just never received one.
-  //
-  // Canonical URL — pre-computed here, BEFORE the render call, using the
-  // exact same slug-derivation renderStaticHtmlPage() uses internally
-  // (slugifyForFile(), the same pure exported helper, not a second
-  // reimplementation) and the exact same host+path construction the
-  // live-check already uses (deriveExpectedLiveUrl(), liveCheck.js) — so the
-  // canonical tag can never drift from the URL this same publish will
-  // actually be verified live at moments later. Requires project.source_url
-  // (the external site's own real domain); silently omitted (canonicalUrl
-  // stays null, renderStaticHtmlPage() already treats that as "no tag") for
-  // an internal LPB project or one with no source_url recorded, since there
-  // is no other real, non-invented domain to point a canonical tag at.
-  const preTitle = content?.meta?.title || entry?.keyword || 'Untitled Page';
-  const preSlug = slugifyForFile(entry?.keyword || preTitle);
-  const canonicalUrl = deriveExpectedLiveUrl(project?.source_url, output.publicPathFor(preSlug));
-
-  // Stored site shell CSS is committed next to the pages (<folder>/_shell/)
-  // and linked from there. A set output folder is copied to the site in a
-  // site-specific way (only the page's own URL is known), so there it's inlined.
-  const shell = siteProfile?.siteShell || null;
-  const shellCssHref = shell && !output.explicit ? (name) => `/${output.repoDir}/_shell/${name}` : null;
-  const { html, fileSlug, title } = renderStaticHtmlPage({ content, entry, companyName: project?.company_name, siteProfile, canonicalUrl, shellCssHref });
-  const filePath = output.fileFor(fileSlug);
+  // Rendering (siteProfile chrome/shell, canonical URL): renderStaticPageFile().
+  const page = renderStaticPageFile({ project, entry, content, siteProfile, output });
+  const { fileSlug, filePath } = page;
 
   console.log(`${LOG} publishing — repo=${owner}/${repo} branch=${branch} file=${filePath}`);
 
-  let manifest = [];
-  try {
-    const existingManifestText = await fetchFileText(owner, repo, branch, output.manifestPath, headers);
-    manifest = JSON.parse(existingManifestText);
-    if (!Array.isArray(manifest)) manifest = [];
-  } catch {
-    // No manifest yet (first publish to this repo) or it's unreadable —
-    // starting fresh is safe; nothing is lost since this file is entirely
-    // owned by this pipeline.
-    manifest = [];
-  }
-
-  const nowIso = new Date().toISOString();
-  const entryMeta = {
-    slug: fileSlug,
-    path: output.publicPathFor(fileSlug),
-    title,
-    keyword: entry?.keyword || null,
-    publishedAt: nowIso,
-  };
-  // Idempotent — re-publishing the same entry replaces its manifest row
-  // rather than duplicating it, same convention as this app's own
-  // posts-array injection (publishPage.js's injectPostIntoPostsArray()).
-  manifest = [entryMeta, ...manifest.filter((m) => m.slug !== fileSlug)];
-
-  const files = [
-    { path: filePath, content: html },
-    { path: output.manifestPath, content: JSON.stringify(manifest, null, 2) },
-    ...(shellCssHref ? shellCssFiles(shell, output.repoDir).map(({ path, content: css }) => ({ path, content: css })) : []),
-  ];
+  const files = staticCommitFiles({ owner, repo, headers, output, pages: [page], siteProfile });
   const commitMessage = `pseo: publish "${entry?.keyword || fileSlug}"`;
 
   let commitSha;

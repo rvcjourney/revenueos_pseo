@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { PanelsTopLeft } from 'lucide-react';
-import { startCaptureAllShells, fetchCaptureAllShells } from '../../api.js';
+import { startCaptureAllShells, fetchCaptureAllShells, retryFailedShellPages } from '../../api.js';
 import Card from '../ui/Card.jsx';
 import Button from '../ui/Button.jsx';
 import Alert from '../ui/Alert.jsx';
@@ -12,9 +12,10 @@ const STATUS_TEXT = {
   failed: 'Failed',
 };
 
-function rowText(row) {
-  if (row.status === 'done') return `Captured · ${row.rerendered ?? 0}/${row.pages ?? 0} page(s) re-rendered${row.failed ? `, ${row.failed} failed` : ''}`;
-  return `${STATUS_TEXT[row.status] || row.status}${row.detail ? `: ${row.detail}` : ''}`;
+function rowText(row, kind) {
+  if (row.status !== 'done') return `${STATUS_TEXT[row.status] || row.status}${row.detail ? `: ${row.detail}` : ''}`;
+  const pages = `${row.rerendered ?? 0}/${row.pages ?? 0} page(s) re-rendered${row.failed ? `, ${row.failed} failed` : ''}`;
+  return kind === 'retry' ? pages : `Captured · ${pages}`;
 }
 
 // Admin: capture the header & footer of every static/VPS site, then re-render
@@ -43,10 +44,10 @@ export default function ShellAdminSection() {
     };
   }, [job?.running]);
 
-  async function handleStart() {
+  async function run(start) {
     setError('');
     try {
-      setJob(await startCaptureAllShells());
+      setJob(await start());
     } catch (err) {
       setError(err.message);
     }
@@ -57,11 +58,19 @@ export default function ShellAdminSection() {
       <SectionLabel icon={PanelsTopLeft}>Admin · Headers & footers</SectionLabel>
       <p className="text-xs text-gray-500 leading-relaxed mb-3">
         Captures each website&apos;s header, footer and styles for every project that publishes static pages (GitHub static, GitHub output folder, VPS upload), then
-        re-publishes their published static pages from saved content. One site at a time; projects with a running batch are skipped. No AI, no credits.
+        re-publishes their published static pages from saved content. &quot;Retry failed pages&quot; re-publishes every published page not yet on its site&apos;s
+        current header & footer. One site at a time; projects with a running batch are skipped. No AI, no credits.
       </p>
-      <Button onClick={handleStart} loading={job?.running} disabled={job?.running}>
-        {job?.running ? 'Capturing…' : 'Capture shells for all projects'}
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={() => run(startCaptureAllShells)} loading={job?.running} disabled={job?.running}>
+          {job?.running ? 'Working…' : 'Capture shells for all projects'}
+        </Button>
+        {!job?.running && (
+          <Button variant="secondary" onClick={() => run(retryFailedShellPages)}>
+            Retry failed pages
+          </Button>
+        )}
+      </div>
       {error && (
         <Alert tone="danger" className="mt-3">
           {error}
@@ -71,7 +80,7 @@ export default function ShellAdminSection() {
         <ul className="mt-3 space-y-1 text-xs text-gray-600">
           {job.report.map((row) => (
             <li key={row.projectId} className="break-words">
-              <span className="font-medium text-gray-800">{row.url}</span> — {rowText(row)}
+              <span className="font-medium text-gray-800">{row.url}</span> — {rowText(row, job.kind)}
             </li>
           ))}
         </ul>

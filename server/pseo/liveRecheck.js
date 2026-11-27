@@ -28,6 +28,7 @@ export async function updateEntryFields(entryId, fields, { logTag = LOG, filter,
     console.warn(`${logTag} column '${missing}' not found (schema.sql migration not applied yet) — saving without it`);
     const { [missing]: _dropped, ...remaining } = rest;
     rest = remaining;
+    if (!Object.keys(rest).length) return { error: null }; // nothing left that this database has
   }
   return { error: new Error('too many missing columns') };
 }

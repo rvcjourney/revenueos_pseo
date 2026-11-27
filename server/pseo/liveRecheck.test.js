@@ -141,3 +141,11 @@ test('older page: the button / job check the worked-out URL and mark it live', a
   assert.equal(r.live, true);
   assert.equal(updates[0].fields.live_url, 'https://example.com/pseo-pages/b2b-leads.html');
 });
+
+test('updateEntryFields: when the only field is a column the database lacks, nothing more is sent and no error', async () => {
+  const sent = [];
+  const db = { from: () => ({ update: (fields) => ({ eq: async () => (sent.push(fields), { error: { code: 'PGRST204', message: "Could not find the 'site_shell_hash' column of 'lpb_pseo_entries' in the schema cache" } }) }) }) };
+  const { error } = await updateEntryFields('e1', { site_shell_hash: 'h' }, { db });
+  assert.equal(error, null);
+  assert.equal(sent.length, 1);
+});

@@ -490,19 +490,21 @@ export function staticPagesToRerender({ entries, deploymentTarget, sourceTarget 
 }
 
 export async function rerenderStaticPages({ pages, publish, logTag = LOG }) {
-  let done = 0;
-  let failed = 0;
+  const failedIds = [];
   for (const entry of pages) {
     try {
       await publish(entry);
-      done++;
     } catch (err) {
-      failed++;
+      failedIds.push(entry.id);
       console.error(`${logTag} re-render failed — entryId=${entry.id}: ${err.message}`);
     }
   }
-  console.log(`${logTag} re-render finished — ${done} page(s) re-published, ${failed} failed`);
-  return { total: pages.length, done, failed };
+  return rerenderSummary(pages.length, failedIds, logTag);
+}
+
+export function rerenderSummary(total, failedIds, logTag = LOG) {
+  console.log(`${logTag} re-render finished — ${total - failedIds.length} page(s) re-published, ${failedIds.length} failed`);
+  return { total, done: total - failedIds.length, failed: failedIds.length, failedIds };
 }
 
 // ---- automatic capture ----
@@ -577,7 +579,54 @@ export async function captureAllShells({ projects, deps, onProgress = () => {} }
       const pages = staticPagesToRerender({ entries: await deps.loadEntries(project), deploymentTarget, sourceTarget });
       row.pages = pages.length;
       const result = pages.length ? await deps.rerender({ ...project, site_shell: captured.shell }, pages) : { done: 0, failed: 0 };
-      Object.assign(row, { status: 'done', rerendered: result.done, failed: result.failed, warnings: captured.shell.warnings });
+      Object.assign(row, { status: 'done', rerendered: result.done, failed: result.failed, failedIds: result.failedIds || [], warnings: captured.shell.warnings });
+    } catch (err) {
+      Object.assign(row, { status: 'failed', detail: err.message });
+    }
+    onProgress(report);
+  }
+  return report;
+}
+
+// ---- which shell each page was published with ----
+
+// The hash to stamp on a page (lpb_pseo_entries.site_shell_hash) when it was
+// just written as a static HTML file wrapped in the stored shell; null when
+// no shell was used (no shell yet, or a React/Next.js/WordPress page).
+export function shellStampFor(siteProfile, publishResult) {
+  const hash = siteProfile?.siteShell?.hash;
+  return hash && /\.html$/i.test(publishResult?.filePath || '') ? hash : null;
+}
+
+// Published static pages not yet on the project's current shell: never
+// stamped (published before shells, or a re-render that failed) or stamped
+// with an older shell. This is "Retry failed pages" — it lives in the
+// database, so it survives restarts.
+export function pagesNotOnCurrentShell({ entries, shellHash, deploymentTarget, sourceTarget }) {
+  if (!shellHash) return [];
+  return staticPagesToRerender({ entries, deploymentTarget, sourceTarget }).filter((e) => e.site_shell_hash !== shellHash);
+}
+
+// Admin "Retry failed pages": for every project with a stored shell, re-render
+// its published static pages that aren't on that shell yet, from saved
+// content (no AI, no credits), one site at a time. Projects with an active run
+// are skipped. deps: { isRunActive(id), loadEntries(project), rerender(project, pages) }
+export async function retryPagesNotOnShell({ projects, deps, onProgress = () => {} }) {
+  const report = [];
+  for (const { project, deploymentTarget, sourceTarget } of projects) {
+    const row = { projectId: project.id, url: project.source_url, status: 'pending' };
+    report.push(row);
+    onProgress(report);
+    if (deps.isRunActive(project.id)) {
+      Object.assign(row, { status: 'skipped', detail: 'a generation run is active' });
+      onProgress(report);
+      continue;
+    }
+    try {
+      const pages = pagesNotOnCurrentShell({ entries: await deps.loadEntries(project), shellHash: project.site_shell?.hash, deploymentTarget, sourceTarget });
+      row.pages = pages.length;
+      const result = pages.length ? await deps.rerender(project, pages) : { done: 0, failed: 0 };
+      Object.assign(row, { status: 'done', rerendered: result.done, failed: result.failed, retry: `${pages.length} page(s) not on the current header & footer` });
     } catch (err) {
       Object.assign(row, { status: 'failed', detail: err.message });
     }

@@ -414,3 +414,9 @@ create table if not exists lpb_site_shell_css (
 );
 -- Server (service role) only, like the credit tables.
 alter table lpb_site_shell_css enable row level security;
+
+-- The stored site shell (lpb_projects.site_shell.hash) a page was last
+-- published with as a static file (server/pseo/siteShell.js). Pages whose
+-- stamp is missing or older than their project's current shell are what the
+-- admin "Retry failed pages" re-renders.
+alter table lpb_pseo_entries add column if not exists site_shell_hash text;
