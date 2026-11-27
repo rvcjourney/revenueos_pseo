@@ -47,6 +47,7 @@ import {
 import { startResumeRun, isAutoRunActive } from './autoRunner.js';
 import { requestStop } from './runCancellation.js';
 import { recheckEntryLive, RECHECK_COLUMNS } from './liveRecheck.js';
+import { runUrlCheck, checkAllConnections } from './urlProbe.js';
 import { planRerender } from './targetChoice.js';
 import { captureSiteShell, saveSiteShell, loadSiteShell, rerenderSummary, staticPagesToRerender, ensureSiteShell, projectUsesShell, captureAllShells, retryPagesNotOnShell } from './siteShell.js';
 import { isCreditAdmin } from '../billing/creditService.js';
@@ -2442,6 +2443,23 @@ export function validatePublishMethod(method) {
 // needed a non-GitHub-specific entry point for an existing project. Same
 // "verify first, only persist a working connection" behavior as every other
 // save path in this file — see saveAndVerifyPublishTarget()'s own comment.
+// Finds which public URL serves a GitHub connection's pages and saves it on
+// the connection (urlProbe.js), then re-checks its red pages with it. Runs in
+// the background (a probe page may need a site deploy).
+function startUrlCheck(target, project) {
+  if (target?.method !== 'github' || !project?.source_url) return false;
+  runUrlCheck({ target, project });
+  return true;
+}
+
+router.post('/publish-targets/:id/check-url', async (req, res) => {
+  const { data: target } = await supabase.from('lpb_pseo_publish_targets').select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
+  if (!target) return res.status(404).json({ error: 'connection not found' });
+  const { data: project } = await supabase.from('lpb_projects').select('id, source_url').eq('id', target.project_id).eq('user_id', req.user.id).maybeSingle();
+  if (!startUrlCheck(target, project)) return res.status(400).json({ error: 'Only GitHub connections of a website project have a page URL to check.' });
+  res.status(202).json({ checking: true });
+});
+
 router.post('/publish-targets', async (req, res) => {
   const { projectId, method, config, token } = req.body || {};
   if (!projectId) return res.status(400).json({ error: 'projectId is required' });
@@ -2451,7 +2469,7 @@ router.post('/publish-targets', async (req, res) => {
 
   const { data: project, error: projectError } = await supabase
     .from('lpb_projects')
-    .select('id')
+    .select('id, source_url')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
     .maybeSingle();
@@ -2459,6 +2477,7 @@ router.post('/publish-targets', async (req, res) => {
 
   const result = await saveAndVerifyPublishTarget({ projectId, userId: req.user.id, method, config: config || {}, token });
   if (!result.ok) return res.status(400).json({ error: result.error });
+  startUrlCheck(result.target, project); // GitHub: find the public URL in the background
   res.json(serializePublishTarget(result.target));
 });
 
@@ -2844,6 +2863,7 @@ router.post('/analyze-and-run', async (req, res) => {
   // for the safety of never persisting a credential that wasn't actually
   // confirmed against the row it's about to be attached to. ---
   const saveResult = await saveAndVerifyPublishTarget({ projectId: project.id, userId: req.user.id, method, config: config || {}, token });
+  if (saveResult.ok) startUrlCheck(saveResult.target, project); // GitHub: find the public URL in the background
   if (!saveResult.ok) {
     console.error(`[pseo:analyze-and-run] publish target save failed after project creation — projectId=${project.id}:`, saveResult.error);
     return res.status(400).json({
@@ -3607,6 +3627,35 @@ router.post('/admin/site-shells/retry-failed', async (req, res) => {
       captureAllJob.running = false;
     });
   res.json({ ...captureAllJob, projects: queue.length });
+});
+
+// Admin: check which public URL serves each GitHub connection's pages
+// (urlProbe.js), one connection at a time, skipping projects with an active
+// run. Shares the background job (and its progress report) with the
+// header & footer actions above.
+router.post('/admin/site-shells/check-urls', async (req, res) => {
+  if (!isCreditAdmin(req.user)) return res.status(403).json({ error: 'Admins only.' });
+  if (captureAllJob.running) return res.status(409).json({ error: 'Already running.', ...captureAllJob });
+  const [{ data: projects, error }, { data: targets, error: targetsError }] = await Promise.all([
+    supabase.from('lpb_projects').select('id, source_url').not('source_url', 'is', null),
+    supabase.from('lpb_pseo_publish_targets').select('*').eq('status', 'verified').eq('method', 'github'),
+  ]);
+  if (error || targetsError) return res.status(500).json({ error: (error || targetsError).message });
+  const byId = new Map((projects || []).map((p) => [p.id, p]));
+  const items = (targets || []).filter((t) => byId.has(t.project_id)).map((target) => ({ target, project: byId.get(target.project_id) }));
+  captureAllJob = { running: true, startedAt: new Date().toISOString(), kind: 'urls', report: [] };
+  checkAllConnections({
+    items,
+    onProgress: (report) => {
+      captureAllJob.report = report;
+    },
+    deps: { isRunActive: isAutoRunActive, run: ({ target, project }) => runUrlCheck({ target, project }) },
+  })
+    .catch((err) => console.error('[pseo:url-check:all] failed:', err))
+    .finally(() => {
+      captureAllJob.running = false;
+    });
+  res.json({ ...captureAllJob, connections: items.length });
 });
 
 router.get('/admin/site-shells/capture-all', async (req, res) => {

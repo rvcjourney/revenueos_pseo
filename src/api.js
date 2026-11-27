@@ -170,6 +170,15 @@ export async function retryFailedShellPages() {
   return data;
 }
 
+// Admin: check which public URL serves each GitHub connection's pages, one
+// connection at a time. Returns the job { running, report }.
+export async function checkAllPageUrls() {
+  const res = await fetch(`${API_BASE}/api/pseo/admin/site-shells/check-urls`, { method: 'POST', headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to start the URL checks');
+  return data;
+}
+
 export async function fetchCaptureAllShells() {
   const res = await fetch(`${API_BASE}/api/pseo/admin/site-shells/capture-all`, { headers: await authHeaders() });
   const data = await res.json();
@@ -212,6 +221,15 @@ export async function savePublishTarget({ projectId, method, config, token }) {
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to connect');
+  return data;
+}
+
+// Starts the server's check of which public URL serves a GitHub connection's
+// pages; the result lands on the connection (config.urlCheck / urlPattern).
+export async function checkPublishTargetUrl(id) {
+  const res = await fetch(`${API_BASE}/api/pseo/publish-targets/${encodeURIComponent(id)}/check-url`, { method: 'POST', headers: await authHeaders() });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to start the URL check');
   return data;
 }
 

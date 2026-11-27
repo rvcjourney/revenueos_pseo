@@ -2,6 +2,7 @@ import * as cheerio from 'cheerio';
 import { generateText } from '../lib/aiProvider.js';
 import { htmlHasNonLatinScript, toInternationalNumbers } from '../lib/englishText.js';
 import { computeCeiling } from './wordCountTarget.js';
+import { extractClaims } from './seoValidation.js';
 
 const LOG = '[pseo:content-writer]';
 const MAX_TOKENS = 4000; // one section/FAQ-answer/answer-first block per call — plenty of headroom
@@ -105,6 +106,23 @@ const NO_EM_DASH_INSTRUCTION =
 // (and so retries) any response with non-Latin script other than words that
 // appear exactly in the company data, and converts any lakh/crore figure to
 // international format.
+// The only figures a page may contain: those in the company data and the
+// verified stats (the same claim shapes seoValidation.js checks: amounts,
+// prices, percentages, counts, "N years", "since YYYY").
+const MAX_ALLOWED_NUMBERS = 40;
+export function allowedNumbers(companyData, stats) {
+  const fromCompany = extractClaims(String(companyData || '').replace(/<[^>]+>/g, ' '));
+  const fromStats = (Array.isArray(stats) ? stats : []).map((s) => s?.displayValue || s?.value).filter(Boolean);
+  return [...new Set([...fromStats, ...fromCompany])].slice(0, MAX_ALLOWED_NUMBERS);
+}
+export function numbersRule(companyData, stats) {
+  const allowed = allowedNumbers(companyData, stats);
+  const list = allowed.length
+    ? `The only figures you may use are these, exactly as written: ${allowed.join('; ')}.`
+    : 'There are no figures you may use.';
+  return `${list} Do not invent, estimate or round any other amount, price, percentage, count or number of years (no made-up examples like "₹50 million" or "$18"); if a figure would help and isn't allowed, say it in words without a number.`;
+}
+
 const ENGLISH_INSTRUCTION =
   'Write everything in English only: no Hindi or any other language or script. The only exception is a brand or scheme name copied exactly as it is written in the company data above. Use international number formats (thousand, million, billion, trillion), never lakh or crore.';
 
@@ -487,7 +505,7 @@ const GENERIC_OPENER_EXAMPLES = [
   'Welcome to...',
 ];
 
-function buildDirectAnswerPrompt({ blueprint, companyData, revisionNotes }) {
+function buildDirectAnswerPrompt({ blueprint, companyData, revisionNotes, stats }) {
   return `You are writing the FIRST PARAGRAPH of a web page's normal article body. This is NOT a separate introduction, lead, standfirst, excerpt, or hook — it is the literal opening paragraph of the page's main content, appearing directly under the H1 and before any other section.
 
 The page's H1 (its primary question, which this paragraph must answer): "${blueprint?.metaTitle || blueprint?.primaryKeyword || 'Not specified'}"
@@ -510,7 +528,7 @@ As semantic HTML: one or two <p> tags — no heading tag, no <html>/<body>, no m
 
 If a statistic would strengthen this answer, NEVER invent a specific number or source — use neutral attributive phrasing (e.g. "according to industry research") and insert a literal inline marker in this exact format: [STAT: <describe precisely what statistic is needed here>].
 
-${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
+${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION} ${numbersRule(companyData, stats)}
 
 Output ONLY the HTML.`;
 }
@@ -548,7 +566,7 @@ Do NOT:
 
 As semantic HTML: exactly one or two <p> tags — no heading tag (the "Conclusion" heading itself is rendered separately, not written by you), no <html>/<body>, no markdown code fences, no commentary before/after.
 
-${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
+${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION} ${numbersRule(companyData, stats)}
 
 Output ONLY the HTML.`;
 }
@@ -596,7 +614,7 @@ Rules:
 - ${TABLE_RULE}
 - Write ONLY reader-facing content. NEVER include internal editorial, production, or review instructions in the output — for example, never write anything resembling "before publication, require review by...", "provide this framework as a downloadable checklist", "from the content team", or "the writer/editor should...". If the guidance above mentions a review step, a downloadable asset, or an internal process, either turn it into genuine reader-facing prose (e.g. a real CTA offering to request a resource) or omit it entirely — never restate an internal instruction as if it were content.
 - Do not claim the reader can download a checklist, guide, or resource from this page. No download mechanism exists here — if you want to reference an additional resource, phrase it as something the reader can ASK FOR or REQUEST (tying it to the page's own contact/CTA path), never "download."
-- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
+- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION} ${numbersRule(companyData, stats)}
 - Output ONLY this section's inner HTML — no prose commentary, no code fences, no heading tag.`;
 }
 
@@ -625,7 +643,7 @@ Write a concise, 2-3 sentence answer as semantic HTML (a single <p>, or a short 
 Available internal links (use naturally ONLY if genuinely relevant to this specific answer, as <a href="toPath">anchor text</a> — always a real, "/"-prefixed route path from this list, NEVER a page anchor like "#contact" and never an invented path):
 ${internalLinksBlock}
 
-${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
+${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION} ${numbersRule(companyData, stats)}
 
 Output ONLY the HTML for this answer — no prose commentary, no code fences, no JSON, no restating the question.`;
 }
@@ -974,7 +992,7 @@ Rules:
 - Keep the same voice/tone as the rest of the page; don't restart the topic from scratch unless the instruction asks for that.
 - ${statsRule(stats, 'NEVER invent a specific statistic, percentage, or source/citation — use neutral attributive phrasing (e.g. "according to industry research") plus a literal inline [STAT: <describe precisely what\'s needed>] marker if a real stat is genuinely needed.')} Keep any existing [Sn] markers next to the numbers they belong to.
 - ${TABLE_RULE}
-- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
+- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION} ${numbersRule(companyData, stats)}
 - Output ONLY the revised inner HTML — no prose commentary, no code fences, no heading tag.`;
 }
 
@@ -994,7 +1012,7 @@ Rules:
 - Keep answering the H1 question directly and concisely (roughly ${ANSWER_FIRST_WORD_BUDGET} words, up to 80, unless the instruction explicitly asks for more length). Do not begin with generic introductory language (${GENERIC_OPENER_EXAMPLES.map((e) => `"${e}"`).join(', ')}, or similar) — start with the answer itself.
 - Treat the user's instruction as the primary goal — follow it directly.
 - ${statsRule(stats, "NEVER invent a specific statistic/source — use neutral attributive phrasing plus an inline [STAT: <what's needed>] marker if a real stat is genuinely needed.")}
-- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
+- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION} ${numbersRule(companyData, stats)}
 - Output as semantic HTML: one or two <p> tags. No heading tag, no <html>/<body>, no markdown code fences, no commentary before/after. Output ONLY the HTML.`;
 }
 
@@ -1019,11 +1037,11 @@ Rules:
 - Treat the user's instruction as the primary goal — follow it directly.
 - Keep it concise and snippet/voice-answer friendly, answering the question directly in the first sentence, unless the instruction explicitly asks for more depth.
 - ${statsRule(stats, "NEVER invent a specific statistic/source — use neutral attributive phrasing plus an inline [STAT: <what's needed>] marker if a real stat is genuinely needed.")}
-- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
+- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION} ${numbersRule(companyData, stats)}
 - Output ONLY the revised answer HTML (a <p>, or a short <ul> if genuinely list-like) — no commentary, no code fences, no restating the question.`;
 }
 
-function buildRegenerateCtaPrompt({ existing, instruction, blueprint, companyData }) {
+function buildRegenerateCtaPrompt({ existing, instruction, blueprint, companyData, stats }) {
   return `You are revising the final call-to-action section of an already-written web page for "${blueprint?.primaryKeyword || blueprint?.metaTitle || 'this topic'}", per the user's instruction below.
 
 Company data (never invent facts beyond this — the CTA must tie to the company's ACTUAL offer, never an invented one):
@@ -1039,7 +1057,7 @@ Rules:
 - Treat the user's instruction as the primary goal — follow it directly.
 - The button/link itself and any download-offer text are edited separately elsewhere — do not mention a button label or a download in your output, only the headline and body copy.
 - NEVER invent a specific statistic/source/offer not present in the company data above.
-- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION}
+- ${NO_EM_DASH_INSTRUCTION} ${ENGLISH_INSTRUCTION} ${numbersRule(companyData, stats)}
 - Output EXACTLY two lines, nothing else, in this format:
 HEADLINE: <the revised headline, plain text, no HTML>
 BODY: <the revised body, as a single <p>...</p> HTML string>`;

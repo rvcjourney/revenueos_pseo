@@ -48,6 +48,9 @@ function producedBy(target, entry) {
       // invalid folder config: only the default path can be recognised
     }
     if (pagePath.startsWith(`/${output.repoDir}/`)) return true;
+    // The connection's checked public URL (urlProbe.js).
+    const patternRe = target.config?.urlPattern ? templateRe(target.config.urlPattern) : null;
+    if (patternRe && urls.some((u) => patternRe.test(u))) return true;
     // Default static output's public URL is the repo path itself (/pseo-pages/<slug>.html).
     return !output.explicit && urls.some((u) => {
       try {

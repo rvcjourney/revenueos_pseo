@@ -54,6 +54,7 @@ export function deriveStaticPageUrl({ sourceUrl, target, entry }) {
   if (target?.method !== 'github') return null;
   const slugSource = entry.keyword || entry.generated_content?.meta?.title;
   if (!slugSource) return null;
+  if (target.config?.urlPattern) return target.config.urlPattern.replace('{slug}', slugifyForFile(slugSource)); // checked public URL (urlProbe.js)
   const output = resolvePseoOutputFolder(target.config) || DEFAULT_STATIC_OUTPUT;
   return deriveExpectedLiveUrl(sourceUrl, output.publicPathFor(slugifyForFile(slugSource)));
 }

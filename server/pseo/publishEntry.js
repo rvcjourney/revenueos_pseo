@@ -29,6 +29,8 @@ import { resolveSourceDeployPath, publishPlan } from './deployPath.js';
 import { updateEntryFields } from './liveRecheck.js';
 import { ensureSiteShell, projectUsesShell, shellStampFor } from './siteShell.js';
 import { choosePublishTarget, hasCredentials, isSourceTarget } from './targetChoice.js';
+import { NOT_SERVING_MESSAGE, runUrlCheck } from './urlProbe.js';
+import { autoFixContent } from './contentAutoFix.js';
 
 // Factored out of pseoRoutes.js once a THIRD caller needed it (the scheduler,
 // server/pseo/scheduler.js) alongside POST /publish and POST /publish-batch —
@@ -474,6 +476,14 @@ export function decidePublishVerificationOutcome({ verify, expectedUrl, publishR
   return { live: false, fields: { generation_status: 'committed', generation_error: errMsg, ...recheckFields(expectedUrl, nowIso) } };
 }
 
+// A page committed to a connection whose folder the site doesn't serve.
+export function notServingFields(target, expectedUrl, now = new Date()) {
+  const check = target.config?.urlCheck || {};
+  const served = (check.suggestions || []).map((s) => `${s.folder}/`).join(', ');
+  const detail = `${check.folder || 'this folder'}/ in ${target.config?.owner}/${target.config?.repo} is not served by the site${served ? `; folders it does serve: ${served}` : ''}`;
+  return { generation_status: 'committed', generation_error: `Not deployed: ${NOT_SERVING_MESSAGE} (${detail})`, ...recheckFields(expectedUrl, now.toISOString()) };
+}
+
 // Saved on a published-but-not-live page so liveRecheck.js can check it again.
 function recheckFields(expectedUrl, nowIso) {
   return { expected_url: expectedUrl || null, publish_attempted_at: nowIso };
@@ -551,6 +561,18 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
   if (Object.keys(stamp).length) {
     const { error: stampError } = await updateEntryFields(entry.id, stamp, { logTag });
     if (stampError) console.warn(`${logTag} saving publish_target_id/site_shell_hash failed (harmless):`, stampError);
+  }
+
+  // The connection's URL check (urlProbe.js) found the site doesn't serve its
+  // folder: keep the commit, but say so now instead of rebuilding and waiting
+  // 8 minutes for a URL that can't answer.
+  if (target.method === 'github' && target.config?.urlCheck?.status === 'not-serving') {
+    const expectedUrl = resolveExpectedLiveUrl({ publishResult, targetMethod: target.method, sourceUrl: project?.source_url || null });
+    const fields = notServingFields(target, expectedUrl);
+    const { error: updateError } = await updateEntryFields(entry.id, fields, { logTag });
+    if (updateError) console.error(`${logTag} saving the not-serving result failed:`, updateError);
+    console.warn(`${logTag} ${fields.generation_error} — entryId=${entry.id}`);
+    return { ...publishResult, committed: true, live: false, stopped: false, notServing: true, liveUrl: null, expectedUrl, verify: null };
   }
 
   const sourceUrl = project?.source_url || null;
@@ -748,6 +770,17 @@ export async function publishViaConnectedTargets({ project, entry, content, blue
     }
   }
 
+  // A GitHub connection whose page URL was never checked (urlProbe.js): check
+  // it now against the pages already in its folder (never a probe commit
+  // here), so this publish and its live check use the URL that really works.
+  if (project.source_url && !deploymentTarget && sourceTarget?.method === 'github' && !sourceTarget.config?.urlCheck) {
+    const checked = await (deps.runUrlCheck || runUrlCheck)({ target: sourceTarget, project, allowProbe: false });
+    if (checked?.config) {
+      sourceTarget = { ...sourceTarget, config: checked.config };
+      console.log(`${logTag} connection URL checked on first publish — ${checked.status}${checked.urlPattern ? ` (${checked.urlPattern})` : ''}`);
+    }
+  }
+
   // A static/VPS page for a project with no stored header & footer yet:
   // capture it now (siteShell.js), once, so every page uses the same shell.
   if (project.source_url && !siteProfile?.siteShell && projectUsesShell({ deploymentTarget, sourceTarget })) {
@@ -784,7 +817,7 @@ export async function publishViaConnectedTargets({ project, entry, content, blue
     // commit reaches the live site BEFORE committing (deployPath.js): rebuild
     // our VPS site after the commit, or commit as before (with a "Not
     // deployed" warning if nothing we know of deploys it).
-    const deployPath = await resolveSourceDeployPath({ project, sourceTarget });
+    const deployPath = await (deps.resolveSourceDeployPath || resolveSourceDeployPath)({ project, sourceTarget });
     const plan = publishPlan(deployPath);
     if (plan.noDeployWarning) console.warn(`${logTag} no known deploy path — committing anyway — ${deployPath.detail}`);
     return publishToVerifiedTarget({ target: sourceTarget, project, entry, content: renderContent, blueprint, siteProfile, logTag, ...plan });
@@ -814,6 +847,15 @@ export async function republishStaticPagesToGithub({ project, sourceTarget, page
   const results = await (deps.publishStaticBatchToGithub || publishStaticBatchToGithub)({ target: sourceTarget, project, items, siteProfile });
   const committed = results.filter((r) => r.ok);
   if (!committed.length) return results;
+  if (sourceTarget.config?.urlCheck?.status === 'not-serving') {
+    for (const result of committed) {
+      const expectedUrl = resolveExpectedLiveUrl({ publishResult: { url: result.url, filePath: result.filePath }, targetMethod: 'github', sourceUrl: project.source_url });
+      const fields = { ...notServingFields(sourceTarget, expectedUrl), ...(sourceTarget.id ? { publish_target_id: sourceTarget.id } : {}) };
+      await update(result.entryId, fields, { logTag });
+      result.status = 'committed';
+    }
+    return results;
+  }
 
   // One rebuild for all the pages (our VPS deploy service), or none when the
   // site deploys itself; "Not deployed" when nothing we know of deploys it.
@@ -955,8 +997,9 @@ export async function publishEntry({ project, entry, regenerate, logTag, feedbac
       reuseStats: statsToReuse(attemptNum, content),
     }));
 
+    let existingPublishedPages = [];
     try {
-      const existingPublishedPages = await fetchExistingPublishedPages(project.id, entry.id);
+      existingPublishedPages = await fetchExistingPublishedPages(project.id, entry.id);
       validation = validatePage({ content, blueprint, siteProfile, entry, companyDataText, knowledgeBase, existingPublishedPages, resourceMap: project.resource_map, wordCountTarget });
       console.log(
         `${logTag} SEO validation (attempt ${attemptNum}/${MAX_VALIDATION_ATTEMPTS}) — score=${validation.score} valid=${validation.valid} issues=${validation.issues.length}`
@@ -965,6 +1008,23 @@ export async function publishEntry({ project, entry, regenerate, logTag, feedbac
       console.error(`${logTag} SEO validation failed unexpectedly — continuing without a quality gate for this publish:`, err);
       validationCrashed = true;
       break;
+    }
+
+    // Deterministic fixes before failing or rewriting (contentAutoFix.js, no
+    // AI): drop just the sentences with unsupported figures, fix the meta
+    // title. Kept (and saved) only if the page validates no worse.
+    if (!validation.valid) {
+      const fix = autoFixContent({ content, validation, blueprint, entry, companyName: project.company_name });
+      if (fix.changes.length) {
+        const after = validatePage({ content: fix.content, blueprint, siteProfile, entry, companyDataText, knowledgeBase, existingPublishedPages, resourceMap: project.resource_map, wordCountTarget });
+        if (after.errors.length <= validation.errors.length && after.score >= validation.score) {
+          console.log(`${logTag} auto-fixed (no AI): ${fix.changes.join('; ')} — score ${validation.score} -> ${after.score}, valid=${after.valid}`);
+          content = fix.content;
+          validation = { ...after, autoFixes: fix.changes };
+          const { error: saveError } = await updateEntryFields(entry.id, { generated_content: content }, { logTag });
+          if (saveError) console.error(`${logTag} saving the auto-fixed content failed:`, saveError);
+        }
+      }
     }
 
     if (validation.valid || attemptNum >= MAX_VALIDATION_ATTEMPTS) break;
