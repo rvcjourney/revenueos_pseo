@@ -178,3 +178,33 @@ test('a successful response is still returned as live even with a shouldStop cal
     }
   );
 });
+
+// ---- Sites that build themselves (waitForRebuild) ----
+
+test('waitForRebuild: 404s while the site is still building are waited out, and the page is found once the build lands', async () => {
+  let calls = 0;
+  await withFetch(
+    async () => {
+      calls++;
+      if (calls <= 6) return jsonResponse({ status: 404 });
+      return jsonResponse({ status: 200, body: 'new page, marker: my-keyword' });
+    },
+    async () => {
+      const result = await verifyPageLive({ url: 'https://example.com/pseo/new', entryId: 'e1', expectedMarkers: ['my-keyword'], waitForRebuild: true });
+      assert.equal(result.live, true, 'not given up after two 404s');
+      assert.equal(result.definitive, undefined);
+    }
+  );
+});
+
+test('waitForRebuild: still 404 at the end -> a timeout (page stays "committed", re-checked later), never "definitive"', async () => {
+  await withFetch(
+    async () => jsonResponse({ status: 404 }),
+    async () => {
+      const result = await verifyPageLive({ url: 'https://example.com/pseo/slow', entryId: 'e1', waitForRebuild: true });
+      assert.equal(result.live, false);
+      assert.equal(result.definitive, undefined);
+      assert.equal(result.timedOut, true);
+    }
+  );
+});

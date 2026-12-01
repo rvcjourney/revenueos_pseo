@@ -526,6 +526,12 @@ export function deployFailedOutcome(deployed, expectedUrl = null, now = new Date
   };
 }
 
+// True when our publish is only a commit and the live site is rebuilt by
+// something else (the site's own GitHub Action, Vercel, Netlify, ...).
+export function sitesBuildsItself(target, afterCommit) {
+  return target?.method === 'github' && !afterCommit;
+}
+
 // `afterCommit` (optional, deployPath.js deployAfterCommit()): rebuilds the
 // live site after a successful commit, before the live check.
 // `noDeployWarning` (optional): nothing we know of deploys this repo; used as
@@ -610,6 +616,12 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
       expectedMarkers: [entry?.keyword, content?.meta?.title, publishResult.filePath].filter(Boolean),
       logTag: '[pseo:live-check]',
       shouldStop,
+      // We only committed; the site builds itself and may take minutes (or
+      // queue behind its other builds). A 404 then means "not built yet",
+      // not "broken": wait the full timeout, and if it still isn't up the
+      // page stays 'committed' (re-checked every 10 min) instead of a red
+      // "Verification failed".
+      waitForRebuild: sitesBuildsItself(target, afterCommit),
     });
   } else {
     console.warn(
