@@ -207,6 +207,10 @@ export async function verifyPageLive({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   logTag = '[pseo:live-check]',
   shouldStop = () => false,
+  // The site rebuilds itself after our commit (its own GitHub Action, Vercel,
+  // ...): a 404 only means "not built yet", so keep checking for the whole
+  // timeout instead of giving up after two 404s.
+  waitForRebuild = false,
 }) {
   if (!url) {
     return { live: false, timedOut: false, attempts: 0, elapsedMs: 0, lastStatus: null, detail: 'No URL to check (missing source_url or published path)' };
@@ -332,7 +336,7 @@ export async function verifyPageLive({
       consecutiveDefiniteKind = definiteKind;
       consecutiveDefiniteCount = definiteKind ? 1 : 0;
     }
-    if (consecutiveDefiniteCount >= 2) {
+    if (consecutiveDefiniteCount >= 2 && !waitForRebuild) {
       console.log(`${logTag} entryId=${entryId || '(none)'} definitive failure reproduced (${definiteKind}) on attempt ${attempt} — stopping verification early instead of exhausting the full retry budget`);
       return {
         live: false,
