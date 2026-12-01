@@ -25,10 +25,18 @@ const DOMAIN_SUFFIX = 'b2botix.ai';
 // second copy of it (a real correctness risk to duplicate — see the comment
 // on commitFilesToRepo below).
 
+// Every GitHub call made while holding the repo's commit lock gets a time
+// limit: a hung request used to block every later publish to that repo (and
+// keep the page "publishing") until the server restarted.
+export const GITHUB_REQUEST_TIMEOUT_MS = Number(process.env.GITHUB_REQUEST_TIMEOUT_MS) || 60 * 1000;
+export function githubFetch(url, init = {}) {
+  return fetch(url, { signal: AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS), ...init });
+}
+
 // Exported for the (temporary) Insights-hub demo endpoint in pseoRoutes.js —
 // same "fetch a file's text out of the repo" need, no reason to duplicate it.
 export async function fetchFileText(org, repoName, ref, filePath, headers = githubHeaders()) {
-  const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/contents/${filePath}?ref=${ref}`, { headers });
+  const res = await githubFetch(`${GITHUB_API}/repos/${org}/${repoName}/contents/${filePath}?ref=${ref}`, { headers });
   if (!res.ok) throw new Error(`Failed to fetch ${filePath}: HTTP ${res.status}`);
   const data = await res.json();
   if (data.type !== 'file' || typeof data.content !== 'string') throw new Error(`${filePath} is not a file`);
@@ -47,21 +55,21 @@ async function githubWriteError(what, res) {
 }
 
 async function getBranchHeadSha(org, repoName, branch, headers) {
-  const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/ref/heads/${branch}`, { headers });
+  const res = await githubFetch(`${GITHUB_API}/repos/${org}/${repoName}/git/ref/heads/${branch}`, { headers });
   if (!res.ok) throw await githubWriteError('Failed to fetch branch ref', res);
   const data = await res.json();
   return data.object.sha;
 }
 
 async function getCommitTreeSha(org, repoName, commitSha, headers) {
-  const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/commits/${commitSha}`, { headers });
+  const res = await githubFetch(`${GITHUB_API}/repos/${org}/${repoName}/git/commits/${commitSha}`, { headers });
   if (!res.ok) throw await githubWriteError(`Failed to fetch commit ${commitSha}`, res);
   const data = await res.json();
   return data.tree.sha;
 }
 
 async function createBlob(org, repoName, content, headers) {
-  const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/blobs`, {
+  const res = await githubFetch(`${GITHUB_API}/repos/${org}/${repoName}/git/blobs`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ content, encoding: 'utf-8' }),
@@ -72,7 +80,7 @@ async function createBlob(org, repoName, content, headers) {
 }
 
 async function createTree(org, repoName, baseTreeSha, entries, headers) {
-  const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/trees`, {
+  const res = await githubFetch(`${GITHUB_API}/repos/${org}/${repoName}/git/trees`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ base_tree: baseTreeSha, tree: entries }),
@@ -83,7 +91,7 @@ async function createTree(org, repoName, baseTreeSha, entries, headers) {
 }
 
 async function createCommit(org, repoName, message, treeSha, parentSha, headers) {
-  const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/commits`, {
+  const res = await githubFetch(`${GITHUB_API}/repos/${org}/${repoName}/git/commits`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ message, tree: treeSha, parents: [parentSha] }),
@@ -100,7 +108,7 @@ async function createCommit(org, repoName, message, treeSha, parentSha, headers)
 // real conflict is out of scope for this single-page, manually-triggered
 // step (see CLAUDE.md §14 — no scheduler/batch handling here yet).
 async function updateBranchRef(org, repoName, branch, commitSha, headers) {
-  const res = await fetch(`${GITHUB_API}/repos/${org}/${repoName}/git/refs/heads/${branch}`, {
+  const res = await githubFetch(`${GITHUB_API}/repos/${org}/${repoName}/git/refs/heads/${branch}`, {
     method: 'PATCH',
     headers,
     body: JSON.stringify({ sha: commitSha }),

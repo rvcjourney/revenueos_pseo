@@ -16,6 +16,7 @@ import { handleContactRequest, contactRateLimit } from './routes/contact.js';
 import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
 import { resumeInterruptedAutoRuns } from './pseo/autoRunner.js';
+import { resumePublishQueue } from './pseo/publishQueue.js';
 import { runScheduledPublishes } from './pseo/scheduler.js';
 import { runLiveRechecks, RECHECK_INTERVAL_MS } from './pseo/liveRecheck.js';
 import { runDomainVerificationSweep } from './lib/domainVerifyJob.js';
@@ -200,7 +201,13 @@ sweepExpiredHolds().catch(() => {});
 setInterval(() => sweepExpiredHolds().catch(() => {}), 10 * 60 * 1000).unref();
 
 resumeInterruptedPolls().catch((err) => logger.error('Failed to resume interrupted builds:', err?.stack || err));
-resumeInterruptedAutoRuns().catch((err) => logger.error('Failed to resume interrupted PSEO Agent auto-runs:', err?.stack || err));
+// The publish queue is re-filled only AFTER the stranded-page sweep above has
+// run, so the sweep never mistakes a freshly restarted queue job for a page
+// stranded by the restart.
+resumeInterruptedAutoRuns()
+  .catch((err) => logger.error('Failed to resume interrupted PSEO Agent auto-runs:', err?.stack || err))
+  .then(() => resumePublishQueue())
+  .catch((err) => logger.error('Failed to resume the PSEO publish queue:', err?.stack || err));
 
 // PSEO auto-publish scheduler (CLAUDE.md §14) — Scheduler only runs when
 // PSEO_SCHEDULER_ENABLED=true — intended for the always-on VPS deployment,

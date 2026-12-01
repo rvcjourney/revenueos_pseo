@@ -4,6 +4,7 @@ import { readSiteProfile } from './readSite.js';
 import { analyzeContentGaps } from './contentGapAnalysis.js';
 import { getContentForEntry, publishEntry, buildAiConfig } from './publishEntry.js';
 import { isStopRequested, clearStopRequest } from './runCancellation.js';
+import { acquireEntryPublish, endEntryPublish } from './entryLocks.js';
 
 // The PSEO Agent workflow: "Analyze -> plan -> Page 1 (generate -> publish ->
 // verify live/committed) -> ONLY THEN Page 2 -> Page 3 -> ...". Strictly
@@ -179,7 +180,20 @@ const defaultDeps = {
 // to reuse entry.generated_content when present — a page that failed AFTER
 // reaching 'generated' costs zero further Claude/SerpAPI calls on retry or
 // resume.
-export async function processEntriesSequentially({ project, entries, logTag, deps = defaultDeps }) {
+// Each page is published under the same per-page lock as a manual Publish and
+// the publish queue (entryLocks.js), so they can never publish the same page
+// at the same time. If a manual publish holds the page, the run waits for it,
+// then re-reads the page (and skips it if that publish already finished it).
+export async function processEntriesSequentially(args) {
+  const held = { id: null };
+  try {
+    return await processEntriesHoldingLocks({ ...args, held });
+  } finally {
+    if (held.id) endEntryPublish(held.id);
+  }
+}
+
+async function processEntriesHoldingLocks({ project, entries, logTag, deps = defaultDeps, held }) {
   // Tallied as the loop runs (not re-derived from `entries`, which is stale
   // the moment any status changes) so the final summary line can honestly
   // distinguish "confirmed live" from "committed but never confirmed live" —
@@ -200,6 +214,12 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
       return { stopped: true, stoppedAt: i, reason: 'user-stop' };
     }
 
+    if (held.id) endEntryPublish(held.id);
+    held.id = null;
+    const waitedMs = await acquireEntryPublish(entry.id);
+    held.id = entry.id;
+    if (waitedMs) console.log(`${logTag} [${progress}] waited ${Math.round(waitedMs / 1000)}s for a manual publish of this page to finish`);
+
     const freshEntry = await deps.fetchEntry(entry.id);
     if (!freshEntry) {
       console.error(`${logTag} [${progress}] could not re-fetch entry — stopping run`);
@@ -207,6 +227,11 @@ export async function processEntriesSequentially({ project, entries, logTag, dep
     }
     if (SUCCESS_STATUSES.has(freshEntry.generation_status)) {
       console.log(`${logTag} [${progress}] already "${freshEntry.generation_status}" — skipping, never regenerated/republished`);
+      continue;
+    }
+    if (freshEntry.generation_status === 'publish_queued') {
+      // Someone clicked Publish on it: the publish queue (publishQueue.js) owns it.
+      console.log(`${logTag} [${progress}] waiting in the publish queue — left to the queue`);
       continue;
     }
 

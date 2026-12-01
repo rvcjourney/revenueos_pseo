@@ -45,6 +45,8 @@ import {
 // from autoRunner.js (still covered by autoRunner.test.js) — not deleted,
 // simply unreferenced here for now.
 import { startResumeRun, isAutoRunActive } from './autoRunner.js';
+import { beginEntryPublish, endEntryPublish } from './entryLocks.js';
+import { enqueuePublish, publishQueuePositions } from './publishQueue.js';
 import { requestStop } from './runCancellation.js';
 import { recheckEntryLive, RECHECK_COLUMNS } from './liveRecheck.js';
 import { runUrlCheck, checkAllConnections } from './urlProbe.js';
@@ -68,31 +70,9 @@ const DOMAIN_SUFFIX = 'b2botix.ai';
 // per-page live-check.
 const DIAGNOSTIC_NEW_PAGE_PATH = '/b2b-lead-generation-for-manufacturing-companies';
 
-// Per-entry in-flight guard (root-cause investigation into a "published
-// twice"/duplicate-commit report for the manual publish routes below,
-// CLAUDE.md §16/§17) — mirrors autoRunner.js's own `activeRuns` Set, but at
-// the single-entry level. autoRunner.js already guards its own project-level
-// batch run against a duplicate concurrent trigger; the manual single-entry
-// routes below (POST /publish, /publish-batch, /rerender, /regenerate) had
-// NO equivalent protection at all — confirmed by inspection, not assumed —
-// so a double-click, a slow network retry that the UI resubmits, or two
-// browser tabs open on the same entry could all independently call
-// publishEntry()/publishViaConnectedTargets() concurrently for the SAME
-// entry, each one committing to GitHub and deploying on its own. Deliberately
-// generic (keyed only by entryId, not scoped to any one project/keyword) so
-// it protects every caller of these routes, not a one-off fix for any
-// specific entry. In-memory only, same scope/lifetime as `activeRuns`.
-const activeEntryPublishes = new Set();
-
-function beginEntryPublish(entryId) {
-  if (activeEntryPublishes.has(entryId)) return false;
-  activeEntryPublishes.add(entryId);
-  return true;
-}
-
-function endEntryPublish(entryId) {
-  activeEntryPublishes.delete(entryId);
-}
+// Per-entry in-flight guard: a double-click, a resubmitted request or two
+// tabs must never publish the same page twice at once. The lock now lives in
+// entryLocks.js so the publish queue and the auto-run share it.
 
 const ENTRY_STATUSES = ['pending', 'approved', 'scheduled', 'published'];
 // Only these are user-editable via PATCH — plan_id/project_id/user_id/id/
@@ -1133,83 +1113,68 @@ router.post('/render-page', async (req, res) => {
   }
 });
 
-// POST /api/pseo/publish — body { projectId, entryId, regenerate? }. The
-// full, real "keyword -> live page" pipeline (steps 1 -> 2 -> 3 -> 4 -> 6 ->
-// 7, CLAUDE.md §14) — chains everything from site profiling through actually
-// publishing the page: writes the new page file + updated routing file (or
-// the site's own detected posts array — see publishPage.js) to GitHub in one
-// commit, redeploys the site, live-checks, and marks the entry published
-// (fallback path only — see publishPage.js for the blogStructure path's
-// different bookkeeping). Steps 1-4 go through getContentForEntry(), so a
-// re-publish of an entry that already has saved content is FREE (no Claude,
-// no SerpAPI) unless regenerate is explicitly true — this is what makes
-// iterating on template/styling changes cheap: publish once for real content,
-// then re-publish (or use POST /rerender below) as many times as needed
-// while only renderPage.js/publishPage.js themselves change. Manually
-// triggered for a single entry — see POST /publish-batch below for
-// publishing several at once.
+// POST /api/pseo/publish — body { projectId, entryId, regenerate? }. Puts the
+// page in its site's publish queue (publishQueue.js) and answers straight
+// away with 202 { queued, alreadyQueued, position }. The queue then runs the
+// full "keyword -> live page" pipeline (publishEntry(): content, quality
+// gate, commit, site rebuild, live check) and writes the outcome to the page
+// row, which the UI polls. Re-publishing a page with saved content is still
+// free (no AI) unless regenerate is true.
+//
+// Before, this request stayed open for the whole publish (up to ~15 min with
+// rebuild retries and the live check). A browser or proxy giving up, then a
+// second click, gave "This page already has a publish in progress"; many
+// clicks for one site each started their own full site rebuild. Clicking a
+// page that is already queued or publishing is now just "already in queue".
+async function loadOwnedProjectAndEntryIds(req, projectId, entryIds) {
+  const { data: project, error: projectError } = await supabase
+    .from('lpb_projects')
+    .select('id')
+    .eq('id', projectId)
+    .eq('user_id', req.user.id)
+    .single();
+  if (projectError || !project) return { project: null, entryIds: [] };
+  const { data: rows } = await supabase
+    .from('lpb_pseo_entries')
+    .select('id')
+    .eq('project_id', projectId)
+    .eq('user_id', req.user.id)
+    .in('id', entryIds);
+  return { project, entryIds: (rows || []).map((r) => r.id) };
+}
+
+function queueAnswer(entryId, outcome) {
+  return {
+    entryId,
+    queued: true,
+    alreadyQueued: outcome.alreadyQueued,
+    publishing: outcome.state?.state === 'running',
+    position: outcome.state?.position ?? null,
+    message: outcome.alreadyQueued ? 'This page is already in the publish queue.' : 'Added to the publish queue.',
+  };
+}
+
 router.post('/publish', async (req, res) => {
   const { projectId, entryId, regenerate } = req.body;
   if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
 
-  if (!beginEntryPublish(entryId)) {
-    return res.status(409).json({ error: 'This page already has a publish in progress — please wait for it to finish before trying again.' });
-  }
+  const owned = await loadOwnedProjectAndEntryIds(req, projectId, [entryId]);
+  if (!owned.project) return res.status(404).json({ error: 'project not found' });
+  if (!owned.entryIds.includes(entryId)) return res.status(404).json({ error: 'entry not found' });
+
   try {
-    const { data: project, error: projectError } = await supabase
-      .from('lpb_projects')
-      .select('*')
-      .eq('id', projectId)
-      .eq('user_id', req.user.id)
-      .single();
-    if (projectError || !project) {
-      return res.status(404).json({ error: 'project not found' });
-    }
-
-    const { data: entry, error: entryError } = await supabase
-      .from('lpb_pseo_entries')
-      .select('*')
-      .eq('id', entryId)
-      .eq('project_id', projectId)
-      .eq('user_id', req.user.id)
-      .single();
-    if (entryError || !entry) {
-      return res.status(404).json({ error: 'entry not found' });
-    }
-
-    try {
-      const result = await publishEntry({ project, entry, regenerate, logTag: '[pseo:publish]' });
-      res.json(result);
-    } catch (err) {
-      // publishPage() throws a step-tagged error message (e.g. "[deploy] ...")
-      // for any genuine failure — never leaves a partial-publish state silently.
-      console.error('[pseo:publish] unhandled error:', err);
-      if (err instanceof InsufficientCreditsError) return res.status(402).json({ error: err.message, code: err.code, needed: err.needed, available: err.available });
-      res.status(502).json({ error: err.message });
-    }
-  } finally {
-    endEntryPublish(entryId);
+    const outcome = await enqueuePublish({ projectId, entryId, userId: req.user.id, regenerate });
+    res.status(202).json(queueAnswer(entryId, outcome));
+  } catch (err) {
+    console.error('[pseo:publish] could not queue the page:', err);
+    res.status(500).json({ error: `Could not add the page to the publish queue: ${err.message}` });
   }
 });
 
 // POST /api/pseo/publish-batch — body { projectId, entryIds: [...],
-// regenerate? }. Publishes multiple entries by reusing publishEntry() (the
-// exact same function POST /publish above uses) for each one, STRICTLY
-// SEQUENTIALLY — never in parallel. This matters because a publish commits +
-// deploys to the SAME project repo; githubSync.js's runExclusiveForProject()
-// already serializes the git-mutating section per project_id so parallel
-// calls couldn't actually corrupt anything, but firing them concurrently
-// would still mean N simultaneous deploys racing each other for no benefit,
-// so this loop awaits each entry fully before starting the next — matching
-// the frontend's own sequential-by-design batch loop (see PseoPlan.jsx).
-// One entry's failure is caught and recorded in `results`, never aborting
-// the rest of the batch. The frontend does NOT call this endpoint today —
-// it drives its own sequential loop via repeated POST /publish calls instead,
-// specifically so a large batch's total runtime (which can be many minutes)
-// is never bound by a single HTTP request's timeout, and so each row's
-// status can update live as it completes. This endpoint is kept as a real,
-// working alternative for a future scheduler/automation to call directly in
-// one request, where a single long-lived server-side call is fine.
+// regenerate? }. Queues every page, in the given order, in the same per-site
+// publish queue as POST /publish, and answers straight away. Results land on
+// each page row (the UI polls them).
 router.post('/publish-batch', async (req, res) => {
   const { projectId, entryIds, regenerate } = req.body;
   if (!projectId) return res.status(400).json({ error: 'projectId is required' });
@@ -1217,72 +1182,23 @@ router.post('/publish-batch', async (req, res) => {
     return res.status(400).json({ error: 'entryIds must be a non-empty array' });
   }
 
-  const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
-    .select('*')
-    .eq('id', projectId)
-    .eq('user_id', req.user.id)
-    .single();
-  if (projectError || !project) {
-    return res.status(404).json({ error: 'project not found' });
-  }
-
-  console.log(`[pseo:publish-batch] starting — projectId=${projectId} entryCount=${entryIds.length}`);
+  const owned = await loadOwnedProjectAndEntryIds(req, projectId, entryIds);
+  if (!owned.project) return res.status(404).json({ error: 'project not found' });
 
   const results = [];
-  let successCount = 0;
-  let failCount = 0;
-
-  for (let i = 0; i < entryIds.length; i++) {
-    const entryId = entryIds[i];
-    const progress = `${i + 1}/${entryIds.length}`;
-
-    // Looked up per-entry, inside the loop, rather than in one batch
-    // .in('id', entryIds) query up front — this is a handful of ids at a
-    // time (a UI selection), not worth optimizing into one query, and doing
-    // it per-entry keeps this loop's shape identical to POST /publish's own
-    // lookup, so the two can never drift.
-    const { data: entry, error: entryError } = await supabase
-      .from('lpb_pseo_entries')
-      .select('*')
-      .eq('id', entryId)
-      .eq('project_id', projectId)
-      .eq('user_id', req.user.id)
-      .single();
-
-    if (entryError || !entry) {
-      console.error(`[pseo:publish-batch] ${progress} entry not found — entryId=${entryId}`);
-      results.push({ entryId, ok: false, error: 'entry not found' });
-      failCount++;
+  for (const entryId of entryIds) {
+    if (!owned.entryIds.includes(entryId)) {
+      results.push({ entryId, queued: false, error: 'entry not found' });
       continue;
     }
-
-    // Same per-entry in-flight guard as POST /publish above — a batch
-    // running here alongside a single-entry Publish click (or another
-    // batch) on the same entry id must not run both concurrently.
-    if (!beginEntryPublish(entryId)) {
-      console.warn(`[pseo:publish-batch] ${progress} skipped — entryId=${entryId} already has a publish in progress`);
-      results.push({ entryId, ok: false, error: 'This page already has a publish in progress — skipped' });
-      failCount++;
-      continue;
-    }
-
     try {
-      const result = await publishEntry({ project, entry, regenerate, logTag: '[pseo:publish-batch]' });
-      console.log(`[pseo:publish-batch] ${progress} done — entryId=${entryId} liveUrl=${result.liveUrl}`);
-      results.push({ entryId, ok: true, liveUrl: result.liveUrl });
-      successCount++;
+      results.push(queueAnswer(entryId, await enqueuePublish({ projectId, entryId, userId: req.user.id, regenerate })));
     } catch (err) {
-      console.error(`[pseo:publish-batch] ${progress} failed — entryId=${entryId}:`, err);
-      results.push({ entryId, ok: false, error: err.message, ...(err instanceof InsufficientCreditsError ? { code: err.code } : {}) });
-      failCount++;
-    } finally {
-      endEntryPublish(entryId);
+      results.push({ entryId, queued: false, error: err.message });
     }
   }
-
-  console.log(`[pseo:publish-batch] complete — projectId=${projectId} successCount=${successCount} failCount=${failCount}`);
-  res.json({ results, successCount, failCount });
+  console.log(`[pseo:publish-batch] queued ${results.filter((r) => r.queued).length}/${entryIds.length} page(s) — projectId=${projectId}`);
+  res.status(202).json({ results, queuedCount: results.filter((r) => r.queued).length });
 });
 
 // POST /api/pseo/rerender — body { projectId, entryId }. Lightweight
@@ -2594,6 +2510,8 @@ router.get('/auto-run-status/:projectId', async (req, res) => {
     plan: latestPlan || null,
     entries,
     running: isAutoRunActive(projectId),
+    // { entryId: position } for pages waiting in the publish queue (1 = next).
+    publishQueue: publishQueuePositions(projectId),
   });
 });
 

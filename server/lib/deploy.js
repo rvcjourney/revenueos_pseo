@@ -54,9 +54,15 @@ export async function deployViaVpsService({ repoFullName, slug, subdomain, appDi
   return result;
 }
 
+// A whole-site build can legitimately take minutes, but never this long. Without
+// a limit, one hung build kept its page "publishing" (and its lock held) until
+// the next server restart.
+export const DEPLOY_REQUEST_TIMEOUT_MS = Number(process.env.DEPLOY_REQUEST_TIMEOUT_MS) || 15 * 60 * 1000;
+
 async function postDeploy(body, fetchImpl) {
   try {
     const res = await fetchImpl(`${process.env.DEPLOY_SERVICE_URL}/deploy`, {
+      signal: AbortSignal.timeout(DEPLOY_REQUEST_TIMEOUT_MS),
       method: 'POST',
       headers: {
         Authorization: `Bearer ${process.env.DEPLOY_SERVICE_TOKEN}`,
@@ -69,6 +75,7 @@ async function postDeploy(body, fetchImpl) {
     // `status` lets callers retry 409 (already building) / 429 (rate limit).
     return { ok: false, status: res.status, detail: data.error || `Deploy service HTTP ${res.status}` };
   } catch (err) {
+    if (err?.name === 'TimeoutError') return { ok: false, detail: `Deploy service did not answer within ${Math.round(DEPLOY_REQUEST_TIMEOUT_MS / 60000)} minutes` };
     return { ok: false, detail: `Deploy service request failed: ${err.message}` };
   }
 }
