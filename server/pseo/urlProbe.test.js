@@ -409,3 +409,47 @@ async function withNoNetwork(fn) {
     globalThis.fetch = real;
   }
 }
+
+test('switchToServedFolder: folder not served but pseo-pages/ is -> publish there (preferred over others)', async () => {
+  const { switchToServedFolder } = await import('./urlProbe.js');
+  const result = {
+    status: 'not-serving',
+    folder: 'Motm-technologies-landing-page-for-ads',
+    suggestions: [
+      { folder: 'case-studies', pattern: 'https://motmultiply.com/case-studies/{slug}' },
+      { folder: 'pseo-pages', pattern: 'https://motmultiply.com/pseo-pages/{slug}.html' },
+    ],
+  };
+  const out = switchToServedFolder(result, { owner: 'o', repo: 'Motm-technologies-landing-page-for-ads', pseoOutputFolder: 'Motm-technologies-landing-page-for-ads' });
+  assert.equal(out.pseoOutputFolder, 'pseo-pages');
+  assert.equal(out.urlPattern, 'https://motmultiply.com/pseo-pages/{slug}.html');
+  assert.equal(out.urlCheck.status, 'ok');
+  assert.equal(out.urlCheck.switchedFrom, 'Motm-technologies-landing-page-for-ads');
+});
+
+test('switchToServedFolder: no served folder at all (e.g. the site is not deployed from this repo) -> no change', async () => {
+  const { switchToServedFolder } = await import('./urlProbe.js');
+  assert.equal(switchToServedFolder({ status: 'not-serving', folder: 'x', suggestions: [] }, {}), null);
+  assert.equal(switchToServedFolder({ status: 'ok', folder: 'x', urlPattern: 'u' }, {}), null);
+  const first = switchToServedFolder({ status: 'not-serving', folder: 'x', suggestions: [{ folder: 'insights', pattern: 'https://s/insights/{slug}' }] }, {});
+  assert.equal(first.pseoOutputFolder, 'insights', 'no pseo-pages/: the first served folder');
+});
+
+test('runUrlCheck: a brand-new connection whose folder is not served is saved pointing at a served folder', async () => {
+  const { runUrlCheck } = await import('./urlProbe.js');
+  let saved;
+  const out = await runUrlCheck({
+    target: { id: `t-${Date.now()}`, method: 'github', config: { owner: 'o', repo: 'newsite', pseoOutputFolder: 'newsite' } },
+    project: { id: 'p', source_url: 'https://newsite.example' },
+    deps: {
+      check: async () => ({ status: 'not-serving', folder: 'newsite', suggestions: [{ folder: 'pseo-pages', pattern: 'https://newsite.example/pseo-pages/{slug}.html' }] }),
+      save: async (_id, config) => (saved = config),
+      loadEntries: async () => [],
+      update: async () => {},
+      recheck: async () => ({ live: false }),
+    },
+  });
+  assert.equal(saved.pseoOutputFolder, 'pseo-pages');
+  assert.equal(saved.urlPattern, 'https://newsite.example/pseo-pages/{slug}.html');
+  assert.equal(out.urlPattern, 'https://newsite.example/pseo-pages/{slug}.html');
+});

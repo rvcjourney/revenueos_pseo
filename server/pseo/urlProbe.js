@@ -297,6 +297,22 @@ export async function recheckPagesWithPattern({ entries, target, pattern, update
 // a time; never throws. Resolves to the result plus the connection's new
 // `config` (null when nothing was saved). deps (all optional, for tests):
 // { check, save(targetId, config), loadEntries(projectId), update, recheck, checkDeps }
+// A 'not-serving' result with served folders -> the connection config that
+// publishes into the best one (pseo-pages/ first, else the first found), or
+// null. Every site gets this automatically, with no setup.
+export const PREFERRED_FOLDER = 'pseo-pages';
+export function switchToServedFolder(result, config) {
+  if (result?.status !== 'not-serving' || !result.suggestions?.length) return null;
+  const pick = result.suggestions.find((s) => s.folder === PREFERRED_FOLDER) || result.suggestions[0];
+  if (!pick?.pattern) return null;
+  return {
+    ...config,
+    pseoOutputFolder: pick.folder,
+    urlPattern: pick.pattern,
+    urlCheck: { ...result, status: 'ok', folder: pick.folder, urlPattern: pick.pattern, switchedFrom: result.folder },
+  };
+}
+
 const running = new Map();
 export function runUrlCheck({ target, project, allowProbe = true, deps: given = {} }) {
   if (target?.method !== 'github' || !project?.source_url) return Promise.resolve(null);
@@ -306,7 +322,15 @@ export function runUrlCheck({ target, project, allowProbe = true, deps: given = 
     const result = await (deps.check || checkTargetUrls)({ target, project, allowProbe, deps: deps.checkDeps });
     if (result.status === 'unchecked') return { ...result, config: null }; // nothing learned: the connection is left as it is
     const { urlPattern: _old, ...rest } = target.config || {};
-    const config = { ...rest, urlCheck: result, ...(result.urlPattern ? { urlPattern: result.urlPattern } : {}) };
+    let config = { ...rest, urlCheck: result, ...(result.urlPattern ? { urlPattern: result.urlPattern } : {}) };
+    // The folder isn't served, but other folders of this repo are: publish
+    // into one of those instead of committing pages nobody can see.
+    const switched = switchToServedFolder(result, rest);
+    if (switched) {
+      config = switched;
+      result.urlPattern = switched.urlPattern;
+      console.log(`${LOG} ${target.config?.owner}/${target.config?.repo}: ${result.folder}/ is not served — now publishing to ${switched.pseoOutputFolder}/ (${switched.urlPattern})`);
+    }
     await deps.save(target.id, config);
     if (result.urlPattern) {
       const live = await recheckPagesWithPattern({ entries: await deps.loadEntries(project.id), target: { ...target, config }, pattern: result.urlPattern, update: deps.update, recheck: deps.recheck });

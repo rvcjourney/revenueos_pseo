@@ -169,7 +169,10 @@ export async function saveAndVerifyPublishTarget({ projectId, userId, method, co
   if (method === 'github' && config && 'pseoOutputFolder' in config) {
     const { pseoOutputFolder, ...rest } = config;
     const folder = validatePseoOutputFolder(pseoOutputFolder);
-    config = folder.ok && folder.value ? { ...rest, pseoOutputFolder: folder.value } : rest;
+    // Typing the repository's own name here (a common setup mistake) means
+    // "the whole repo", not a folder called that: use the automatic folder.
+    const isRepoName = folder.ok && folder.value && folder.value.toLowerCase() === String(rest.repo || '').trim().toLowerCase();
+    config = folder.ok && folder.value && !isRepoName ? { ...rest, pseoOutputFolder: folder.value } : rest;
   }
   if (!verification.ok) {
     // Record the failed attempt (status='failed') WITHOUT ever storing the

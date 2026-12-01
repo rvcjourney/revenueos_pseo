@@ -416,7 +416,7 @@ export default function PseoAgentSetup() {
                           value={pseoOutputFolder}
                           onChange={(e) => setPseoOutputFolder(e.target.value)}
                           disabled={submitting}
-                          helperText="Optional repository-relative folder for generated PSEO HTML files. Example: pseo-pages or content/pseo-pages. Leave empty to use the existing automatic routing."
+                          helperText="Usually leave this EMPTY — we pick a folder your site already shows. Only fill it if a developer gave you a folder (e.g. pseo-pages). Never type the repository name here."
                         />
                       </div>
 
