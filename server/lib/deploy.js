@@ -2,6 +2,8 @@ import { supabase } from './supabase.js';
 import { setStage } from './stages.js';
 
 const DOMAIN_SUFFIX = 'b2botix.ai';
+// Not imported from githubSync.js: it imports validate.js, which imports this file.
+const GITHUB_API = 'https://api.github.com';
 const LIVE_CHECK_RETRIES = 3;
 const LIVE_CHECK_DELAY_MS = 10000; // 3 tries over ~30s, covers DNS/Caddy propagation right after reload
 // A brand-new subdomain's TLS certificate is issued on-demand, on its first
@@ -32,15 +34,35 @@ function delay(ms) {
 // page-only update; the new page just comes along for the ride since App.tsx
 // now routes to it), so it reuses this rather than duplicating the request
 // shape/error handling.
-export async function deployViaVpsService({ repoFullName, slug, subdomain, appDir }) {
+export async function deployViaVpsService({ repoFullName, slug, subdomain, appDir, static: isStatic }, deps = {}) {
+  const fetchImpl = deps.fetchImpl || fetch;
+  // Client sites (motm-websites/client-*) are plain HTML with no
+  // package.json. The deploy service only skips `npm install` when told
+  // `static: true` (it does not guess from the repo), so without this every
+  // publish to such a site failed with "npm error code ENOENT ... package.json".
+  if (isStatic === undefined) isStatic = (await repoHasPackageJson(repoFullName, appDir, fetchImpl)) === false;
+
+  let result = await postDeploy({ repo: repoFullName, slug, subdomain, appDir, ...(isStatic ? { static: true } : {}) }, fetchImpl);
+
+  // Safety net: if the GitHub check above couldn't tell (network/auth) and
+  // the service still tried npm on a repo with no package.json, retry once
+  // as a static site instead of failing the page.
+  if (!result.ok && !isStatic && isMissingPackageJsonError(result.detail)) {
+    console.warn(`[deploy] ${repoFullName} has no package.json — retrying as a static site`);
+    result = await postDeploy({ repo: repoFullName, slug, subdomain, appDir, static: true }, fetchImpl);
+  }
+  return result;
+}
+
+async function postDeploy(body, fetchImpl) {
   try {
-    const res = await fetch(`${process.env.DEPLOY_SERVICE_URL}/deploy`, {
+    const res = await fetchImpl(`${process.env.DEPLOY_SERVICE_URL}/deploy`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${process.env.DEPLOY_SERVICE_TOKEN}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ repo: repoFullName, slug, subdomain, appDir }),
+      body: JSON.stringify(body),
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.ok) return { ok: true, liveUrl: data.liveUrl };
@@ -48,6 +70,26 @@ export async function deployViaVpsService({ repoFullName, slug, subdomain, appDi
     return { ok: false, status: res.status, detail: data.error || `Deploy service HTTP ${res.status}` };
   } catch (err) {
     return { ok: false, detail: `Deploy service request failed: ${err.message}` };
+  }
+}
+
+export function isMissingPackageJsonError(detail) {
+  return typeof detail === 'string' && /ENOENT/i.test(detail) && /package\.json/i.test(detail);
+}
+
+// true / false when GitHub answers, null when it can't be checked (then the
+// deploy service's own behavior, plus the retry above, decides).
+export async function repoHasPackageJson(repoFullName, appDir, fetchImpl = fetch) {
+  if (!repoFullName || !process.env.GITHUB_TOKEN) return null;
+  const dir = (appDir || '').replace(/^\/+|\/+$/g, '');
+  const filePath = dir ? `${dir}/package.json` : 'package.json';
+  try {
+    const res = await fetchImpl(`${GITHUB_API}/repos/${repoFullName}/contents/${filePath}?ref=main`, { method: 'GET', headers: { Authorization: `Bearer ${process.env.GITHUB_TOKEN}`, Accept: 'application/vnd.github+json' } });
+    if (res.ok) return true;
+    if (res.status === 404) return false;
+    return null;
+  } catch {
+    return null;
   }
 }
 
