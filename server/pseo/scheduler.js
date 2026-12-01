@@ -1,5 +1,6 @@
 import { supabase } from '../lib/supabase.js';
 import { publishEntry } from './publishEntry.js';
+import { beginEntryPublish, endEntryPublish } from './entryLocks.js';
 
 const LOG = '[pseo:scheduler]';
 
@@ -85,12 +86,19 @@ async function runOneSchedule(schedule) {
   let successCount = 0;
   let failCount = 0;
   for (const entry of entries) {
+    // Same per-page lock as manual Publish, the publish queue and the auto-run.
+    if (!beginEntryPublish(entry.id)) {
+      console.log(`${LOG} projectId=${projectId} entryId=${entry.id} is being published right now — left for the next run`);
+      continue;
+    }
     try {
       await publishEntry({ project, entry, regenerate: false, logTag: LOG });
       successCount++;
     } catch (err) {
       failCount++;
       console.error(`${LOG} projectId=${projectId} entryId=${entry.id} publish failed:`, err);
+    } finally {
+      endEntryPublish(entry.id);
     }
   }
 

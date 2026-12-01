@@ -107,8 +107,53 @@ export const DEPLOY_RETRY_WINDOW_MS = 5 * 60 * 1000;
 export const DEPLOY_RETRY_DELAY_MS = 15 * 1000;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// One site rebuild at a time per site, shared by everyone who needs one.
+// The VPS deploy service rebuilds the WHOLE site from the repo each time, so
+// pages committed while a rebuild is running only need ONE more rebuild after
+// it (it pulls all their commits), not one each:
+//   - nothing running: start a rebuild now;
+//   - a rebuild running: join the single "next" rebuild, which starts when
+//     the running one ends (the running one may have pulled the repo before
+//     this caller's commit landed, so it cannot be trusted to include it).
+// So 10 pages published together mean 1-2 rebuilds instead of 10, and our
+// server stops hammering the deploy service with 409 retries (which also
+// used up its shared 10-requests-a-minute limit and failed OTHER sites).
+// Keyed by the site's deploy slug, created on first use: every site, new or
+// old, gets this with no setup. In-memory and per process, like the commit
+// lock (githubSync.js runExclusiveForProject).
+const rebuildsBySite = new Map(); // site key -> { current, next }
+
+export function coalesceRebuild(key, run, registry = rebuildsBySite) {
+  let state = registry.get(key);
+  if (!state) {
+    state = { current: null, next: null };
+    registry.set(key, state);
+  }
+  const start = () => {
+    const promise = Promise.resolve().then(run);
+    state.current = promise;
+    promise
+      .then(() => {}, () => {})
+      .then(() => {
+        if (state.current === promise) state.current = null;
+        if (!state.current && !state.next && registry.get(key) === state) registry.delete(key);
+      });
+    return promise;
+  };
+  if (!state.current) return start();
+  if (!state.next) {
+    state.next = state.current
+      .then(() => {}, () => {})
+      .then(() => {
+        state.next = null;
+        return start();
+      });
+  }
+  return state.next;
+}
+
 // The rebuild to run right after a successful commit, or null when the site
-// deploys itself. One full site rebuild per page for now.
+// deploys itself. Rebuilds of the same site are merged (coalesceRebuild above).
 export function deployAfterCommit(path, deps = {}) {
   if (path?.kind !== 'vps-service') return null;
   const deploy = deps.deploy || deployViaVpsService;
@@ -117,7 +162,7 @@ export function deployAfterCommit(path, deps = {}) {
   const windowMs = deps.windowMs ?? DEPLOY_RETRY_WINDOW_MS;
   const delayMs = deps.delayMs ?? DEPLOY_RETRY_DELAY_MS;
   const args = { repoFullName: path.repoFullName, slug: path.slug, appDir: path.appDir };
-  return async () => {
+  const rebuild = async () => {
     const started = now();
     for (let attempt = 1; ; attempt++) {
       const result = await deploy(args);
@@ -130,4 +175,6 @@ export function deployAfterCommit(path, deps = {}) {
       await sleep(delayMs);
     }
   };
+  const coalesce = deps.coalesce || coalesceRebuild;
+  return () => coalesce(`vps:${path.slug}`, rebuild);
 }

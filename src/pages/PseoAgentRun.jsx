@@ -19,6 +19,7 @@ import {
   PauseCircle,
   Trash2,
   RefreshCw,
+  Clock,
 } from 'lucide-react';
 import {
   fetchAutoRunStatus,
@@ -75,6 +76,9 @@ const POLL_MS = 4000;
 const STATUS_META = {
   idle: { label: 'Queued', tone: 'neutral', Icon: Circle },
   queued: { label: 'Queued', tone: 'neutral', Icon: Circle },
+  // Waiting in the site's publish queue (server/pseo/publishQueue.js) after a
+  // Publish / Re-publish click. Not an error: the server publishes it in turn.
+  publish_queued: { label: 'In queue', tone: 'neutral', Icon: Clock },
   generating: { label: 'Generating…', tone: 'running', Icon: Loader2, spin: true },
   generated: { label: 'Generated', tone: 'approved', Icon: CheckCircle2 },
   publishing: { label: 'Publishing…', tone: 'running', Icon: Loader2, spin: true },
@@ -88,6 +92,7 @@ const STATUS_META = {
 
 const PREVIEWABLE_STATUSES = new Set([
   'generated',
+  'publish_queued',
   'publishing',
   'verifying',
   'committed',
@@ -427,12 +432,20 @@ function EditModal({ entryId, keyword, onClose, onSavedContent }) {
   );
 }
 
+// 1 -> "1st", 2 -> "2nd", 11 -> "11th".
+function ordinal(n) {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  return `${n}${{ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'}`;
+}
+
 function EntryRow({
   entry,
   index,
   onRetry,
   retrying,
   retryError,
+  queuePosition,
   onStop,
   stopping,
   expanded,
@@ -474,9 +487,17 @@ function EntryRow({
         </div>
         <Badge tone={meta.tone} className="shrink-0">
           <Icon className={`w-3 h-3 mr-1 inline ${meta.spin ? 'animate-spin' : ''}`} />
-          {meta.label}
+          {entry.generation_status === 'publish_queued' && queuePosition ? `In queue · ${ordinal(queuePosition)}` : meta.label}
         </Badge>
       </div>
+
+      {entry.generation_status === 'publish_queued' && (
+        <p className="text-xs text-gray-500 mt-2">
+          {queuePosition
+            ? `Waiting for ${queuePosition === 1 ? 'the page' : `${queuePosition - 1} page${queuePosition - 1 === 1 ? '' : 's'}`} ahead of it on this site. It will publish automatically — no need to click again.`
+            : 'Starting soon. It will publish automatically — no need to click again.'}
+        </p>
+      )}
 
       {entry.generation_status === 'failed' && entry.generation_error && (
         <p className="text-xs text-danger mt-2 break-words">{entry.generation_error}</p>
@@ -706,7 +727,8 @@ export default function PseoAgentRun() {
   const [warnings] = useState(location.state?.warnings || []);
   const [warningsDismissed, setWarningsDismissed] = useState(false);
   const [expandedIds, setExpandedIds] = useState(new Set());
-  const [retryingId, setRetryingId] = useState(null);
+  // One entry per page being sent to the publish queue (several can be clicked at once).
+  const [retryingIds, setRetryingIds] = useState(() => new Set());
   const [retryErrors, setRetryErrors] = useState({});
   const [recheckingId, setRecheckingId] = useState(null);
   const [recheckNotes, setRecheckNotes] = useState({});
@@ -720,6 +742,7 @@ export default function PseoAgentRun() {
   const [stoppingRun, setStoppingRun] = useState(false); // the page-level Stop button
   const [stopError, setStopError] = useState('');
   const timerRef = useRef(null);
+  const pollNowRef = useRef(null); // restarts polling after a page is queued
 
   const load = useCallback(async () => {
     try {
@@ -754,6 +777,8 @@ export default function PseoAgentRun() {
     let cancelled = false;
 
     async function tick() {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = null;
       const [result] = await Promise.all([load(), loadPublishTargets()]);
       if (cancelled) return;
       const entries = result?.entries || [];
@@ -763,10 +788,12 @@ export default function PseoAgentRun() {
         timerRef.current = setTimeout(tick, POLL_MS);
       }
     }
+    pollNowRef.current = tick;
     tick();
 
     return () => {
       cancelled = true;
+      pollNowRef.current = null;
       if (timerRef.current) clearTimeout(timerRef.current);
     };
   }, [load, loadPublishTargets]);
@@ -788,8 +815,12 @@ export default function PseoAgentRun() {
     }
   }
 
+  // Publish / Re-publish: the server only adds the page to its site's publish
+  // queue and answers right away; the row then shows "In queue" and updates
+  // through polling. Each page has its own "Working…" state, so clicking many
+  // pages shows each one correctly.
   async function handleRetry(entry) {
-    setRetryingId(entry.id);
+    setRetryingIds((prev) => new Set(prev).add(entry.id));
     setRetryErrors((prev) => {
       const next = { ...prev };
       delete next[entry.id];
@@ -800,8 +831,13 @@ export default function PseoAgentRun() {
     } catch (err) {
       setRetryErrors((prev) => ({ ...prev, [entry.id]: err.message }));
     } finally {
-      setRetryingId(null);
-      load();
+      setRetryingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(entry.id);
+        return next;
+      });
+      if (pollNowRef.current) pollNowRef.current();
+      else load();
     }
   }
 
@@ -1089,8 +1125,9 @@ export default function PseoAgentRun() {
                     entry={entry}
                     index={i}
                     onRetry={() => handleRetry(entry)}
-                    retrying={retryingId === entry.id}
+                    retrying={retryingIds.has(entry.id)}
                     retryError={retryErrors[entry.id]}
+                    queuePosition={data?.publishQueue?.[entry.id]}
                     onStop={() => handleStop(entry.id)}
                     stopping={stoppingId === entry.id}
                     expanded={expandedIds.has(entry.id)}

@@ -50,7 +50,9 @@ export async function fetchProjects() {
 // POST /api/pseo/publish) — reuses saved generated_content when present
 // (fast) or generates it fresh (2-4 minutes); the caller can't tell which in
 // advance. Also what the "Retry Page" action calls for a failed entry.
-// Returns { ok, liveUrl, commitSha, routePath, usedSavedContent }.
+// The server only queues the page (per-site publish queue) and answers at once
+// with { queued, alreadyQueued, publishing, position }; the outcome lands on
+// the page row, which the Run page polls.
 export async function publishPseoEntry(projectId, entryId) {
   const res = await fetch(`${API_BASE}/api/pseo/publish`, {
     method: 'POST',

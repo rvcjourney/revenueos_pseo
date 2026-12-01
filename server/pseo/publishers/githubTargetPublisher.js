@@ -1,6 +1,6 @@
 import { decryptCredential } from '../../lib/credentialsCrypto.js';
 import { runExclusiveForProject } from '../../lib/githubSync.js';
-import { commitFilesToRepo, fetchFileText, injectPostIntoPostsArray, insertPageImport, insertOrReplaceRoute, removePageArtifacts } from '../publishPage.js';
+import { commitFilesToRepo, fetchFileText, githubFetch, injectPostIntoPostsArray, insertPageImport, insertOrReplaceRoute, removePageArtifacts } from '../publishPage.js';
 import { renderStaticHtmlPage, slugifyForFile } from '../staticPageRenderer.js';
 import { readRepoBlogStructure, detectWebsiteTechnology, detectRepoChrome } from '../readSite.js';
 import { detectHostingProvider } from '../hostingDetection.js';
@@ -115,7 +115,7 @@ export async function verifyGithubTarget({ owner, repo, token, pseoOutputFolder 
 
   let res;
   try {
-    res = await fetch(`${GITHUB_API}/repos/${owner}/${repo}`, { headers: targetHeaders(token) });
+    res = await githubFetch(`${GITHUB_API}/repos/${owner}/${repo}`, { headers: targetHeaders(token) });
   } catch (err) {
     return { ok: false, error: `Could not reach GitHub: ${err.message}` };
   }
@@ -301,7 +301,7 @@ async function tryPublishIntoSiteRouting({ owner, repo, branch, headers, project
 
   let verifyRes;
   try {
-    verifyRes = await fetch(`${GITHUB_API}/repos/${owner}/${repo}/commits/${commitSha}`, { headers });
+    verifyRes = await githubFetch(`${GITHUB_API}/repos/${owner}/${repo}/commits/${commitSha}`, { headers });
   } catch (err) {
     throw new Error(`[verify commit] could not reach GitHub to confirm the commit: ${err.message}`);
   }
@@ -534,7 +534,7 @@ async function publishStaticToFolder({ owner, repo, branch, headers, project, en
   // principle as checkLive()'s role in the main pipeline (CLAUDE.md §7).
   let verifyRes;
   try {
-    verifyRes = await fetch(`${GITHUB_API}/repos/${owner}/${repo}/commits/${commitSha}`, { headers });
+    verifyRes = await githubFetch(`${GITHUB_API}/repos/${owner}/${repo}/commits/${commitSha}`, { headers });
   } catch (err) {
     throw new Error(`[verify commit] could not reach GitHub to confirm the commit: ${err.message}`);
   }

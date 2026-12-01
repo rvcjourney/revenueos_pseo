@@ -32,7 +32,7 @@ import ProgressBar from '../components/ui/ProgressBar.jsx';
 const REFRESH_MS = 8000;
 const ONE_DAY_MS = 86400000;
 
-const IN_PROGRESS_STATUSES = new Set(['queued', 'generating', 'publishing', 'verifying']);
+const IN_PROGRESS_STATUSES = new Set(['queued', 'publish_queued', 'generating', 'publishing', 'verifying']);
 
 const ACTIVITY_META = {
   live: { tone: 'success', verb: 'went live' },
@@ -41,6 +41,7 @@ const ACTIVITY_META = {
   verifying: { tone: 'primary', verb: 'is being verified' },
   generating: { tone: 'primary', verb: 'is generating' },
   queued: { tone: 'neutral', verb: 'was queued' },
+  publish_queued: { tone: 'neutral', verb: 'is waiting in the publish queue' },
   stopped: { tone: 'neutral', verb: 'was stopped' },
   failed: { tone: 'danger', verb: 'failed to generate' },
   verification_failed: { tone: 'danger', verb: 'failed live verification' },
