@@ -3,6 +3,7 @@ import { verifyPageLive, deriveExpectedLiveUrl } from './liveCheck.js';
 import { getVerifiedSourceTarget, getVerifiedDeploymentTarget } from './publishTargets.js';
 import { resolvePseoOutputFolder, DEFAULT_STATIC_OUTPUT } from './publishers/githubTargetPublisher.js';
 import { slugifyForFile } from './staticPageRenderer.js';
+import { describeSiteDeploy, parseDeployRef } from './siteDeployRun.js';
 
 // Re-runs ONLY the live check for pages that were published but not confirmed
 // live ('committed' / 'verification_failed'): no regenerate, no re-publish, no
@@ -87,7 +88,10 @@ export async function recheckEntryLive(entry, deps = {}) {
     timeoutMs: deps.timeoutMs ?? RECHECK_TIMEOUT_MS,
     logTag: LOG,
   });
-  if (!result.live) return { live: false, detail: result.detail || 'Not live yet' };
+  if (!result.live) {
+    const note = await refreshSiteDeployNote(entry, deps).catch(() => null);
+    return { live: false, detail: note || result.detail || 'Not live yet' };
+  }
 
   const { error } = await update(entry.id, liveFields(url, deps.now?.()), { filter: (q) => q.in('generation_status', RECHECK_STATUSES) });
   if (error) {
@@ -96,6 +100,23 @@ export async function recheckEntryLive(entry, deps = {}) {
   }
   console.log(`${LOG} ${entry.id} now LIVE at ${url}`);
   return { live: true, liveUrl: url };
+}
+
+// Still not live: if the page was committed to a site that deploys itself,
+// update its message with what that deploy is doing now (building, failed
+// with the reason, or done). Returns the new message, or null.
+export async function refreshSiteDeployNote(entry, deps = {}) {
+  const ref = parseDeployRef(entry.generation_error);
+  if (!ref) return null;
+  const target = await (deps.getSourceTarget || getVerifiedSourceTarget)(entry.project_id);
+  if (!target || target.method !== 'github') return null;
+  const scoped = { ...target, config: { ...target.config, owner: ref.owner, repo: ref.repo, branch: ref.branch } };
+  const note = await (deps.describeSiteDeploy || describeSiteDeploy)({ target: scoped, sha: ref.sha });
+  if (!note || note === entry.generation_error) return note;
+  const update = deps.updateEntryFields || updateEntryFields;
+  const { error } = await update(entry.id, { generation_error: note }, { filter: (q) => q.in('generation_status', RECHECK_STATUSES) });
+  if (error) console.error(`${LOG} ${entry.id}: saving the site deploy note failed:`, error);
+  return note;
 }
 
 export const RECHECK_COLUMNS = 'id, project_id, keyword, generation_status, generation_error, expected_url, generated_content, project:lpb_projects(source_url)';

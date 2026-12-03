@@ -46,6 +46,7 @@ import EmptyState from '../components/EmptyState.jsx';
 import Modal from '../components/ui/Modal.jsx';
 import ProgressBar from '../components/ui/ProgressBar.jsx';
 import Alert, { InlineError } from '../components/ui/Alert.jsx';
+import { siteDeployState, siteDeployText } from '../lib/siteDeployNote.js';
 
 const POLL_MS = 4000;
 
@@ -89,6 +90,12 @@ const STATUS_META = {
   stopped: { label: 'Stopped', tone: 'neutral', Icon: PauseCircle },
   failed: { label: 'Failed', tone: 'failed', Icon: XCircle },
 };
+
+// A 'committed' page whose site is still building it, or whose site deploy
+// failed (server/pseo/siteDeployRun.js): shown as such instead of the vague
+// "not confirmed live".
+const SITE_BUILDING_META = { label: 'Site building…', tone: 'running', Icon: Loader2, spin: true };
+const SITE_UPDATE_FAILED_META = { label: 'Site update failed', tone: 'failed', Icon: XCircle };
 
 const PREVIEWABLE_STATUSES = new Set([
   'generated',
@@ -465,7 +472,8 @@ function EntryRow({
   const [deleteConfirming, setDeleteConfirming] = useState(false);
   const [regenerateOpen, setRegenerateOpen] = useState(false);
   const [feedback, setFeedback] = useState('');
-  const meta = STATUS_META[entry.generation_status] || STATUS_META.idle;
+  const deployState = entry.generation_status === 'committed' ? siteDeployState(entry) : null;
+  const meta = deployState === 'building' ? SITE_BUILDING_META : deployState === 'failed' ? SITE_UPDATE_FAILED_META : STATUS_META[entry.generation_status] || STATUS_META.idle;
   const Icon = meta.Icon;
   const canPreview = PREVIEWABLE_STATUSES.has(entry.generation_status);
   const hasNotes = entry.seo_notes || entry.geo_notes || entry.aeo_notes;
@@ -510,8 +518,18 @@ function EntryRow({
               string), makes the distinction from "Live" explicit without
               changing the badge itself. The raw generation_error below it
               still carries the specific reason for anyone who wants it. */}
-          <p className="text-xs text-warning font-medium">Published, but we could not confirm the page is publicly live yet.</p>
-          {entry.generation_error && <p className="text-xs text-amber-600 mt-0.5 break-words">{entry.generation_error}</p>}
+          {deployState === 'building' ? (
+            <p className="text-xs text-gray-600 font-medium">Going live soon. The website is still building this page. Nothing to do.</p>
+          ) : deployState === 'failed' ? (
+            <p className="text-xs text-danger font-medium">Not live yet: the website's update failed.</p>
+          ) : (
+            <p className="text-xs text-warning font-medium">Published, but we could not confirm the page is publicly live yet.</p>
+          )}
+          {entry.generation_error && (
+            <p className={`text-xs mt-0.5 break-words ${deployState === 'failed' ? 'text-red-600' : deployState === 'building' ? 'text-gray-500' : 'text-amber-600'}`}>
+              {deployState ? siteDeployText(entry) : entry.generation_error}
+            </p>
+          )}
         </div>
       )}
       {entry.generation_status === 'verification_failed' && (
