@@ -171,6 +171,16 @@ export function wrapWithSidebar(side, asideHtml, mainHtml) {
   return `<div class="pseo-layout-shell"><div class="pseo-layout pseo-layout--${side === 'right' ? 'right' : 'left'}"><aside class="pseo-aside">${asideHtml}</aside><div class="pseo-main">${mainHtml}</div></div></div>`;
 }
 
+// Theme-relative colours for borders and subtle panel fills. They are mixed
+// from the element's own text colour (currentColor) instead of fixed light-
+// theme greys, so a TOC/CTA card reads correctly on a dark site, a light
+// site, and a site with a light/dark toggle (the TOC was a white #fff box
+// with the dark site's light inherited text on quickhowl.com). A browser
+// without color-mix() drops the declaration: the border falls back to its
+// default (currentColor) and the background to transparent, both readable.
+export const THEME_LINE = 'color-mix(in srgb, currentColor 18%, transparent)';
+export const THEME_WASH = 'color-mix(in srgb, currentColor 5%, transparent)';
+
 // Scoped CSS for the layout pieces. Link rules use a repeated class so they
 // outrank each renderer's own article link styling (e.g. the static
 // template's `scope a:not(...)` underline rule) without !important. `hardened` (WordPress) uses !important
@@ -191,8 +201,8 @@ ${s('.pseo-layout--right')}{grid-template-columns:minmax(0,1fr) 240px${i}}
 ${s('.pseo-layout--right > .pseo-aside')}{order:2${i}}
 ${s('.pseo-main')}{min-width:0${i}}
 ${s('.pseo-aside')}{position:sticky${i};top:6rem${i};display:flex${i};flex-direction:column${i};gap:1rem${i};max-height:calc(100vh - 7.5rem)${i};overflow:auto${i}}
-${s('.pseo-toc-nav')}{flex:0 1 auto${i};min-height:0${i};overflow:auto${i};border:1px solid #e5e7eb${i};border-radius:10px${i};padding:1rem 1.1rem${i};background:#fff${i}}
-${s('.pseo-toc-title')}{margin:0 0 .6rem${i};font-size:.75rem${i};font-weight:700${i};letter-spacing:.06em${i};text-transform:uppercase${i};color:#6b7280${i}}
+${s('.pseo-toc-nav')}{flex:0 1 auto${i};min-height:0${i};overflow:auto${i};border:1px solid ${THEME_LINE}${i};border-radius:10px${i};padding:1rem 1.1rem${i};background:transparent${i};color:inherit${i}}
+${s('.pseo-toc-title')}{margin:0 0 .6rem${i};font-size:.75rem${i};font-weight:700${i};letter-spacing:.06em${i};text-transform:uppercase${i};color:inherit${i};opacity:.7${i}}
 ${s('.pseo-toc-nav ol')}{margin:0${i};padding-left:1.1rem${i};list-style:decimal${i}}
 ${s('.pseo-toc-nav li')}{margin:.35rem 0${i};font-size:.9rem${i};line-height:1.4${i}}
 ${s('.pseo-toc-nav.pseo-toc-nav a')}{color:inherit${i};text-decoration:none${i}}
@@ -200,7 +210,7 @@ ${s('.pseo-toc-nav.pseo-toc-nav a:hover')}{color:${accent}${i};text-decoration:u
 ${s('.pseo-aside-cta')}{flex:none${i}}
 ${s('a.pseo-aside-cta-button.pseo-aside-cta-button')}{display:block${i};padding:.85rem 1rem${i};border-radius:10px${i};background:${accent}${i};color:#fff${i};font-weight:700${i};font-size:.95rem${i};line-height:1.35${i};text-align:center${i};text-decoration:none${i};box-shadow:0 6px 18px rgba(0,0,0,.12)${i}}
 ${s('a.pseo-aside-cta-button.pseo-aside-cta-button:hover')}{filter:brightness(1.08)${i};text-decoration:none${i}}
-${s('.pseo-cta-card, .pseo-cta-interactive')}{border:1px solid #e5e7eb${i};border-radius:10px${i};padding:1.1rem 1.2rem${i};background:#f9fafb${i}}
+${s('.pseo-cta-card, .pseo-cta-interactive')}{border:1px solid ${THEME_LINE}${i};border-radius:10px${i};padding:1.1rem 1.2rem${i};background:${THEME_WASH}${i};color:inherit${i}}
 ${s('.pseo-cta-interactive')}{margin-top:3rem${i};padding:2rem${i}}
 ${s('.pseo-cta-card-title')}{margin:0 0 .5rem${i};font-weight:700${i};font-size:1.05rem${i};line-height:1.35${i}}
 ${s('.pseo-cta-card-body p')}{margin:0 0 .6rem${i};font-size:.92rem${i};line-height:1.55${i}}

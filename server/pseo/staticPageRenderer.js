@@ -32,7 +32,7 @@ import { renderShellHead, renderShellWrappers, attrsHtml } from './siteShell.js'
 import { sanitizeReferences, referenceLabel, isReferencesHeading, REFERENCES_HEADING } from './sourceClassifier.js';
 import { placeImagesInSections } from './imagePlacement.js';
 import { applyStatCitations, stripStatRefs, renderDataSourcesHtml } from './statCitations.js';
-import { isDefaultPresentation, hasSidebar, makeHeadingIdFactory, buildTocNavHtml, buildSidebarHtml, buildCtaCardHtml, buildFloatingCtaHtml, wrapWithSidebar, buildLayoutCss } from './pageLayout.js';
+import { isDefaultPresentation, hasSidebar, makeHeadingIdFactory, buildTocNavHtml, buildSidebarHtml, buildCtaCardHtml, buildFloatingCtaHtml, wrapWithSidebar, buildLayoutCss, THEME_LINE, THEME_WASH } from './pageLayout.js';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -177,7 +177,7 @@ export function renderReferencesHtml(references) {
   const items = refs
     .map(
       (r) =>
-        `      <li style="margin:0 0 0.5rem;line-height:1.5;"><a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(r.title)}</a> <span class="pseo-ref-type" style="color:#6b7280;font-size:0.85em;">(${escapeHtml(referenceLabel(r.type))})</span></li>`
+        `      <li style="margin:0 0 0.5rem;line-height:1.5;"><a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(r.title)}</a> <span class="pseo-ref-type" style="opacity:0.7;font-size:0.85em;">(${escapeHtml(referenceLabel(r.type))})</span></li>`
     )
     .join('\n');
   return `    <section class="pseo-references">
@@ -347,14 +347,15 @@ function buildStaticArticleCss(scope, { accent, text, headingFont }) {
   ${scope} ol { list-style: decimal; }
   ${scope} li { margin-bottom: 0.5rem; color: ${textColor}; }
   ${scope} li::marker { color: ${accent}; }
-  ${scope} h2 { font-size: clamp(1.4rem, 3vw, 1.75rem); font-weight: 700; line-height: 1.25; margin: 3rem 0 1.25rem; padding-bottom: 0.6rem; border-bottom: 1px solid #e2e8f0;${headingFont ? ` font-family: ${headingFont};` : ''} color: ${textColor}; }
+  ${scope} h2 { font-size: clamp(1.4rem, 3vw, 1.75rem); font-weight: 700; line-height: 1.25; margin: 3rem 0 1.25rem; padding-bottom: 0.6rem; border-bottom: 1px solid ${THEME_LINE};${headingFont ? ` font-family: ${headingFont};` : ''} color: ${textColor}; }
   ${scope} h3 { font-size: clamp(1.1rem, 2vw, 1.3rem); font-weight: 600; line-height: 1.35; margin: 2.25rem 0 0.75rem;${headingFont ? ` font-family: ${headingFont};` : ''} color: ${textColor}; }
   ${scope} h4 { font-size: 1.05rem; font-weight: 600; line-height: 1.4; margin: 1.75rem 0 0.5rem; color: ${textColor}; }
   ${scope} .pseo-faq h2, ${scope} .pseo-references h2, ${scope} .pseo-data-sources h2 { margin-top: 3rem; }
   ${scope} .pseo-cta h2 { margin-top: 0; padding-bottom: 0; border-bottom: none; }
   ${linkSel} { color: ${accent}; text-decoration: underline; text-underline-offset: 2px; }
   ${linkSel}:hover { opacity: 0.85; }
-  ${scope} th, ${scope} td { border: 1px solid #e2e8f0; padding: 0.65rem 0.9rem; text-align: left; vertical-align: top; }
+  ${scope} th, ${scope} td { border: 1px solid ${THEME_LINE}; padding: 0.65rem 0.9rem; text-align: left; vertical-align: top; }
+  ${scope} thead th { background: ${THEME_WASH}; color: inherit; }
   ${scope} table p { margin: 0; }
   @media (max-width: 640px) { ${scope} table { display: block; overflow-x: auto; } }
   ${scope} .pseo-references ul { list-style: none; padding-left: 0; margin: 0; }
@@ -929,7 +930,7 @@ ${stylesheetLinks}
   .pseo-generated-content ol { list-style: decimal; }
   .pseo-generated-content li { margin-bottom: 0.5rem; }
   .pseo-generated-content .pseo-section { margin: 2.5rem 0; }
-  .pseo-generated-content .pseo-section h2 { font-size: 1.5rem; font-weight: 700; border-bottom: 2px solid #e2e8f0; padding-bottom: 0.4rem; }
+  .pseo-generated-content .pseo-section h2 { font-size: 1.5rem; font-weight: 700; border-bottom: 2px solid ${THEME_LINE}; padding-bottom: 0.4rem; }
   .pseo-generated-content .pseo-section h3 { font-size: 1.2rem; font-weight: 700; }
   .pseo-generated-content .pseo-faq { margin-top: 3rem; }
   .pseo-generated-content .pseo-references { margin-top: 3rem; }
@@ -940,14 +941,14 @@ ${stylesheetLinks}
      stripped of bold weight by the same Preflight h1-h6{font-weight:inherit}
      reset described above. */
   .pseo-generated-content .pseo-faq h2 { font-size: 1.5rem; font-weight: 700; }
-  .pseo-generated-content .faq-item { border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 0.9rem 1.1rem; margin-bottom: 0.75rem; }
+  .pseo-generated-content .faq-item { border: 1px solid ${THEME_LINE}; border-radius: 0.75rem; padding: 0.9rem 1.1rem; margin-bottom: 0.75rem; }
   .pseo-generated-content .faq-item summary { cursor: pointer; font-weight: 600; }
   .pseo-generated-content .faq-answer { margin-top: 0.6rem; }
   .pseo-generated-content .pseo-cta { margin-top: 3rem; padding: 2rem; border-radius: 1rem; background: ${accentColorTint}; text-align: center; }
   .pseo-generated-content .pseo-cta h2 { font-size: 1.5rem; font-weight: 700; }
   .pseo-generated-content .pseo-cta-button { display: inline-block; margin-top: 1rem; padding: 0.7rem 1.6rem; border-radius: ${ctaBorderRadius || '999px'}; background: ${accentColor}; color: #fff; text-decoration: none; font-weight: 600; cursor: pointer; transition: opacity 0.2s ease; }
   .pseo-generated-content .pseo-cta-button:hover { opacity: 0.9; }
-  .pseo-generated-content .pseo-resource-cta { margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid #e2e8f0; }
+  .pseo-generated-content .pseo-resource-cta { margin-top: 2.5rem; padding-top: 1.5rem; border-top: 1px solid ${THEME_LINE}; }
   .pseo-generated-content .pseo-resource-cta p { margin: 0; }
   .pseo-generated-content .pseo-resource-cta-button { display: inline-block; padding: 0.3rem 0.85rem; margin: 0 0.15rem; border-radius: ${ctaBorderRadius || '999px'}; border: 1.5px solid ${accentColor}; color: ${accentColor}; font-weight: 600; font-size: 0.9em; text-decoration: none; cursor: pointer; transition: background-color 0.2s ease, color 0.2s ease; }
   .pseo-generated-content .pseo-resource-cta-button:hover { background-color: ${accentColor}; color: #fff; }
@@ -959,8 +960,8 @@ ${stylesheetLinks}
      rendered completely bare without these rules. */
   .pseo-generated-content table { width: 100%; border-collapse: collapse; margin: 1.75rem 0; font-size: 0.95rem; }
   .pseo-generated-content th,
-  .pseo-generated-content td { border: 1px solid #e2e8f0; padding: 0.65rem 0.9rem; text-align: left; vertical-align: top; }
-  .pseo-generated-content thead th { background: #f8fafc; font-weight: 700; }
+  .pseo-generated-content td { border: 1px solid ${THEME_LINE}; padding: 0.65rem 0.9rem; text-align: left; vertical-align: top; }
+  .pseo-generated-content thead th { background: ${THEME_WASH}; font-weight: 700; }
   /* Form-control reset — confirmed via real computed styles on a live page
      (a contentWriter.js-generated illustrative calculator uses plain
      semantic <form>/<fieldset>/<legend>/<input> markup, with no class of its

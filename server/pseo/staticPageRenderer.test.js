@@ -876,8 +876,10 @@ test('renderStaticHtmlPage: existing table/CTA/heading rules are undisturbed by 
   const fallbackResult = renderStaticHtmlPage({ content: SAMPLE_CONTENT, entry: { keyword: 'best cnc machining' }, companyName: 'Acme Corp' });
   for (const { html } of [chromeResult, fallbackResult]) {
     assert.match(html, /table \{ width: 100%; border-collapse: collapse; margin: 1\.75rem 0; font-size: 0\.95rem; \}/);
-    assert.match(html, /thead th \{ background: #f8fafc; font-weight: 700; \}/);
   }
+  // The site-wrapped page follows the host theme; the fallback template keeps its own light palette.
+  assert.match(chromeResult.html, /thead th \{ background: color-mix\(in srgb, currentColor 5%, transparent\); font-weight: 700; \}/);
+  assert.match(fallbackResult.html, /thead th \{ background: #f8fafc; font-weight: 700; \}/);
 });
 
 // ---- toRgbaTint() generic function-style color support — root cause of a
@@ -975,4 +977,25 @@ test('toRgbaTint() via renderStaticHtmlPage: quickhowl.com/quickicp.com-modeled 
   });
   assert.match(html, /\.pseo-generated-content \.pseo-cta \{[^}]*background:\s*oklch\(54\.8% \.223 262\.9 \/ 0\.08\)/, 'card must be a light 8% tint');
   assert.match(html, /\.pseo-generated-content \.pseo-cta-button \{[^}]*background:\s*oklch\(54\.8% \.223 262\.9\);\s*color:\s*#fff/, 'button must stay the full-strength solid color, with white text, unchanged');
+});
+
+// quickhowl.com (a dark site) showed the sidebar TOC as a white #fff box with
+// the site's light inherited text on it, unreadable. Site-wrapped pages must
+// not paint fixed light-theme fills or greys; panels and lines are mixed from
+// the inherited text colour so they follow dark, light and toggled themes.
+test('renderStaticHtmlPage: site-wrapped page has no fixed light-theme fills (dark-site TOC regression)', () => {
+  const { html } = renderStaticHtmlPage({
+    content: { ...SAMPLE_CONTENT, presentation: { toc: 'left', cta: 'below-toc' } },
+    entry: { keyword: 'best cnc machining' },
+    companyName: 'Acme Corp',
+    siteProfile: { externalChrome: EXTERNAL_CHROME },
+  });
+  assert.match(html, /pseo-toc-nav/);
+  const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  for (const fixed of ['#fff;', '#fff}', '#fff ', '#f9fafb', '#f8fafc', '#e5e7eb', '#e2e8f0', '#6b7280']) {
+    const at = css.indexOf(fixed);
+    const ok = at === -1 || /color:\s*$/.test(css.slice(Math.max(0, at - 12), at));
+    assert.ok(ok, `found fixed colour ${fixed} in site-wrapped CSS: ${css.slice(Math.max(0, at - 80), at + 20)}`);
+  }
+  assert.match(css, /\.pseo-toc-nav\{[^}]*background:transparent;[^}]*color:inherit\}/);
 });
