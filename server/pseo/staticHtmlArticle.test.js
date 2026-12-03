@@ -63,7 +63,7 @@ test('static: paragraph, heading, list and table spacing', () => {
   assert.match(css, /\.pseo-generated-content h2 \{[^}]*margin: 3rem 0 1\.25rem;/);
   assert.match(css, /\.pseo-generated-content h3 \{[^}]*margin: 2\.25rem 0 0\.75rem;/);
   assert.match(css, /\.pseo-generated-content ul, \.pseo-generated-content ol \{ margin: 0 0 1\.25rem; padding-left: 1\.5rem; \}/);
-  assert.match(css, /\.pseo-generated-content th, \.pseo-generated-content td \{ border: 1px solid #e2e8f0;/);
+  assert.match(css, /\.pseo-generated-content th, \.pseo-generated-content td \{ border: 1px solid color-mix\(in srgb, currentColor 18%, transparent\);/);
 });
 
 test('static: the site accent, text colour and heading font come from the captured tokens', () => {
