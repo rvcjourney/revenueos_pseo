@@ -27,6 +27,7 @@ import { collectPageStats, statsStep, statsToReuse } from './pageStats.js';
 import { buildChartSpecs } from './statCharts.js';
 import { resolveSourceDeployPath, publishPlan } from './deployPath.js';
 import { updateEntryFields } from './liveRecheck.js';
+import { describeSiteDeploy } from './siteDeployRun.js';
 import { ensureSiteShell, projectUsesShell, shellStampFor } from './siteShell.js';
 import { choosePublishTarget, hasCredentials, isSourceTarget } from './targetChoice.js';
 import { NOT_SERVING_MESSAGE, runUrlCheck, isUnservedStaticFile } from './urlProbe.js';
@@ -639,6 +640,16 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
 
   const decision = decidePublishVerificationOutcome({ verify, expectedUrl, publishResult });
 
+  // The site builds itself (its own GitHub "Deploy" workflow): if the page
+  // isn't live yet, say what that deploy is doing in plain words: still
+  // building (nothing to do), or failed (the reason and what to do), instead
+  // of "timed out, HTTP 404". Null when there is no workflow to read.
+  let siteDeployNote = null;
+  if (!decision.live && !decision.stopped && sitesBuildsItself(target, afterCommit) && publishResult.commitSha) {
+    siteDeployNote = await describeSiteDeploy({ target, sha: publishResult.commitSha }).catch(() => null);
+    if (siteDeployNote) decision.fields.generation_error = siteDeployNote;
+  }
+
   if (decision.live) {
     // `verified_at` requires a schema migration (supabase/schema.sql) that
     // may not have been applied yet in a given environment — and Supabase
@@ -659,7 +670,7 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
       console.error(`${logTag} Supabase update after verified live publish failed:`, updateError);
     }
     console.log(`${logTag} LIVE confirmed — entryId=${entry.id} url=${expectedUrl} attempts=${verify.attempts} elapsedMs=${verify.elapsedMs}`);
-  } else if (!decision.stopped && !afterCommit && (noDeployWarning || (target.method === 'github' && (await getVerifiedDeploymentTarget(project.id)) === null))) {
+  } else if (!decision.stopped && !afterCommit && !siteDeployNote && (noDeployWarning || (target.method === 'github' && (await getVerifiedDeploymentTarget(project.id)) === null))) {
     // Diagnostic-only enrichment (CLAUDE.md's "prevent future publishes from
     // getting silently stuck" fix) — a 'github' source target with no
     // connected deployment target (vps/vercel/wordpress) can commit
