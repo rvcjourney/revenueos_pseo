@@ -45,3 +45,13 @@ services:
     depends_on:
       - api
     restart: unless-stopped
+
+# A fixed private address range for this app's network, so it never depends
+# on Docker's shared default pools (which run out on servers with many
+# projects: "all predefined address pools have been fully subnetted").
+# Change DOCKER_SUBNET in the root .env if it clashes with another network.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${DOCKER_SUBNET:-10.206.6.0/24}
