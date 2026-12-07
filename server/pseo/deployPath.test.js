@@ -24,12 +24,12 @@ const neverDetect = async () => assert.fail('hosting detection must not run when
 
 // ---- repo -> deploy slug ----
 
-test('findVpsDeploy: lpb_projects.github_repo gives the slug (and app_dir) first', () =>
+test('findVpsDeploy: pseo_projects.github_repo gives the slug (and app_dir) first', () =>
   withOrg(async () => {
     let looked;
     const out = await findVpsDeploy({ owner: ORG, repo: 'client-motsb2b', config: { deploySlug: 'other-slug' }, deps: { lookupBuilderProject: async (r) => ((looked = r), { id: 'motsb2b-x7f2', app_dir: 'artifacts/motsb2b' }) } });
     assert.equal(looked, `${ORG}/client-motsb2b`);
-    assert.deepEqual(out, { slug: 'motsb2b-x7f2', appDir: 'artifacts/motsb2b', source: 'lpb_projects' });
+    assert.deepEqual(out, { slug: 'motsb2b-x7f2', appDir: 'artifacts/motsb2b', source: 'pseo_projects' });
   }));
 
 test('findVpsDeploy: falls back to a valid deploy slug saved on the GitHub connection', () =>
@@ -54,7 +54,7 @@ test('findVpsDeploy: an invalid saved slug, no mapping, or a repo outside the or
 test('resolveSourceDeployPath: repo built by our VPS -> vps-service, without hosting detection', () =>
   withOrg(async () => {
     const path = await resolveSourceDeployPath({ project, sourceTarget: sourceTarget(), deps: { lookupBuilderProject: builderRow('motsb2b-x7f2'), detectHosting: neverDetect } });
-    assert.deepEqual(path, { kind: 'vps-service', repoFullName: `${ORG}/client-motsb2b`, slug: 'motsb2b-x7f2', appDir: undefined, source: 'lpb_projects' });
+    assert.deepEqual(path, { kind: 'vps-service', repoFullName: `${ORG}/client-motsb2b`, slug: 'motsb2b-x7f2', appDir: undefined, source: 'pseo_projects' });
   }));
 
 test('resolveSourceDeployPath: site on Vercel / Netlify / GitHub Pages -> self-deploy (commit only)', () =>

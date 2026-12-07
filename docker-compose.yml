@@ -1,0 +1,47 @@
+# PSEO Agent: the whole app with one command.
+#
+#   docker compose up -d --build     start (or rebuild after code changes)
+#   docker compose logs -f api       follow the backend logs
+#   docker compose down              stop
+#
+# The app is served on http://127.0.0.1:3006 (HTTP_PORT to change it).
+# On the VPS, the existing Caddy forwards the domain to it and handles HTTPS:
+#
+#   revenueospseo.forgegrowth.agency {
+#       reverse_proxy 127.0.0.1:3006
+#   }
+#
+# Settings:
+#   server/.env  backend secrets (Supabase, OpenAI, encryption key, ...)
+#   .env (root)  VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY  (frontend build)
+#                HTTP_PORT  (optional, default 3006)
+
+services:
+  api:
+    build: ./server
+    env_file: ./server/.env
+    environment:
+      PORT: "3001"
+      # Requests reach the API through Docker's private network.
+      TRUST_PROXY: uniquelocal
+    expose:
+      - "3001"
+    init: true
+    # Chromium (Playwright) needs more shared memory than Docker's 64 MB default.
+    shm_size: 1gb
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+      args:
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:-}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:-}
+    ports:
+      # Bound to 127.0.0.1: only the host's own Caddy can reach it, never the
+      # internet directly.
+      - "127.0.0.1:${HTTP_PORT:-3006}:80"
+    depends_on:
+      - api
+    restart: unless-stopped

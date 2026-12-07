@@ -21,7 +21,7 @@ const PAGE_COUNT_VALUES = Array.from({ length: MAX_PAGES }, (_, i) => i + 1);
 // into the PSEO pipeline, for a project that's already set up. Deliberately
 // asks for nothing about publishing — no method picker, no GitHub/VPS/
 // WordPress fields, no credentials, no domain. Those already belong to this
-// project (its already-verified lpb_pseo_publish_targets rows) and are
+// project (its already-verified pseo_publish_targets rows) and are
 // reused automatically the moment this batch is finalized and published.
 //
 // From here on this is the EXACT SAME pipeline Mode 1 (PseoAgentSetup.jsx)

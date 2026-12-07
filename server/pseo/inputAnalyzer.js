@@ -29,7 +29,7 @@ const MAX_TOKENS = 500;
 // researchCompetitors()).
 // ============================================================================
 
-// Exported ONLY so server/test-openai-input-analyzer.js (a temporary,
+// Exported ONLY so server/scripts/compare-openai-input-analyzer.mjs (a temporary,
 // isolated POC — see that file) can reuse the exact same fence-stripping
 // behavior instead of a hand-copied duplicate. No change to this function's
 // own logic, and no other caller anywhere in the real pipeline uses this

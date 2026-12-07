@@ -169,7 +169,8 @@ export default function PseoAgentReview() {
     if (!selectedIds.size) return setCredits(null);
     let cancelled = false;
     estimateCredits(projectId, { pages: selectedIds.size })
-      .then((c) => !cancelled && setCredits(c))
+      // Credits switched off: show no credit costs at all.
+      .then((c) => !cancelled && setCredits(c?.mode === 'off' ? null : c))
       .catch(() => !cancelled && setCredits(null));
     return () => {
       cancelled = true;

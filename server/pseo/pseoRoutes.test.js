@@ -52,7 +52,7 @@ test('validatePublishMethod rejects an unsupported method name', () => {
 });
 
 // resolveProjectAiConfig() — validates+normalizes a request's optional
-// aiProvider/aiModel into what gets persisted on a new lpb_projects row
+// aiProvider/aiModel into what gets persisted on a new pseo_projects row
 // (POST /external-projects, POST /analyze-and-run). Extracted as a pure
 // function, same "no Supabase/network I/O" testing convention as
 // deriveExternalProjectName() above.

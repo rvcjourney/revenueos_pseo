@@ -7,48 +7,36 @@ import { fileURLToPath } from 'node:url';
 // `npm run dev --prefix server`.
 dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.env') });
 
-const REQUIRED_ENV_VARS = [
-  'ANTHROPIC_API_KEY',
-  'MCP_BRIDGE_URL',
-  'MCP_BRIDGE_TOKEN',
-  'SUPABASE_URL',
-  'SUPABASE_KEY',
-  'GITHUB_TOKEN',
-  'GITHUB_ORG',
-  'SERPAPI_API_KEY',
-];
+// Only the database is required to start. Every other key belongs to a
+// feature the user chooses (AI provider and model, publishing method,
+// research), so it is checked when that feature runs, which then fails with a
+// clear message. Missing optional keys are listed once at startup.
+const REQUIRED_ENV_VARS = ['SUPABASE_URL', 'SUPABASE_KEY'];
 
 const missing = REQUIRED_ENV_VARS.filter((key) => !process.env[key]);
 if (missing.length) {
   console.error(
     `Missing required environment variable(s): ${missing.join(', ')}\n` +
-      'Copy .env.example to server/.env and fill them in.'
+      'Copy server/.env.example to server/.env and fill them in.'
   );
   process.exit(1);
 }
 
-// DEPLOY_SERVICE_URL/DEPLOY_SERVICE_TOKEN are only required when the active
-// deploy provider actually needs them — today that's just 'vps_service'
-// (the default). See CLAUDE.md §4.
-if ((process.env.DEPLOY_PROVIDER || 'vps_service') === 'vps_service') {
-  const missingDeploy = ['DEPLOY_SERVICE_URL', 'DEPLOY_SERVICE_TOKEN'].filter((key) => !process.env[key]);
-  if (missingDeploy.length) {
-    console.error(
-      `Missing required environment variable(s) for DEPLOY_PROVIDER=vps_service: ${missingDeploy.join(', ')}\n` +
-        'Copy .env.example to server/.env and fill them in.'
-    );
-    process.exit(1);
-  }
-}
+const OPTIONAL_FEATURES = [
+  { keys: ['OPENAI_API_KEY'], feature: 'OpenAI models' },
+  { keys: ['ANTHROPIC_API_KEY'], feature: 'Claude models' },
+  { keys: ['SERPAPI_API_KEY'], feature: 'competitor research (SerpAPI)' },
+  { keys: ['GEMINI_API_KEY'], feature: 'page images (Gemini)' },
+  { keys: ['GITHUB_TOKEN', 'GITHUB_ORG'], feature: 'managed GitHub repos' },
+  { keys: ['DEPLOY_SERVICE_URL', 'DEPLOY_SERVICE_TOKEN'], feature: 'VPS deploy service' },
+  { keys: ['CREDENTIALS_ENCRYPTION_KEY'], feature: 'saving publish connections' },
+  { keys: ['RESEND_API_KEY'], feature: 'lead and contact emails' },
+];
 
-// OPENAI_API_KEY is only required when AI_PROVIDER is actually set to
-// 'openai' — same conditional pattern as DEPLOY_SERVICE_URL/TOKEN above.
-// AI_PROVIDER itself is optional and defaults to 'claude' (server/lib/aiProvider.js),
-// so a server with no AI_PROVIDER set at all boots exactly as it always has.
-if (process.env.AI_PROVIDER === 'openai' && !process.env.OPENAI_API_KEY) {
-  console.error(
-    'Missing required environment variable(s) for AI_PROVIDER=openai: OPENAI_API_KEY\n' +
-      'Copy .env.example to server/.env and fill them in.'
+const unavailable = OPTIONAL_FEATURES.filter(({ keys }) => keys.some((k) => !process.env[k]));
+if (unavailable.length) {
+  console.warn(
+    'Optional features not configured (they fail with a clear error only when used):\n' +
+      unavailable.map(({ keys, feature }) => `  - ${feature}: ${keys.filter((k) => !process.env[k]).join(', ')}`).join('\n')
   );
-  process.exit(1);
 }

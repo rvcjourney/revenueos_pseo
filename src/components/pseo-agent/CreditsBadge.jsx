@@ -8,16 +8,24 @@ import { fetchCredits } from '../../api.js';
 // credits are unavailable, so the header never shows a made-up number.
 export default function CreditsBadge() {
   const [available, setAvailable] = useState(null);
+  const [off, setOff] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     fetchCredits()
-      .then((a) => !cancelled && setAvailable(a.available))
+      .then((a) => {
+        if (cancelled) return;
+        setOff(a.mode === 'off');
+        setAvailable(a.available);
+      })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // Credits switched off (or not loaded yet): show nothing.
+  if (off) return null;
 
   return (
     <Link

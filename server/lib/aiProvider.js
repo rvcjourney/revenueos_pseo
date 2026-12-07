@@ -11,7 +11,7 @@ import OpenAI from 'openai';
 //
 // Provider/model selection is now a real product feature (not just an env
 // var): a project persists its own `ai_provider`/`ai_model`
-// (lpb_projects.ai_provider/ai_model), and every PSEO stage call site resolves
+// (pseo_projects.ai_provider/ai_model), and every PSEO stage call site resolves
 // its aiConfig from the project row already in scope, threading it down to
 // this module as `{ provider, model }`. AI_PROVIDER/OPENAI_MODEL/
 // ANTHROPIC_MODEL env vars remain as the fallback default for any call that
@@ -40,6 +40,7 @@ export const AI_MODELS = {
     { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', description: 'Highest quality / complex reasoning' },
     { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra', description: 'Balanced quality + cost' },
     { id: 'gpt-5.6-luna', label: 'GPT-5.6 Luna', description: 'Cost-sensitive / high-volume' },
+    { id: 'gpt-4.1-mini', label: 'GPT-4.1 mini', description: 'Fast, low-cost' },
   ],
 };
 
@@ -203,6 +204,15 @@ export async function generateText({
   const stageLabel = stage || 'unspecified';
 
   console.log(`${LOG} stage=${stageLabel} provider=${resolvedProvider} model=${resolvedModel} maxTokens=${maxTokens ?? 'n/a'}`);
+
+  // Keys are optional at startup (server/env.js): the provider the user chose
+  // needs its key only now. Tests inject their own client and skip this.
+  const injected = resolvedProvider === 'openai' ? openaiClient : anthropicClient;
+  const keyName = resolvedProvider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY';
+  if (!injected && !process.env[keyName]) {
+    const label = resolvedProvider === 'openai' ? 'OpenAI' : 'Claude';
+    throw new Error(`${label} is not configured on this server (${keyName} is not set). Choose another AI provider for this website, or add the key.`);
+  }
 
   const signal = AbortSignal.timeout(timeoutMs);
   if (resolvedProvider === 'openai') {

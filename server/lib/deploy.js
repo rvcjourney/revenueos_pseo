@@ -60,6 +60,9 @@ export async function deployViaVpsService({ repoFullName, slug, subdomain, appDi
 export const DEPLOY_REQUEST_TIMEOUT_MS = Number(process.env.DEPLOY_REQUEST_TIMEOUT_MS) || 15 * 60 * 1000;
 
 async function postDeploy(body, fetchImpl) {
+  if (!process.env.DEPLOY_SERVICE_URL || !process.env.DEPLOY_SERVICE_TOKEN) {
+    return { ok: false, detail: 'VPS deploy service is not configured on this server (DEPLOY_SERVICE_URL / DEPLOY_SERVICE_TOKEN are not set)' };
+  }
   try {
     const res = await fetchImpl(`${process.env.DEPLOY_SERVICE_URL}/deploy`, {
       signal: AbortSignal.timeout(DEPLOY_REQUEST_TIMEOUT_MS),
@@ -152,7 +155,7 @@ export async function checkLive(liveUrl, retries = LIVE_CHECK_RETRIES, shouldSto
 // the gate holds even if this ever gets called from somewhere else later.
 export async function runDeployment(generationId, projectId, repoFullName) {
   const { data: gen } = await supabase
-    .from('lpb_generations')
+    .from('pseo_generations')
     .select('stage, stage_status')
     .eq('id', generationId)
     .single();
@@ -187,7 +190,7 @@ export async function runDeployment(generationId, projectId, repoFullName) {
   // not just the site itself) — '' (repo root) if never detected, which
   // keeps this backward-compatible with any repo shaped the simple way.
   const { data: projectBefore } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('live_url, app_dir')
     .eq('id', projectId)
     .single();
@@ -202,7 +205,7 @@ export async function runDeployment(generationId, projectId, repoFullName) {
   }
 
   await supabase
-    .from('lpb_generations')
+    .from('pseo_generations')
     .update({ deploy_result: { provider: providerName, ...result } })
     .eq('id', generationId);
 
@@ -219,6 +222,6 @@ export async function runDeployment(generationId, projectId, repoFullName) {
     return;
   }
 
-  await supabase.from('lpb_projects').update({ live_url: result.liveUrl, subdomain }).eq('id', projectId);
+  await supabase.from('pseo_projects').update({ live_url: result.liveUrl, subdomain }).eq('id', projectId);
   await setStage(generationId, 'live', 'done');
 }

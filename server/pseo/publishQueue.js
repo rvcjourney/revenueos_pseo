@@ -35,15 +35,15 @@ function queueFor(projectId) {
 
 const defaultDeps = {
   setStatus: async (entryId, fields) => {
-    const { error } = await supabase.from('lpb_pseo_entries').update(fields).eq('id', entryId);
+    const { error } = await supabase.from('pseo_entries').update(fields).eq('id', entryId);
     if (error) console.error(`${LOG} saving status for ${entryId} failed:`, error);
   },
   loadProject: async (projectId, userId) => {
-    const { data } = await supabase.from('lpb_projects').select('*').eq('id', projectId).eq('user_id', userId).single();
+    const { data } = await supabase.from('pseo_projects').select('*').eq('id', projectId).eq('user_id', userId).single();
     return data || null;
   },
   loadEntry: async (entryId, projectId, userId) => {
-    const { data } = await supabase.from('lpb_pseo_entries').select('*').eq('id', entryId).eq('project_id', projectId).eq('user_id', userId).single();
+    const { data } = await supabase.from('pseo_entries').select('*').eq('id', entryId).eq('project_id', projectId).eq('user_id', userId).single();
     return data || null;
   },
   publishEntry,
@@ -154,7 +154,7 @@ async function runJob(job) {
 // resumeInterruptedAutoRuns() (marked failed, retriable), as before.
 export async function resumePublishQueue() {
   const { data, error } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('id, project_id, user_id, created_at')
     .eq('generation_status', QUEUED_STATUS)
     .order('created_at', { ascending: true });

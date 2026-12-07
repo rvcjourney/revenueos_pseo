@@ -949,7 +949,7 @@ export async function removePageFromRepo({ project, entry, siteProfile }) {
 //     the card to our own page) rather than Option 1 (write a real article
 //     body into the site's separate per-post template/content map). This is
 //     now a FULL publish: our page's own URL is live-checked and
-//     lpb_pseo_entries is marked `published` with the real `live_url`.
+//     pseo_entries is marked `published` with the real `live_url`.
 //   - not detected: the original standalone-route path — writes rendered's
 //     own page file, wires it into the routing file at its own root-level
 //     route, live-checks that page's own URL, and marks the entry
@@ -1151,7 +1151,7 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
   // retry loop, same reasoning as publishEntry.js's connected-target path:
   // gives the UI a distinct in-flight state instead of it being
   // indistinguishable from the (much faster) commit/deploy step above.
-  const { error: verifyingError } = await supabase.from('lpb_pseo_entries').update({ generation_status: 'verifying' }).eq('id', entry.id);
+  const { error: verifyingError } = await supabase.from('pseo_entries').update({ generation_status: 'verifying' }).eq('id', entry.id);
   if (verifyingError) console.error(`${LOG} Supabase update of generation_status='verifying' failed:`, verifyingError);
 
   const { reachable, stopped } = await checkLive(pageUrl, undefined, shouldStop);
@@ -1159,7 +1159,7 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
   if (stopped) {
     console.log(`${LOG} stopped by user request — entryId=${entry.id} — commit already landed (commitSha=${commitSha}), live-check interrupted`);
     const { error: updateError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('pseo_entries')
       .update({ generation_status: 'stopped', generation_error: null, stopped_by_user: true, stopped_at_stage: 'verifying' })
       .eq('id', entry.id);
     if (updateError) console.error(`${LOG} Supabase update of generation_status='stopped' failed:`, updateError);
@@ -1188,7 +1188,7 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
     const errMsg = `Deployed, but ${pageUrl} did not respond OK within the retry window.`;
     console.warn(`${LOG} committed but NOT confirmed live — ${errMsg}`);
     const { error: updateError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('pseo_entries')
       .update({ generation_status: 'committed', generation_error: errMsg })
       .eq('id', entry.id);
     if (updateError) console.error(`${LOG} Supabase update of generation_status='committed' failed:`, updateError);
@@ -1198,7 +1198,7 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
 
   const nowIso = new Date().toISOString();
   const { error: updateError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .update({
       status: 'published',
       live_url: pageUrl,
@@ -1214,7 +1214,7 @@ export async function publishPage({ project, rendered, entry, siteProfile, conte
     // here is a bookkeeping problem, not a publish failure, so this doesn't
     // throw (that would misreport a successful publish as failed). Logged
     // clearly so it's not silently lost either.
-    console.error(`${LOG} Supabase update to lpb_pseo_entries failed:`, updateError);
+    console.error(`${LOG} Supabase update to pseo_entries failed:`, updateError);
   }
 
   console.log(`${LOG} done — routePath=${targetRoutePath} liveUrl=${pageUrl} commitSha=${commitSha}`);

@@ -12,7 +12,7 @@ function stripTrailingDot(name) {
   return name.toLowerCase().replace(/\.$/, '');
 }
 
-// Real DNS lookup against a lpb_custom_domains row — apex domains must
+// Real DNS lookup against a pseo_custom_domains row — apex domains must
 // resolve (A) to the VPS IP; subdomains are expected to CNAME to
 // <slug>.b2botix.ai, falling back to a direct A record at the VPS IP for
 // setups where a CNAME isn't used/available at that name. Never throws —

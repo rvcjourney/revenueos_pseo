@@ -159,6 +159,10 @@ export async function searchStats({ keyword, topic, country, provider, model, bl
     console.log(`${LOG} skipped — provider=${provider} is not supported (OpenAI only)`);
     return { stats: [], sources: [], skipped: 'only-openai-supported' };
   }
+  if (!generateImpl && !process.env.OPENAI_API_KEY) {
+    console.log(`${LOG} skipped — OPENAI_API_KEY is not set`);
+    return { stats: [], sources: [], skipped: 'openai-key-not-set' };
+  }
   if (!str(keyword)) throw new Error('searchStats: keyword is required');
   if (model) {
     const { valid, error } = validateProviderModel('openai', model);

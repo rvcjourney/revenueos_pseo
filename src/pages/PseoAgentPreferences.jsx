@@ -38,7 +38,7 @@ const METHOD_LABEL = { github: 'GitHub', vercel: 'Vercel', vps: 'VPS', wordpress
 // Step 2 of the workflow: Setup (connection verified) → Content Preferences
 // → Keyword review → Generate. Saving here never starts generation — only
 // "Finalize Keywords" on the review page does. Preferences are stored on the
-// project (server: lpb_projects.content_preferences), so returning to this
+// project (server: pseo_projects.content_preferences), so returning to this
 // page later shows what was saved. Router state from Setup (plan/entries)
 // is passed through to the review page untouched.
 export default function PseoAgentPreferences() {
@@ -83,7 +83,8 @@ export default function PseoAgentPreferences() {
     if (formError) return;
     let cancelled = false;
     estimateCredits(projectId, { contentPreferences: value })
-      .then((c) => !cancelled && setCredits(c))
+      // Credits switched off: show no credit costs at all.
+      .then((c) => !cancelled && setCredits(c?.mode === 'off' ? null : c))
       .catch(() => !cancelled && setCredits(null));
     return () => {
       cancelled = true;

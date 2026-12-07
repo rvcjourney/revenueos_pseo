@@ -2,8 +2,8 @@ import { supabase as defaultClient } from '../lib/supabase.js';
 import { DEFAULT_COMPONENT_CREDITS, DEFAULT_SECTION_REWRITE_CREDITS } from './creditRules.js';
 
 // Credit accounting — every call goes through the locked database functions
-// in supabase/credits.sql (credit_reserve / credit_use / credit_return /
-// credit_grant / credit_sweep_expired), so two jobs can never spend the
+// in supabase/migrations (pseo_credit_reserve / pseo_credit_use / pseo_credit_return /
+// pseo_credit_grant / pseo_credit_sweep_expired), so two jobs can never spend the
 // same credits and a retried call never charges twice.
 //
 // Safety: credits must never break page generation by accident.
@@ -32,11 +32,19 @@ export function clearSettingsCache() {
   settingsCache = null;
 }
 
+// Master switch in server/.env: CREDITS_ENABLED=true turns the credit system
+// on; anything else (false, or not set) keeps it off whatever the database
+// says. When on, pseo_credit_settings.mode picks 'shadow' or 'enforce'.
+export function creditsEnabledByEnv() {
+  return String(process.env.CREDITS_ENABLED || '').trim().toLowerCase() === 'true';
+}
+
 export async function getSettings({ client = defaultClient, fresh = false } = {}) {
+  if (!creditsEnabledByEnv()) return FALLBACK_SETTINGS; // mode 'off'
   if (!fresh && settingsCache && Date.now() - settingsCache.at < SETTINGS_TTL_MS) return settingsCache.value;
-  const { data, error } = await client.from('lpb_credit_settings').select('*').eq('id', 1).maybeSingle();
+  const { data, error } = await client.from('pseo_credit_settings').select('*').eq('id', 1).maybeSingle();
   if (error || !data) {
-    // Credit tables not created yet (supabase/credits.sql not run) — credits off.
+    // Credit tables not created yet (supabase/migrations not run) — credits off.
     if (error) console.warn(`${LOG} settings unavailable — credits are off: ${error.message}`);
     settingsCache = { at: Date.now(), value: FALLBACK_SETTINGS };
     return FALLBACK_SETTINGS;
@@ -66,7 +74,7 @@ export function isCreditAdmin(user) {
 }
 
 export async function getAccount(userId, { client = defaultClient } = {}) {
-  const { data, error } = await client.from('lpb_credit_accounts').select('balance, reserved, is_internal').eq('user_id', userId).maybeSingle();
+  const { data, error } = await client.from('pseo_credit_accounts').select('balance, reserved, is_internal').eq('user_id', userId).maybeSingle();
   if (error) throw new Error(`could not load credit account: ${error.message}`);
   const balance = data?.balance ?? 0;
   const reserved = data?.reserved ?? 0;
@@ -79,7 +87,7 @@ export async function getAccount(userId, { client = defaultClient } = {}) {
 export async function reserveCredits({ userId, credits, key, operation, entryId = null, projectId = null, breakdown = null }, { client = defaultClient } = {}) {
   const settings = await getSettings({ client });
   if (settings.mode === 'off' || !userId) return { ok: true, skipped: true };
-  const { data, error } = await client.rpc('credit_reserve', {
+  const { data, error } = await client.rpc('pseo_credit_reserve', {
     p_user: userId,
     p_credits: credits,
     p_key: key,
@@ -103,7 +111,7 @@ export async function reserveCredits({ userId, credits, key, operation, entryId 
 // released by the sweeper.
 export async function useCredits(hold, { finalCredits = null, breakdown = null } = {}, { client = defaultClient } = {}) {
   if (!hold?.reservationId) return { ok: true, skipped: true };
-  const { data, error } = await client.rpc('credit_use', { p_reservation: hold.reservationId, p_final_credits: finalCredits, p_breakdown: breakdown });
+  const { data, error } = await client.rpc('pseo_credit_use', { p_reservation: hold.reservationId, p_final_credits: finalCredits, p_breakdown: breakdown });
   if (error) {
     console.error(`${LOG} use failed — reservation=${hold.reservationId}: ${error.message}`);
     return { ok: false, error: error.message };
@@ -114,7 +122,7 @@ export async function useCredits(hold, { finalCredits = null, breakdown = null }
 // Release a hold without charging. Never throws.
 export async function returnCredits(hold, reason, { client = defaultClient } = {}) {
   if (!hold?.reservationId) return { ok: true, skipped: true };
-  const { data, error } = await client.rpc('credit_return', { p_reservation: hold.reservationId, p_reason: reason || null });
+  const { data, error } = await client.rpc('pseo_credit_return', { p_reservation: hold.reservationId, p_reason: reason || null });
   if (error) {
     console.error(`${LOG} return failed — reservation=${hold.reservationId}: ${error.message}`);
     return { ok: false, error: error.message };
@@ -127,7 +135,7 @@ export async function grantCredits({ userId, credits, kind = 'grant', reason, ke
   if (!userId) return { ok: false, reason: 'missing_user' };
   if (!Number.isInteger(credits) || credits === 0) return { ok: false, reason: 'invalid_credits' };
   if (!String(reason || '').trim()) return { ok: false, reason: 'missing_reason' };
-  const { data, error } = await client.rpc('credit_grant', {
+  const { data, error } = await client.rpc('pseo_credit_grant', {
     p_user: userId,
     p_credits: credits,
     p_kind: kind,
@@ -144,8 +152,8 @@ export async function grantCredits({ userId, credits, kind = 'grant', reason, ke
 // holds ("credits returned — page failed"), newest first.
 export async function getHistory(userId, { limit = 100, client = defaultClient } = {}) {
   const [ledger, returned] = await Promise.all([
-    client.from('lpb_credit_ledger').select('id, kind, credits, balance_after, entry_id, project_id, reason, breakdown, created_at').eq('user_id', userId).order('created_at', { ascending: false }).limit(limit),
-    client.from('lpb_credit_reservations').select('id, credits, entry_id, project_id, return_reason, settled_at').eq('user_id', userId).eq('status', 'returned').order('settled_at', { ascending: false }).limit(limit),
+    client.from('pseo_credit_ledger').select('id, kind, credits, balance_after, entry_id, project_id, reason, breakdown, created_at').eq('user_id', userId).order('created_at', { ascending: false }).limit(limit),
+    client.from('pseo_credit_reservations').select('id, credits, entry_id, project_id, return_reason, settled_at').eq('user_id', userId).eq('status', 'returned').order('settled_at', { ascending: false }).limit(limit),
   ]);
   if (ledger.error) throw new Error(`could not load credit history: ${ledger.error.message}`);
   const rows = (ledger.data || []).map((l) => ({ type: l.kind === 'debit' ? 'used' : l.credits > 0 ? (l.kind === 'purchase' ? 'bought' : 'added') : 'removed', credits: l.credits, balanceAfter: l.balance_after, entryId: l.entry_id, projectId: l.project_id, reason: l.reason, breakdown: l.breakdown, at: l.created_at }));
@@ -157,7 +165,7 @@ export async function getHistory(userId, { limit = 100, client = defaultClient }
 export async function sweepExpiredHolds({ client = defaultClient } = {}) {
   const settings = await getSettings({ client });
   if (settings.mode === 'off') return 0;
-  const { data, error } = await client.rpc('credit_sweep_expired');
+  const { data, error } = await client.rpc('pseo_credit_sweep_expired');
   if (error) {
     console.error(`${LOG} sweep failed: ${error.message}`);
     return 0;

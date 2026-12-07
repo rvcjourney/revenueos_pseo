@@ -15,13 +15,13 @@ const router = createRouter();
 router.get('/', async (req, res) => {
   const limit = Number(req.query.limit) || 20;
   const { data, error } = await supabase
-    .from('lpb_generations')
+    .from('pseo_generations')
     .select('id, project_id, stage, stage_status, created_at')
     .eq('user_id', req.user.id)
     .order('created_at', { ascending: false })
     .limit(limit);
   if (error) {
-    console.error('Supabase select from lpb_generations failed:', error);
+    console.error('Supabase select from pseo_generations failed:', error);
     return res.status(500).json({ error: error.message, supabaseError: error.message });
   }
   res.json(data);
@@ -29,7 +29,7 @@ router.get('/', async (req, res) => {
 
 router.get('/:id', async (req, res) => {
   const { data, error } = await supabase
-    .from('lpb_generations')
+    .from('pseo_generations')
     .select('*')
     .eq('id', req.params.id)
     .eq('user_id', req.user.id)
@@ -41,7 +41,7 @@ router.get('/:id', async (req, res) => {
   let liveUrl = null;
   if (data.project_id) {
     const { data: proj } = await supabase
-      .from('lpb_projects')
+      .from('pseo_projects')
       .select('github_repo, live_url')
       .eq('id', data.project_id)
       .single();
@@ -79,7 +79,7 @@ router.post('/:id/complete', async (req, res) => {
   const generationId = req.params.id;
 
   const { data, error } = await supabase
-    .from('lpb_generations')
+    .from('pseo_generations')
     .select('bridge_response, mode')
     .eq('id', generationId)
     .eq('user_id', req.user.id)
@@ -124,7 +124,7 @@ router.post('/:id/complete', async (req, res) => {
 router.post('/:id/resume', async (req, res) => {
   const generationId = req.params.id;
   const { data: gen, error } = await supabase
-    .from('lpb_generations')
+    .from('pseo_generations')
     .select('*')
     .eq('id', generationId)
     .eq('user_id', req.user.id)
@@ -161,7 +161,7 @@ router.post('/:id/resume', async (req, res) => {
   let project = null;
   if (gen.project_id) {
     const { data: proj } = await supabase
-      .from('lpb_projects')
+      .from('pseo_projects')
       .select('github_repo, last_pushed_commit')
       .eq('id', gen.project_id)
       .single();

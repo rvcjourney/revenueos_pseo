@@ -45,7 +45,7 @@ export function serializePublishTarget(row) {
 }
 
 // Multi-connection support ("Final Stage: Deployment Integration",
-// supabase/schema.sql's `unique(project_id, method)`) — a project can now
+// supabase/migrations's `unique(project_id, method)`) — a project can now
 // hold up to one row PER METHOD at once. `method` itself is the
 // source-vs-deployment split: 'github' and 'nextjs' are SOURCE methods (they
 // commit pages to GitHub), the other three are DEPLOYMENT-only methods (they
@@ -59,11 +59,11 @@ const DEPLOYMENT_METHODS = ['vercel', 'vps', 'wordpress'];
 // status — pending/verified/failed), RAW (including encrypted_credentials)
 // — callers that only need to show connection status to a client MUST go
 // through serializePublishTarget() before responding. Mirrors
-// routes/domains.js's GET /:projectId pattern for lpb_custom_domains, the
+// routes/domains.js's GET /:projectId pattern for pseo_custom_domains, the
 // existing multi-row-per-project precedent in this codebase.
 export async function getPublishTargetsForProject(projectId, userId) {
   const { data, error } = await supabase
-    .from('lpb_pseo_publish_targets')
+    .from('pseo_publish_targets')
     .select('*')
     .eq('project_id', projectId)
     .eq('user_id', userId)
@@ -82,7 +82,7 @@ export async function getPublishTargetsForProject(projectId, userId) {
 // sites everything else uses; this is only their shared query.
 export async function getVerifiedPublishTargets(projectId) {
   const { data, error } = await supabase
-    .from('lpb_pseo_publish_targets')
+    .from('pseo_publish_targets')
     .select('*')
     .eq('project_id', projectId)
     .eq('status', 'verified');
@@ -148,7 +148,7 @@ export async function verifyTargetCredentials({ method, config, token }) {
 }
 
 // Creates or replaces this project's publish target FOR THIS METHOD (one row
-// per (project, method) — see schema.sql's `unique(project_id, method)`, the
+// per (project, method) — see supabase/migrations's `unique(project_id, method)`, the
 // "Final Stage: Deployment Integration" multi-connection support) — running
 // verification FIRST and only persisting anything if it passes, so an
 // invalid token/repo is never stored at all, encrypted or not. Connecting a
@@ -180,7 +180,7 @@ export async function saveAndVerifyPublishTarget({ projectId, userId, method, co
     // keeping around, and doing so would just be one more copy of a secret
     // that's already known-invalid to leak.
     await supabase
-      .from('lpb_pseo_publish_targets')
+      .from('pseo_publish_targets')
       .upsert(
         { project_id: projectId, user_id: userId, method, config, encrypted_credentials: null, status: 'failed', updated_at: new Date().toISOString() },
         { onConflict: 'project_id,method' }
@@ -202,7 +202,7 @@ export async function saveAndVerifyPublishTarget({ projectId, userId, method, co
   };
 
   const { data, error } = await supabase
-    .from('lpb_pseo_publish_targets')
+    .from('pseo_publish_targets')
     .upsert(
       {
         project_id: projectId,
@@ -228,7 +228,7 @@ export async function saveAndVerifyPublishTarget({ projectId, userId, method, co
 }
 
 export async function deletePublishTarget(id, userId) {
-  const { error } = await supabase.from('lpb_pseo_publish_targets').delete().eq('id', id).eq('user_id', userId);
+  const { error } = await supabase.from('pseo_publish_targets').delete().eq('id', id).eq('user_id', userId);
   if (error) {
     console.error('[pseo:publish-targets] delete failed:', error);
     return { ok: false, error: error.message };

@@ -45,7 +45,7 @@ import { autoFixContent } from './contentAutoFix.js';
 // getContentForEntry() below — same §10 "export once shared" rule.
 export async function loadCompanyData(projectId) {
   const { data: latestGeneration } = await supabase
-    .from('lpb_generations')
+    .from('pseo_generations')
     .select('company_data')
     .eq('project_id', projectId)
     .order('created_at', { ascending: false })
@@ -58,7 +58,7 @@ export async function loadCompanyData(projectId) {
 // are the expensive ones (Claude calls, plus step 2's SerpAPI call) —
 // previously every render/publish re-ran them from scratch, even when only
 // iterating on template styling with content that hadn't changed at all. If
-// the entry already has saved generated_content (lpb_pseo_entries.
+// the entry already has saved generated_content (pseo_entries.
 // generated_content/page_blueprint — CLAUDE.md §14) and the caller didn't
 // explicitly ask to regenerate, this reuses it: zero Claude calls, zero
 // SerpAPI calls. Otherwise it runs the full steps 1→4 chain and PERSISTS the
@@ -240,7 +240,7 @@ export async function getContentForEntry({ project, entry, regenerate, logTag, r
     }
 
     const { error: saveError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('pseo_entries')
       .update({ page_blueprint: blueprint, generated_content: content, last_edited_at: new Date().toISOString() })
       .eq('id', entry.id);
     if (saveError) {
@@ -289,7 +289,7 @@ async function reconcileSavedInteractiveCta({ project, entry, content, siteProfi
       return { ...content, cta: { ...content.cta, interactive } };
     },
   });
-  const { error } = await supabase.from('lpb_pseo_entries').update({ generated_content: next }).eq('id', entry.id);
+  const { error } = await supabase.from('pseo_entries').update({ generated_content: next }).eq('id', entry.id);
   if (error) console.error(`${logTag} saving interactive CTA failed:`, error);
   return next;
 }
@@ -347,7 +347,7 @@ async function reconcileSavedImages({ project, entry, content, imageCount, aiCon
       },
     });
   }
-  const { error } = await supabase.from('lpb_pseo_entries').update({ generated_content: next }).eq('id', entry.id);
+  const { error } = await supabase.from('pseo_entries').update({ generated_content: next }).eq('id', entry.id);
   if (error) console.error(`${logTag} saving reconciled images failed:`, error);
   return next;
 }
@@ -363,7 +363,7 @@ async function reconcileSavedImages({ project, entry, content, imageCount, aiCon
 // same graceful-degradation convention as every other PSEO read in this file.
 async function fetchExistingPublishedPages(projectId, excludeEntryId) {
   const { data, error } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('id, keyword, generated_content')
     .eq('project_id', projectId)
     .in('status', ['published', 'scheduled']);
@@ -418,7 +418,7 @@ async function fetchExistingPublishedPages(projectId, excludeEntryId) {
 // separate guess from `result.live`/`result.committed`, it just trusts what
 // got written here (CLAUDE.md §16).
 // Pure decision logic for "given a deploy/publish result and its
-// independent live-check, what should be written to lpb_pseo_entries, and
+// independent live-check, what should be written to pseo_entries, and
 // is this page actually LIVE?" — extracted specifically so this exact
 // decision (the real "mark LIVE" logic, CLAUDE.md's Final Stage deployment
 // integration, step 6) can be unit-tested without any network/Supabase I/O,
@@ -555,7 +555,7 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
   if (!operationSucceeded) {
     const errMsg = publishResult.message || publishResult.error || `Publish via ${target.method} failed`;
     console.warn(`${logTag} deploy operation itself failed — entryId=${entry.id} — ${errMsg}`);
-    const { error: updateError } = await supabase.from('lpb_pseo_entries').update({ generation_status: 'failed', generation_error: errMsg }).eq('id', entry.id);
+    const { error: updateError } = await supabase.from('pseo_entries').update({ generation_status: 'failed', generation_error: errMsg }).eq('id', entry.id);
     if (updateError) console.error(`${logTag} Supabase update of generation_status='failed' failed:`, updateError);
     return { ...publishResult, committed: false, live: false, liveUrl: null, expectedUrl: null, verify: null };
   }
@@ -608,7 +608,7 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
     // live-check loop starts — so the UI shows a distinct state for this
     // window instead of it being indistinguishable from the much faster
     // commit step above under the old single 'publishing' value.
-    const { error: verifyingError } = await supabase.from('lpb_pseo_entries').update({ generation_status: 'verifying' }).eq('id', entry.id);
+    const { error: verifyingError } = await supabase.from('pseo_entries').update({ generation_status: 'verifying' }).eq('id', entry.id);
     if (verifyingError) console.error(`${logTag} Supabase update of generation_status='verifying' failed:`, verifyingError);
     verify = await verifyPageLive({
       url: expectedUrl,
@@ -651,7 +651,7 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
   }
 
   if (decision.live) {
-    // `verified_at` requires a schema migration (supabase/schema.sql) that
+    // `verified_at` requires a schema migration (supabase/migrations) that
     // may not have been applied yet in a given environment — and Supabase
     // fails the ENTIRE update if even one column doesn't exist (a known,
     // previously-hit gotcha in this codebase, CLAUDE.md §9). Rather than let

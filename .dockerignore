@@ -1,0 +1,18 @@
+# Build context for docker/web.Dockerfile (the frontend).
+# The backend has its own context and ignore file (server/).
+node_modules
+dist
+dist-embed
+server
+vps-deploy-service
+supabase
+docs
+.git
+.github
+.claude
+
+# Secrets: never sent to the Docker build.
+.env
+.env.*
+!.env.example
+.mcp.json

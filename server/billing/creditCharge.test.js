@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chargePageGeneration, chargeAddedParts, chargeSectionRewrite, checkBatchCredits, InsufficientCreditsError } from './creditCharge.js';
 
 // In-memory stand-in for the database functions (same rules as
-// supabase/credits.sql): idempotent holds, use once, return once.
+// supabase/migrations): idempotent holds, use once, return once.
 function fakeLedger({ mode = 'shadow', balance = 100, internal = false } = {}) {
   const state = { balance, reserved: 0, holds: new Map(), log: [] };
   const settings = { mode, componentCredits: { content: 10, toc: 2, sticky_cta: 2, interactive_cta: 5, image: 5 }, sectionRewriteCredits: 5 };

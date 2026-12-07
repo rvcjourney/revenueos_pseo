@@ -9,7 +9,7 @@ import { sanitizeCapturedHtml, extractChromeFromDom } from './websiteSnapshot.js
 // browser at desktop size. Static/VPS pages are wrapped in it instead of
 // re-scraping the homepage for every page (staticPageRenderer.js).
 //
-// Storage: lpb_projects.site_shell (jsonb, small) + lpb_site_shell_css (the
+// Storage: pseo_projects.site_shell (jsonb, small) + pseo_site_shell_css (the
 // CSS text, one row per content-hashed name). Downloaded CSS is published next
 // to the pages (<folder>/_shell/<name>.css) so pages keep their styles when the
 // site redeploys and its hashed CSS file names change.
@@ -383,14 +383,14 @@ export async function captureSiteShell({ sourceUrl, deps = {} }) {
 export async function saveSiteShell({ projectId, shell, css, db = supabase }) {
   const rows = Object.entries(css).map(([name, text]) => ({ project_id: projectId, name, css: text }));
   if (rows.length) {
-    const { error } = await db.from('lpb_site_shell_css').upsert(rows, { onConflict: 'project_id,name', ignoreDuplicates: true });
+    const { error } = await db.from('pseo_site_shell_css').upsert(rows, { onConflict: 'project_id,name', ignoreDuplicates: true });
     if (error) throw new Error(`saving shell CSS failed: ${error.message}`);
   }
-  const { error } = await db.from('lpb_projects').update({ site_shell: shell }).eq('id', projectId);
+  const { error } = await db.from('pseo_projects').update({ site_shell: shell }).eq('id', projectId);
   if (error) throw new Error(`saving site shell failed: ${error.message}`);
   // CSS no longer referenced: already-published pages keep their own copies.
   const names = Object.keys(css);
-  let del = db.from('lpb_site_shell_css').delete().eq('project_id', projectId);
+  let del = db.from('pseo_site_shell_css').delete().eq('project_id', projectId);
   if (names.length) del = del.not('name', 'in', `(${names.map((n) => `"${n}"`).join(',')})`);
   const { error: delError } = await del;
   if (delError) console.warn(`${LOG} pruning old shell CSS failed (harmless): ${delError.message}`);
@@ -403,7 +403,7 @@ export async function loadSiteShell(project, { db = supabase } = {}) {
   if (!shell || (!shell.headerHtml && !shell.footerHtml)) return null;
   const names = (shell.head || []).filter((h) => h.type === 'css').map((h) => h.name);
   if (!names.length) return { ...shell, css: {} };
-  const { data, error } = await db.from('lpb_site_shell_css').select('name, css').eq('project_id', project.id).in('name', names);
+  const { data, error } = await db.from('pseo_site_shell_css').select('name, css').eq('project_id', project.id).in('name', names);
   if (error) {
     console.warn(`${LOG} loading shell CSS failed — using the scraped header/footer instead: ${error.message}`);
     return null;
@@ -548,7 +548,7 @@ export function projectUsesShell({ deploymentTarget, sourceTarget }) {
 }
 
 async function readStoredShell(projectId) {
-  const { data, error } = await supabase.from('lpb_projects').select('site_shell').eq('id', projectId).single();
+  const { data, error } = await supabase.from('pseo_projects').select('site_shell').eq('id', projectId).single();
   if (error) throw new Error(error.message);
   return data?.site_shell || null;
 }
@@ -620,7 +620,7 @@ export async function captureAllShells({ projects, deps, onProgress = () => {} }
 
 // ---- which shell each page was published with ----
 
-// The hash to stamp on a page (lpb_pseo_entries.site_shell_hash) when it was
+// The hash to stamp on a page (pseo_entries.site_shell_hash) when it was
 // just written as a static HTML file wrapped in the stored shell; null when
 // no shell was used (no shell yet, or a React/Next.js/WordPress page).
 export function shellStampFor(siteProfile, publishResult) {

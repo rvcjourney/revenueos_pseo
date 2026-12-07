@@ -17,16 +17,16 @@ const RECHECK_TIMEOUT_MS = 20 * 1000; // a quick look, not the 8-minute publish 
 const MAX_PER_SWEEP = 50;
 
 // Updates an entry, dropping any column the database doesn't have yet
-// (PGRST204, schema.sql not re-run) so the fields that exist still land.
+// (PGRST204, supabase/migrations not re-run) so the fields that exist still land.
 export async function updateEntryFields(entryId, fields, { logTag = LOG, filter, db = supabase } = {}) {
   let rest = { ...fields };
   for (let tries = 0; tries < 4; tries++) {
-    let query = db.from('lpb_pseo_entries').update(rest).eq('id', entryId);
+    let query = db.from('pseo_entries').update(rest).eq('id', entryId);
     if (filter) query = filter(query);
     const { error } = await query;
     const missing = error?.code === 'PGRST204' && /'(\w+)' column/.exec(error.message || '')?.[1];
     if (!missing || !(missing in rest)) return { error: error || null };
-    console.warn(`${logTag} column '${missing}' not found (schema.sql migration not applied yet) — saving without it`);
+    console.warn(`${logTag} column '${missing}' not found (supabase/migrations migration not applied yet) — saving without it`);
     const { [missing]: _dropped, ...remaining } = rest;
     rest = remaining;
     if (!Object.keys(rest).length) return { error: null }; // nothing left that this database has
@@ -119,11 +119,11 @@ export async function refreshSiteDeployNote(entry, deps = {}) {
   return note;
 }
 
-export const RECHECK_COLUMNS = 'id, project_id, keyword, generation_status, generation_error, expected_url, generated_content, project:lpb_projects(source_url)';
+export const RECHECK_COLUMNS = 'id, project_id, keyword, generation_status, generation_error, expected_url, generated_content, project:pseo_projects(source_url)';
 
 async function loadRecheckCandidates(sinceIso) {
   const { data, error } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select(RECHECK_COLUMNS)
     .in('generation_status', RECHECK_STATUSES)
     // Older pages have no publish_attempted_at: their created_at stands in.

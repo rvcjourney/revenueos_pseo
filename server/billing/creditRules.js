@@ -13,7 +13,7 @@ import { readContentPreferences, statsRequested } from '../pseo/contentPreferenc
 //   stats            data-backed statistics & charts — only when they can run
 //                    (contentPreferences.js statsRequested()), and charged only
 //                    if MIN_BILLED_STATS verified stats are actually cited
-// Credits per component are admin settings (lpb_credit_settings).
+// Credits per component are admin settings (pseo_credit_settings).
 
 export const DEFAULT_COMPONENT_CREDITS = { content: 10, toc: 2, sticky_cta: 2, interactive_cta: 5, image: 5, stats: 3 };
 export const MIN_BILLED_STATS = 2;

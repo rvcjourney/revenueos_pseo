@@ -353,10 +353,10 @@ export function runUrlCheck({ target, project, allowProbe = true, deps: given = 
 function defaultRunDeps(target, project) {
   return {
     save: async (id, config) => {
-      const { error } = await supabase.from('lpb_pseo_publish_targets').update({ config }).eq('id', id);
+      const { error } = await supabase.from('pseo_publish_targets').update({ config }).eq('id', id);
       if (error) throw new Error(error.message);
     },
-    loadEntries: async (projectId) => (await supabase.from('lpb_pseo_entries').select('*').eq('project_id', projectId)).data || [],
+    loadEntries: async (projectId) => (await supabase.from('pseo_entries').select('*').eq('project_id', projectId)).data || [],
     update: (id, fields) => updateEntryFields(id, fields),
     recheck: (entry) => recheckEntryLive({ ...entry, project: { source_url: project.source_url } }),
     checkDeps: {

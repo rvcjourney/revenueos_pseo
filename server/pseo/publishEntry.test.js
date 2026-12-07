@@ -55,7 +55,7 @@ test('resolveExpectedLiveUrl: no url and no method-specific fallback (e.g. wordp
 });
 
 // decidePublishVerificationOutcome() is the pure "given verifyPageLive()'s
-// own result, what should be written to lpb_pseo_entries, and is this page
+// own result, what should be written to pseo_entries, and is this page
 // actually LIVE" decision (CLAUDE.md's Final Stage deployment integration,
 // step 6: "only mark the PSEO page LIVE when verification succeeds").
 // verifyPageLive() itself is NOT re-implemented or re-tested here — this

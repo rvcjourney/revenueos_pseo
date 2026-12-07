@@ -1,0 +1,14 @@
+# Never bake secrets or local installs into the image.
+# Secrets reach the container at runtime via docker-compose's env_file.
+node_modules
+.env
+.env.*
+!.env.example
+
+# Not needed at runtime.
+**/*.test.js
+testing
+scripts
+Dockerfile
+.dockerignore
+*.log

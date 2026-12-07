@@ -200,7 +200,7 @@ function fakeDb(rows = []) {
 test('save: CSS rows upserted, shell saved on the project, CSS no longer used pruned', async () => {
   const db = fakeDb();
   await saveSiteShell({ projectId: 'p1', shell: { hash: 'h' }, css: { 'aaaaaaaaaaaaaaaa.css': '.a{}' }, db });
-  assert.deepEqual(db.calls.map((c) => `${c.table}:${c.op}`), ['lpb_site_shell_css:upsert', 'lpb_projects:update', 'lpb_site_shell_css:delete']);
+  assert.deepEqual(db.calls.map((c) => `${c.table}:${c.op}`), ['pseo_site_shell_css:upsert', 'pseo_projects:update', 'pseo_site_shell_css:delete']);
   assert.deepEqual(db.calls[0].payload.payload, [{ project_id: 'p1', name: 'aaaaaaaaaaaaaaaa.css', css: '.a{}' }]);
   assert.deepEqual(db.calls[1].payload, { site_shell: { hash: 'h' } });
   assert.deepEqual(db.calls[2].filters.at(-1), ['not', 'name', 'in', '("aaaaaaaaaaaaaaaa.css")']);

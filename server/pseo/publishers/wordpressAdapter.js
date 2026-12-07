@@ -540,7 +540,7 @@ export async function deployToWordpressTarget({ target, entry, content, fetchImp
 // Permanently deletes a page previously published via this WordPress
 // target. This adapter never stores the created post's numeric id anywhere
 // (deployToWordpressTarget()'s own `deploymentId` is returned but not
-// persisted on lpb_pseo_entries) — so this re-derives it the exact same way
+// persisted on pseo_entries) — so this re-derives it the exact same way
 // deployToWordpressTarget() itself looks up an existing post before
 // deciding create-vs-update: a slug lookup, using the EXACT SAME slug
 // derivation (entry.keyword, falling back to the saved content's own

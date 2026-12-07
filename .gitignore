@@ -10,3 +10,6 @@ temp_upload/
 
 # Local Claude Code settings
 .claude/
+
+# Local MCP config (contains the Supabase access token)
+.mcp.json

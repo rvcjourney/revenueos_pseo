@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Search, GitBranch, CheckCircle2, XCircle, Loader2, KeyRound, Server, ArrowLeft, Sparkles, Rocket } from 'lucide-react';
+import { Search, GitBranch, CheckCircle2, XCircle, Loader2, KeyRound, Server, ArrowLeft, Sparkles, Rocket, Globe, ListOrdered } from 'lucide-react';
 import { analyzeAndRunPseo, fetchAiConfig } from '../api.js';
 import PseoAgentLayout from '../components/pseo-agent/PseoAgentLayout.jsx';
 import DeploymentMethodFields, {
@@ -108,14 +108,11 @@ export default function PseoAgentSetup() {
   // Word-count-selector feature — no selection means "use the server's own
   // existing default range," never an error or a forced choice.
 
-  // AI provider/model — a real project-level setting, not a global default
-  // (server/lib/aiProvider.js's AI_MODELS registry, fetched fresh so this
-  // list can never drift from what the backend actually supports).
-  // Pre-selected to OpenAI: Anthropic currently has no API credits, so
-  // Claude would fail immediately if left as the default here — this is a
-  // starting point the user can change, never a permanent restriction (see
-  // the Claude option's own "Currently unavailable" note below, and
-  // PATCH /projects/:id/ai-config for changing it later once credits return).
+  // AI provider/model — a per-project choice the user makes (server/lib/
+  // aiProvider.js's AI_MODELS registry, fetched fresh so this list never
+  // drifts from what the backend supports). The server reports which
+  // providers have a key and its default model; the form preselects a
+  // provider that is configured, and warns if the user picks one that isn't.
   const [aiProviders, setAiProviders] = useState([]);
   const [aiProvider, setAiProvider] = useState('openai');
   const [aiModel, setAiModel] = useState('gpt-5.6-terra');
@@ -127,11 +124,14 @@ export default function PseoAgentSetup() {
         // default to a selection that would just fail — fall back to
         // whichever provider genuinely has a key present, if any.
         const openaiEntry = (providers || []).find((p) => p.id === 'openai');
-        if (!openaiEntry?.keyConfigured) {
+        if (openaiEntry?.keyConfigured) {
+          // Preselect the model the server is configured for (OPENAI_MODEL).
+          setAiModel(openaiEntry.defaultModel || openaiEntry.models?.[0]?.id || '');
+        } else {
           const firstConfigured = (providers || []).find((p) => p.keyConfigured);
           if (firstConfigured) {
             setAiProvider(firstConfigured.id);
-            setAiModel(firstConfigured.models?.[0]?.id || '');
+            setAiModel(firstConfigured.defaultModel || firstConfigured.models?.[0]?.id || '');
           }
         }
       })
@@ -144,9 +144,10 @@ export default function PseoAgentSetup() {
   function handleSelectAiProvider(providerId) {
     setAiProvider(providerId);
     const entry = aiProviders.find((p) => p.id === providerId);
-    setAiModel(entry?.models?.[0]?.id || '');
+    setAiModel(entry?.defaultModel || entry?.models?.[0]?.id || '');
   }
   const selectedProviderEntry = aiProviders.find((p) => p.id === aiProvider);
+  const providerKeyMissing = Boolean(selectedProviderEntry && !selectedProviderEntry.keyConfigured);
   const aiProviderOptions = aiProviders.map((p) => ({ value: p.id, label: p.label, dot: p.keyConfigured ? 'bg-emerald-400' : 'bg-gray-300' }));
 
   const [fieldErrors, setFieldErrors] = useState({});
@@ -252,124 +253,95 @@ export default function PseoAgentSetup() {
 
   return (
     <PseoAgentLayout showNewLink={false}>
-      <main className="px-4 py-10">
-        <div className="max-w-xl mx-auto">
-          <Link to="/" className="flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-900 mb-5 transition-colors">
+      <main className="px-4 sm:px-6 lg:px-8 py-8">
+        <div className="max-w-6xl mx-auto">
+          <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-900 mb-4 transition-colors">
             <ArrowLeft className="w-4 h-4" /> Back to dashboard
           </Link>
-          <Card padding="lg">
-            <div className="flex items-center gap-2 mb-1.5">
-              <span className="flex w-8 h-8 items-center justify-center rounded-lg bg-accent-soft">
-                <Search className="w-4 h-4 text-accent" />
-              </span>
-              <h1 className="text-xl font-bold text-gray-900 tracking-tight">Start a PSEO Strategy</h1>
+
+          <div className="flex items-start gap-3 mb-6">
+            <span className="flex w-10 h-10 shrink-0 items-center justify-center rounded-xl bg-accent-soft">
+              <Search className="w-5 h-5 text-accent" />
+            </span>
+            <div>
+              <h1 className="text-2xl font-bold text-gray-900 tracking-tight">Start a PSEO Strategy</h1>
+              <p className="text-sm text-gray-500 mt-1">
+                Tell us about your website and where pages should be published. You review the keyword plan before
+                anything is generated.
+              </p>
             </div>
-            <p className="text-sm text-gray-500 mb-8 leading-relaxed">
-              Enter your website, choose where pages get published, and pick a page count. Once you click Analyze,
-              we plan a batch of keyword-targeted page opportunities — from your own keyword/topic if you give one,
-              or automatically from your site otherwise — and show them to you for review before anything is
-              generated. Once you finalize your keyword list, pages publish one at a time — each one generated,
-              validated, published, and confirmed live before the next starts.
-            </p>
+          </div>
 
-            <form onSubmit={handleSubmit} className="space-y-7" noValidate>
-              <div className="space-y-5">
-                <div>
-                  <Field
-                    label="Website URL"
-                    required
-                    type="url"
-                    inputMode="url"
-                    placeholder="https://example.com"
-                    value={websiteUrl}
-                    onChange={(e) => {
-                      setWebsiteUrl(e.target.value);
-                      if (fieldErrors.websiteUrl) setFieldErrors((f) => ({ ...f, websiteUrl: '' }));
-                    }}
-                    disabled={submitting}
-                    helperText="The site we'll analyze to build your content strategy."
-                  />
-                  <InlineError>{fieldErrors.websiteUrl}</InlineError>
-                </div>
-
-                <Field
-                  label="Company name (optional)"
-                  placeholder="Acme Corp"
-                  value={companyName}
-                  onChange={(e) => setCompanyName(e.target.value)}
-                  disabled={submitting}
-                  helperText="Leave blank and we'll use your site's own title."
-                />
-
-                <Field
-                  label="Keyword / topic (optional)"
-                  placeholder='e.g. "lead generation for manufacturing in Pune" or "how to grow a business"'
-                  value={keywordInput}
-                  onChange={(e) => setKeywordInput(e.target.value)}
-                  disabled={submitting}
-                  helperText='Leave blank to use automatic keyword discovery from your site. If provided, we analyze what kind of input this is first — a service/industry/location combination becomes several keyword opportunities; a specific question or problem becomes one page (more only if genuinely different intents apply). Either way, you review and finalize the keywords before anything is generated.'
-                />
-
-                <Field
-                  label="Resource Page URL (optional)"
-                  type="url"
-                  inputMode="url"
-                  placeholder="https://example.com/resources"
-                  value={resourcePageUrl}
-                  onChange={(e) => setResourcePageUrl(e.target.value)}
-                  disabled={submitting}
-                  helperText="If you have a page listing guides, tools, or other resources, we'll analyze it once to find resources relevant to your generated content. Leave blank to skip this."
-                />
-              </div>
-
-              <div className="border-t border-gray-100 pt-6">
-                <SectionLabel icon={Sparkles}>AI model</SectionLabel>
-                <p className="text-xs text-gray-500 mb-3 -mt-2">
-                  Choose which AI powers keyword planning, research, and content generation for this website. You can
-                  change this later from the project's connections page.
-                </p>
-                <SegmentedControl options={aiProviderOptions} value={aiProvider} onChange={handleSelectAiProvider} disabled={submitting} />
-                {aiProvider === 'openai' && <p className="text-xs text-success mt-2.5">Recommended for current testing.</p>}
-                {aiProvider === 'claude' && (
-                  <p className="text-xs text-warning mt-2.5">
-                    Currently unavailable — the connected Anthropic account has no API credits. You can still select
-                    it; generation will fail until credits are restored.
-                  </p>
-                )}
-                {selectedProviderEntry?.models?.length > 1 && (
-                  <div className="max-w-xs mt-3">
-                    <Field as="select" label="Model" value={aiModel} onChange={(e) => setAiModel(e.target.value)} disabled={submitting}>
-                      {selectedProviderEntry.models.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label} — {m.description}
-                        </option>
-                      ))}
-                    </Field>
+          <form onSubmit={handleSubmit} noValidate className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+            {/* ---- Main column: website + publishing ---- */}
+            <div className="lg:col-span-2 space-y-6">
+              <Card padding="md">
+                <SectionLabel icon={Globe}>Website</SectionLabel>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <Field
+                      label="Website URL"
+                      required
+                      type="url"
+                      inputMode="url"
+                      placeholder="https://example.com"
+                      value={websiteUrl}
+                      onChange={(e) => {
+                        setWebsiteUrl(e.target.value);
+                        if (fieldErrors.websiteUrl) setFieldErrors((f) => ({ ...f, websiteUrl: '' }));
+                      }}
+                      disabled={submitting}
+                    />
+                    <InlineError>{fieldErrors.websiteUrl}</InlineError>
                   </div>
-                )}
-              </div>
+                  <Field
+                    label="Company name (optional)"
+                    placeholder="Acme Corp"
+                    value={companyName}
+                    onChange={(e) => setCompanyName(e.target.value)}
+                    disabled={submitting}
+                    helperText="Blank = your site's own title."
+                  />
+                  <div className="md:col-span-2">
+                    <Field
+                      label="Keyword / topic (optional)"
+                      placeholder='e.g. "lead generation for manufacturing in Pune"'
+                      value={keywordInput}
+                      onChange={(e) => setKeywordInput(e.target.value)}
+                      disabled={submitting}
+                      helperText="Leave blank and we discover keywords from your site automatically."
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <Field
+                      label="Resource page URL (optional)"
+                      type="url"
+                      inputMode="url"
+                      placeholder="https://example.com/resources"
+                      value={resourcePageUrl}
+                      onChange={(e) => setResourcePageUrl(e.target.value)}
+                      disabled={submitting}
+                      helperText="A page listing your guides or tools. We link relevant ones from generated pages."
+                    />
+                  </div>
+                </div>
+              </Card>
 
-              <div className="border-t border-gray-100 pt-6">
-                <div className="flex items-center justify-between mb-3">
+              <Card padding="md">
+                <div className="flex items-center justify-between gap-3 mb-3">
                   <SectionLabel icon={Rocket}>Publishing method</SectionLabel>
                   <ConnectionBadge state={connectionState} />
                 </div>
-                <p className="text-xs text-gray-500 mb-3 -mt-2">
-                  Pick exactly one destination. Only its credentials are needed — nothing else is required.
-                </p>
                 <SegmentedControl options={PUBLISH_METHOD_OPTIONS} value={publishMethod} onChange={handleSelectMethod} disabled={submitting} />
 
-                <div className="mt-4">
+                <div className="mt-5">
                   {publishMethod === 'github' && (
                     <div>
-                      <div className="flex items-center gap-2 mb-3">
-                        <GitBranch className="w-4 h-4 text-gray-700" />
-                        <span className="text-xs text-gray-500">
-                          Where generated pages get committed. Connect a repository you have write access to — we
-                          verify access when you click Analyze, before anything is saved.
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <p className="flex items-center gap-2 text-xs text-gray-500 mb-4">
+                        <GitBranch className="w-4 h-4 text-gray-700 shrink-0" />
+                        Pages are committed to this repository. We check access when you click Analyze.
+                      </p>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
                           <Field
                             label="Repository owner / org"
@@ -396,62 +368,48 @@ export default function PseoAgentSetup() {
                           />
                           <InlineError>{fieldErrors.repo}</InlineError>
                         </div>
-                      </div>
-
-                      <div className="mt-3">
                         <Field
                           label="Branch (optional)"
                           placeholder="main"
                           value={branch}
                           onChange={(e) => setBranch(e.target.value)}
                           disabled={submitting}
-                          helperText="Leave blank to use the repository's default branch."
+                          helperText="Blank = the repository's default branch."
                         />
-                      </div>
-
-                      <div className="mt-3">
                         <Field
-                          label="PSEO Output Folder (Optional)"
+                          label="Output folder (optional)"
                           placeholder="pseo-pages"
                           value={pseoOutputFolder}
                           onChange={(e) => setPseoOutputFolder(e.target.value)}
                           disabled={submitting}
-                          helperText="Usually leave this EMPTY — we pick a folder your site already shows. Only fill it if a developer gave you a folder (e.g. pseo-pages). Never type the repository name here."
+                          helperText="Usually leave empty: we pick a folder your site already serves."
                         />
+                        <div className="md:col-span-2">
+                          <Field
+                            label="GitHub personal access token"
+                            type="password"
+                            autoComplete="off"
+                            placeholder="ghp_…"
+                            value={githubToken}
+                            onChange={(e) => {
+                              setGithubToken(e.target.value);
+                              if (fieldErrors.token) setFieldErrors((f) => ({ ...f, token: '' }));
+                            }}
+                            disabled={submitting}
+                            helperText="Needs Contents: Read and write on this repository."
+                          />
+                          <InlineError>{fieldErrors.token}</InlineError>
+                        </div>
                       </div>
-
-                      <div className="mt-3">
-                        <Field
-                          label="GitHub personal access token"
-                          type="password"
-                          autoComplete="off"
-                          placeholder="ghp_…"
-                          value={githubToken}
-                          onChange={(e) => {
-                            setGithubToken(e.target.value);
-                            if (fieldErrors.token) setFieldErrors((f) => ({ ...f, token: '' }));
-                          }}
-                          disabled={submitting}
-                          helperText="Needs Contents: Read and write on this repository. Stored encrypted, never shown again."
-                        />
-                        <InlineError>{fieldErrors.token}</InlineError>
-                      </div>
-                      <p className="flex items-center gap-1.5 text-xs text-gray-400 mt-3">
-                        <KeyRound className="w-3.5 h-3.5" /> Your token is encrypted on our server and is never sent
-                        back to any browser once saved.
-                      </p>
                     </div>
                   )}
 
                   {publishMethod !== 'github' && (
                     <div>
-                      <div className="flex items-center gap-2 mb-3">
-                        <Server className="w-4 h-4 text-gray-700" />
-                        <span className="text-xs text-gray-500">
-                          Pages are generated and published directly to this destination — connect the account you
-                          want them to go live on.
-                        </span>
-                      </div>
+                      <p className="flex items-center gap-2 text-xs text-gray-500 mb-4">
+                        <Server className="w-4 h-4 text-gray-700 shrink-0" />
+                        Pages are published directly to this destination.
+                      </p>
                       <DeploymentMethodFields
                         method={publishMethod}
                         onMethodChange={setPublishMethod}
@@ -460,17 +418,44 @@ export default function PseoAgentSetup() {
                         disabled={submitting}
                         showMethodPicker={false}
                       />
-                      <p className="flex items-center gap-1.5 text-xs text-gray-400 mt-3">
-                        <KeyRound className="w-3.5 h-3.5" /> Your credentials are encrypted on our server and are never
-                        sent back to any browser once saved.
-                      </p>
                     </div>
                   )}
                   {fieldErrors.method && <p className="text-xs text-danger mt-2">{fieldErrors.method}</p>}
-                </div>
-              </div>
 
-              <div className="border-t border-gray-100 pt-6 max-w-[12rem]">
+                  <p className="flex items-center gap-1.5 text-xs text-gray-400 mt-4">
+                    <KeyRound className="w-3.5 h-3.5 shrink-0" /> Credentials are stored encrypted and never shown again.
+                  </p>
+                </div>
+              </Card>
+            </div>
+
+            {/* ---- Sidebar: AI, pages, submit (stays in view on desktop) ---- */}
+            <aside className="space-y-6 lg:sticky lg:top-6">
+              <Card padding="md">
+                <SectionLabel icon={Sparkles}>AI model</SectionLabel>
+                <SegmentedControl options={aiProviderOptions} value={aiProvider} onChange={handleSelectAiProvider} disabled={submitting} />
+                {providerKeyMissing && (
+                  <p className="text-xs text-warning mt-2.5">
+                    This provider's API key isn't set on the server, so generation will fail. Pick another provider or
+                    add the key.
+                  </p>
+                )}
+                {selectedProviderEntry?.models?.length > 1 && (
+                  <div className="mt-4">
+                    <Field as="select" label="Model" value={aiModel} onChange={(e) => setAiModel(e.target.value)} disabled={submitting}>
+                      {selectedProviderEntry.models.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label} — {m.description}
+                        </option>
+                      ))}
+                    </Field>
+                  </div>
+                )}
+                <p className="text-xs text-gray-400 mt-2">You can change this later in the project's connections.</p>
+              </Card>
+
+              <Card padding="md">
+                <SectionLabel icon={ListOrdered}>Pages</SectionLabel>
                 <Field
                   as="select"
                   label="Number of pages to generate"
@@ -484,25 +469,32 @@ export default function PseoAgentSetup() {
                     </option>
                   ))}
                 </Field>
-                <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
-                  Pages publish one at a time — each one confirmed live before the next starts. If a page fails, it's
-                  marked with the reason and the run continues with the rest.
-                </p>
-              </div>
 
-              {status === 'error' && serverError && <Alert tone="danger">{serverError}</Alert>}
+                <ol className="mt-4 space-y-1.5 text-xs text-gray-500 list-decimal list-inside">
+                  <li>We analyze your site and plan keywords</li>
+                  <li>You review and finalize the keyword list</li>
+                  <li>Pages publish one at a time, each confirmed live</li>
+                </ol>
 
-              <Button type="submit" size="lg" loading={status === 'loading'} disabled={submitting} fullWidth>
-                {status === 'loading' ? 'Analyzing…' : 'Analyze Website'}
-              </Button>
+                {status === 'error' && serverError && (
+                  <div className="mt-4">
+                    <Alert tone="danger">{serverError}</Alert>
+                  </div>
+                )}
 
-              {status === 'loading' && (
-                <p className="text-xs text-gray-400 text-center">
-                  Verifying your connection, then starting page generation — this page will move on automatically.
-                </p>
-              )}
-            </form>
-          </Card>
+                <div className="mt-5">
+                  <Button type="submit" size="lg" loading={status === 'loading'} disabled={submitting} fullWidth>
+                    {status === 'loading' ? 'Analyzing…' : 'Analyze Website'}
+                  </Button>
+                </div>
+                {status === 'loading' && (
+                  <p className="text-xs text-gray-400 text-center mt-2">
+                    Checking your connection — this page moves on automatically.
+                  </p>
+                )}
+              </Card>
+            </aside>
+          </form>
         </div>
       </main>
     </PseoAgentLayout>

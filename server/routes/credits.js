@@ -31,7 +31,7 @@ router.get('/history', async (req, res) => {
   const entryIds = [...new Set(rows.map((r) => r.entryId).filter(Boolean))];
   const keywords = new Map();
   if (entryIds.length) {
-    const { data } = await supabase.from('lpb_pseo_entries').select('id, keyword').in('id', entryIds);
+    const { data } = await supabase.from('pseo_entries').select('id, keyword').in('id', entryIds);
     for (const e of data || []) keywords.set(e.id, e.keyword);
   }
   res.json({ history: rows.map((r) => ({ ...r, keyword: r.entryId ? keywords.get(r.entryId) || null : null })) });
@@ -43,7 +43,7 @@ router.post('/estimate', async (req, res) => {
   const { projectId, contentPreferences, pages } = req.body || {};
   if (!projectId) return res.status(400).json({ error: 'projectId is required' });
   // ai_provider: data-backed stats are only priced when they can run (OpenAI).
-  const { data: project, error } = await supabase.from('lpb_projects').select('id, user_id, content_preferences, ai_provider').eq('id', projectId).maybeSingle();
+  const { data: project, error } = await supabase.from('pseo_projects').select('id, user_id, content_preferences, ai_provider').eq('id', projectId).maybeSingle();
   if (error || !project || project.user_id !== req.user.id) return res.status(404).json({ error: 'project not found' });
   let prefsProject = project;
   if (contentPreferences !== undefined) {
@@ -89,7 +89,7 @@ router.put('/admin/settings', requireCreditAdmin, async (req, res) => {
     return res.status(400).json({ error: 'Section rewrite must be a whole number from 0 to 1000' });
   }
   const { error } = await supabase
-    .from('lpb_credit_settings')
+    .from('pseo_credit_settings')
     .update({ component_credits: next, section_rewrite_credits: sectionRewriteCredits, updated_at: new Date().toISOString(), updated_by: req.user.id })
     .eq('id', 1);
   if (error) return res.status(500).json({ error: error.message });
@@ -99,7 +99,7 @@ router.put('/admin/settings', requireCreditAdmin, async (req, res) => {
 });
 
 router.get('/admin/accounts', requireCreditAdmin, async (req, res) => {
-  const { data: accounts, error } = await supabase.from('lpb_credit_accounts').select('user_id, balance, reserved, is_internal').order('updated_at', { ascending: false });
+  const { data: accounts, error } = await supabase.from('pseo_credit_accounts').select('user_id, balance, reserved, is_internal').order('updated_at', { ascending: false });
   if (error) return res.status(500).json({ error: error.message });
   const emails = new Map();
   const { data: users } = await supabase.auth.admin.listUsers({ perPage: 1000 });

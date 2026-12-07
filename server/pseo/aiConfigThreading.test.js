@@ -96,8 +96,10 @@ test('pagePlanner.planPage() threads aiConfig into generateText', async () => {
 });
 
 test('contentWriter.writePageContent() threads aiConfig into generateText (section-writing call) — content.answerFirst is no longer a separate AI stage at all', async () => {
-  let captured = null;
-  const generateTextImpl = capturingImpl('<p>Section body.</p>', (a) => (captured = a));
+  // writePageContent() makes more than one AI call (sections, then the
+  // conclusion), so record every call rather than only the last one.
+  const calls = [];
+  const generateTextImpl = capturingImpl('<p>Section body.</p>', (a) => calls.push(a));
 
   const content = await writePageContent({
     blueprint: { pageType: 'blog', primaryKeyword: 'k', metaTitle: 't', outline: [{ heading: 'A Section', level: 'h2', keyPoints: [] }], faq: [] },
@@ -106,9 +108,12 @@ test('contentWriter.writePageContent() threads aiConfig into generateText (secti
     aiConfig: { provider: 'openai', model: 'gpt-5.6-sol', generateTextImpl },
   });
 
-  assert.equal(captured.provider, 'openai');
-  assert.equal(captured.model, 'gpt-5.6-sol');
-  assert.equal(captured.stage, 'content-writing');
+  assert.ok(calls.length > 0);
+  for (const call of calls) {
+    assert.equal(call.provider, 'openai');
+    assert.equal(call.model, 'gpt-5.6-sol');
+  }
+  assert.ok(calls.some((c) => c.stage === 'content-writing'), 'section-writing call must go through generateText');
   assert.equal(content.answerFirst, null);
   assert.ok(content.sections[0].bodyHtml.includes('Section body.'));
 });

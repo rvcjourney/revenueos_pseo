@@ -61,6 +61,16 @@ process.on('unhandledRejection', (reason) => {
 
 const app = express();
 
+// The server runs behind Caddy. Trusting that proxy makes req.ip the real
+// visitor address taken from X-Forwarded-For. Without this the rate limiters
+// on the public /api/leads and /api/contact-requests routes counted every
+// visitor as one client, so a single busy period could block every lead form.
+// Only the proxy's own address range is trusted, so a request that reaches
+// the port directly cannot spoof its IP with a forged X-Forwarded-For header.
+//   loopback    (default) Caddy on the same machine, proxying to 127.0.0.1
+//   uniquelocal Docker: Caddy reaches the API from a private network address
+app.set('trust proxy', process.env.TRUST_PROXY || 'loopback');
+
 // Minimal request logging — one line per request (method, path, status,
 // response time), at info level. Registered as the very first middleware,
 // before anything else (including the /api/leads block and the global CORS
@@ -187,6 +197,13 @@ app.use('/api/domains', domainsRouter);
 // bug never leaks internal details (file paths, query text, dependency
 // versions) to a client, in production or otherwise.
 app.use((err, req, res, next) => {
+  // Upload limits (multer): the client sent too much, so say what was wrong
+  // instead of reporting a server error.
+  if (err?.name === 'MulterError') {
+    if (res.headersSent) return next(err);
+    const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    return res.status(status).json({ error: `Upload rejected: ${err.message}` });
+  }
   logger.error(`Unhandled error on ${req.method} ${req.originalUrl}:`, err?.stack || err?.message || err);
   if (res.headersSent) return next(err); // let Express's own default handler close out a response that already started
   res.status(500).json({ error: 'Internal server error' });

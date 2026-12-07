@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 // AES-256-GCM, Node's own built-in crypto — no new dependency (CLAUDE.md
 // §10's minimal-dependency rule). Used ONLY for encrypting third-party
 // publishing credentials (e.g. a user-supplied GitHub PAT, CLAUDE.md §16)
-// before they're stored in lpb_pseo_publish_targets.encrypted_credentials —
+// before they're stored in pseo_publish_targets.encrypted_credentials —
 // never for anything already covered by Supabase's own service_role access
 // control. GCM is an AUTHENTICATED mode (a tampered ciphertext fails to
 // decrypt rather than silently returning garbage), which is why this is

@@ -19,7 +19,7 @@
 // This function only ever governs the "no verified connection exists yet,
 // what should we suggest/request credentials for" case (CLAUDE.md's pipeline
 // diagram, step 3-4) — an ALREADY-VERIFIED, explicitly-connected publish
-// target (lpb_pseo_publish_targets, status='verified') is authoritative on
+// target (pseo_publish_targets, status='verified') is authoritative on
 // its own and is used directly by publishTargets.js's dispatch without
 // re-running this check; a user's own deliberate, verified choice is not a
 // "guess" this function needs to re-approve.

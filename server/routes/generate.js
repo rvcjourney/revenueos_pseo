@@ -16,16 +16,27 @@ const router = createRouter();
 // documents, any count) and 'logo' (at most one). This changes req.files
 // from a flat array to { files: [...], logo: [...] }, both optional/
 // possibly-empty; every reader below reflects that shape.
-const upload = multer({ storage: multer.memoryStorage() });
+// Held in memory, so bounded: up to 10 documents plus 1 logo, each at most
+// 10 MB each. Larger requests are rejected with 413 (see index.js).
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 11, fields: 50 },
+});
 const uploadFields = upload.fields([{ name: 'files' }, { name: 'logo', maxCount: 1 }]);
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+// Created on first use, not at startup: the Anthropic SDK throws when no key
+// is set, and a server running on OpenAI only must still boot.
+let anthropic;
+function getAnthropic() {
+  if (!anthropic) anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+  return anthropic;
+}
 
 // Caps the TOTAL combined extracted document text so a large upload can't
 // bloat the Claude compile input unbounded.
 const MAX_UPLOADED_TEXT_CHARS = 40000;
 
 async function callClaude(prompt) {
-  const response = await anthropic.messages.create({
+  const response = await getAnthropic().messages.create({
     model: 'claude-sonnet-4-6',
     max_tokens: 8192,
     messages: [{ role: 'user', content: prompt }],
@@ -329,7 +340,7 @@ async function extractUploadedFilesText(files, warnings) {
 const ALLOWED_LOGO_MIME_TYPES = { 'image/png': 'png', 'image/svg+xml': 'svg' };
 
 // Uploads an optional logo to the same public Storage bucket the Gemini
-// image pipeline already uses (lpb-images, see CLAUDE.md §7/§9), under a
+// image pipeline already uses (pseo-images, see CLAUDE.md §7/§9), under a
 // logos/ prefix so it never collides with a generation's own per-id image
 // paths — reusing the existing bucket instead of provisioning a new one.
 // upsert: true makes this idempotent for a project id that somehow already
@@ -364,13 +375,13 @@ async function uploadLogo(file, projectId, warnings) {
   if (ext === 'svg') {
     uploadOptions.headers = { 'content-disposition': `attachment; filename="logo.svg"` };
   }
-  const { error } = await supabase.storage.from('lpb-images').upload(storagePath, file.buffer, uploadOptions);
+  const { error } = await supabase.storage.from('pseo-images').upload(storagePath, file.buffer, uploadOptions);
   if (error) {
     console.error('Supabase Storage logo upload failed:', error);
     warnings.push(`Logo upload failed: ${error.message}`);
     return null;
   }
-  const { data } = supabase.storage.from('lpb-images').getPublicUrl(storagePath);
+  const { data } = supabase.storage.from('pseo-images').getPublicUrl(storagePath);
   return data.publicUrl;
 }
 
@@ -442,12 +453,12 @@ router.post('/', uploadFields, async (req, res) => {
     // 404s exactly like a nonexistent one, rather than leaking whether it
     // exists.
     const { data, error } = await supabase
-      .from('lpb_projects')
+      .from('pseo_projects')
       .select('*')
       .eq('id', projectId)
       .eq('user_id', req.user.id)
       .single();
-    if (error) console.error('Supabase select from lpb_projects failed:', error);
+    if (error) console.error('Supabase select from pseo_projects failed:', error);
     if (error || !data) {
       return res
         .status(404)
@@ -465,7 +476,7 @@ router.post('/', uploadFields, async (req, res) => {
   let generationId = null;
   {
     const { data, error } = await supabase
-      .from('lpb_generations')
+      .from('pseo_generations')
       .insert({
         project_id: existingProject?.id || null,
         user_id: req.user.id,
@@ -476,8 +487,8 @@ router.post('/', uploadFields, async (req, res) => {
       .select('id')
       .single();
     if (error) {
-      console.error('Supabase insert into lpb_generations failed:', error);
-      supabaseErrors.push(`lpb_generations insert: ${error.message}`);
+      console.error('Supabase insert into pseo_generations failed:', error);
+      supabaseErrors.push(`pseo_generations insert: ${error.message}`);
     } else {
       generationId = data.id;
     }
@@ -491,7 +502,7 @@ router.post('/', uploadFields, async (req, res) => {
   // Computed once, below, before the prompt is filled — never recomputed
   // later — so the slug baked into the generated site's own lead-capture
   // forms (CREATE_PROMPT's {{PROJECT_ID}}) is guaranteed to match the row
-  // actually inserted into lpb_projects afterward. New-project mode only.
+  // actually inserted into pseo_projects afterward. New-project mode only.
   let newProjectId = null;
 
   try {
@@ -521,9 +532,9 @@ router.post('/', uploadFields, async (req, res) => {
       const userPreferences = buildUserPreferences(theme, detectedFonts, detectedColors);
       // Computed here, BEFORE the fill() call, specifically so {{PROJECT_ID}}
       // resolves to the real slug in the instruction sent to Replit — the
-      // exact same value is reused verbatim for the lpb_projects insert below
+      // exact same value is reused verbatim for the pseo_projects insert below
       // (never recomputed), so the slug the site's own forms POST as
-      // `projectId` can never diverge from lpb_projects.id.
+      // `projectId` can never diverge from pseo_projects.id.
       newProjectId = await makeProjectId(companyName);
       instruction = fill(CREATE_PROMPT, {
         COMPANY: companyName || 'the company',
@@ -536,7 +547,7 @@ router.post('/', uploadFields, async (req, res) => {
   } catch (err) {
     await setStage(generationId, 'prompt_compilation', 'failed', err.message);
     if (generationId) {
-      await supabase.from('lpb_generations').update({ status: 'error' }).eq('id', generationId);
+      await supabase.from('pseo_generations').update({ status: 'error' }).eq('id', generationId);
     }
     return res.status(502).json({ error: `Anthropic call failed: ${err.message}`, generationId });
   }
@@ -568,13 +579,13 @@ router.post('/', uploadFields, async (req, res) => {
     const logoFile = req.files?.logo?.[0];
     const logoUrl = await uploadLogo(logoFile, id, warnings);
     const { data, error } = await supabase
-      .from('lpb_projects')
+      .from('pseo_projects')
       .insert({ id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id })
       .select()
       .single();
     if (error) {
-      console.error('Supabase insert into lpb_projects failed:', error);
-      supabaseErrors.push(`lpb_projects insert: ${error.message}`);
+      console.error('Supabase insert into pseo_projects failed:', error);
+      supabaseErrors.push(`pseo_projects insert: ${error.message}`);
       project = { id, repl_id: replId, company_name: companyName || 'Untitled', lead_email: leadEmail, logo_url: logoUrl, user_id: req.user.id };
     } else {
       project = data;
@@ -583,7 +594,7 @@ router.post('/', uploadFields, async (req, res) => {
 
   if (generationId) {
     const { error: generationError } = await supabase
-      .from('lpb_generations')
+      .from('pseo_generations')
       .update({
         project_id: project?.id || null,
         final_instruction: instruction,
@@ -594,8 +605,8 @@ router.post('/', uploadFields, async (req, res) => {
       })
       .eq('id', generationId);
     if (generationError) {
-      console.error('Supabase update to lpb_generations failed:', generationError);
-      supabaseErrors.push(`lpb_generations update: ${generationError.message}`);
+      console.error('Supabase update to pseo_generations failed:', generationError);
+      supabaseErrors.push(`pseo_generations update: ${generationError.message}`);
     }
   }
 

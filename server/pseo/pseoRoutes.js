@@ -20,7 +20,7 @@ import { runExclusiveForProject } from '../lib/githubSync.js';
 import { getContentForEntry, publishEntry, publishViaConnectedTargets, loadCompanyData, buildAiConfig, deletePseoEntry, republishStaticPagesToGithub } from './publishEntry.js';
 import { validateWordCountTarget, ABSOLUTE_MAX_WORDS } from './wordCountTarget.js';
 import { validateContentPreferences, readContentPreferences, projectCapabilities, checkPreferencesSupported } from './contentPreferences.js';
-import { AI_MODELS, AI_PROVIDERS, validateProviderModel } from '../lib/aiProvider.js';
+import { AI_MODELS, AI_PROVIDERS, validateProviderModel, defaultModelFor } from '../lib/aiProvider.js';
 import { runScheduledPublishes } from './scheduler.js';
 import { isAdminUser } from '../lib/admin.js';
 import { createRouter } from '../lib/asyncHandler.js';
@@ -58,7 +58,12 @@ import { renderStaticHtmlPage } from './staticPageRenderer.js';
 import { chargeSectionRewrite, checkBatchCredits, InsufficientCreditsError } from '../billing/creditCharge.js';
 
 const router = createRouter();
-const upload = multer({ storage: multer.memoryStorage() });
+// Uploads are held in memory, so they must be bounded: one CSV of keywords,
+// at most 5 MB. Larger requests are rejected with 413 (see index.js).
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 20 },
+});
 
 // Same local constant as publishPage.js/deploy.js — not exported from either,
 // so duplicated here rather than threading a new export through for one use.
@@ -131,7 +136,7 @@ export function deriveExternalProjectName({ companyName, snapshotTitle, hostname
 }
 
 // Validates + normalizes a request's optional aiProvider/aiModel into what
-// gets persisted on the new lpb_projects row — extracted as a pure function
+// gets persisted on the new pseo_projects row — extracted as a pure function
 // (no Supabase/network I/O) specifically so this validation is directly
 // unit-testable, same convention as deriveExternalProjectName() above.
 // Omitting aiProvider entirely (an older/back-compat request) persists
@@ -167,12 +172,15 @@ router.get('/ai-config', async (req, res) => {
     label: id === 'openai' ? 'OpenAI' : 'Claude',
     keyConfigured: id === 'openai' ? Boolean(process.env.OPENAI_API_KEY) : Boolean(process.env.ANTHROPIC_API_KEY),
     models: AI_MODELS[id],
+    // The server's configured default (OPENAI_MODEL / ANTHROPIC_MODEL), so the
+    // setup form preselects it instead of a hardcoded model.
+    defaultModel: defaultModelFor(id),
   }));
   res.json({ providers });
 });
 
 // POST /api/pseo/external-projects — body { websiteUrl, companyName? }.
-// Creates the minimum lpb_projects row needed to run the EXISTING PSEO
+// Creates the minimum pseo_projects row needed to run the EXISTING PSEO
 // pipeline against an arbitrary external website instead of an LPB-generated
 // one (CLAUDE.md §14). Every other PSEO route below (plans/entries/
 // gap-analysis/plan-page/write-content/render-page/publish/publish-batch/
@@ -227,7 +235,7 @@ router.post('/external-projects', async (req, res) => {
   }
 
   const { data: project, error } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .insert({
       id,
       company_name: derivedName,
@@ -239,7 +247,7 @@ router.post('/external-projects', async (req, res) => {
     .select()
     .single();
   if (error) {
-    console.error('[pseo:external-projects] Supabase insert into lpb_projects failed:', error);
+    console.error('[pseo:external-projects] Supabase insert into pseo_projects failed:', error);
     return res.status(500).json({ error: error.message });
   }
 
@@ -264,7 +272,7 @@ router.patch('/projects/:id/ai-config', async (req, res) => {
   if (!valid) return res.status(400).json({ error });
 
   const { data: project, error: updateError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .update({ ai_provider: aiProvider, ai_model: aiModel || null })
     .eq('id', id)
     .eq('user_id', req.user.id)
@@ -281,10 +289,10 @@ router.patch('/projects/:id/ai-config', async (req, res) => {
 
 // Saves a validated contentPreferences value on the project. Returns
 // { ok } or { ok: false, missingColumn } when the
-// lpb_projects.content_preferences migration hasn't been applied yet.
+// pseo_projects.content_preferences migration hasn't been applied yet.
 async function saveContentPreferences(projectId, userId, value) {
   const { data, error } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .update({ content_preferences: value })
     .eq('id', projectId)
     .eq('user_id', userId)
@@ -292,7 +300,7 @@ async function saveContentPreferences(projectId, userId, value) {
     .maybeSingle();
   if (error) {
     const missingColumn = error.code === 'PGRST204' || error.code === '42703' || /content_preferences/.test(error.message || '');
-    console.error(`[pseo:content-preferences] save failed — projectId=${projectId}${missingColumn ? ' (column missing: apply supabase/schema.sql)' : ''}:`, error.message);
+    console.error(`[pseo:content-preferences] save failed — projectId=${projectId}${missingColumn ? ' (column missing: apply supabase/migrations)' : ''}:`, error.message);
     return { ok: false, missingColumn, notFound: false };
   }
   return { ok: Boolean(data), missingColumn: false, notFound: !data };
@@ -311,7 +319,7 @@ async function resolvePublishMethod(project) {
 // plus what the project's publishing method supports (drives which options
 // the Content Preferences page enables).
 router.get('/projects/:id/content-preferences', async (req, res) => {
-  const { data: project, error } = await supabase.from('lpb_projects').select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
+  const { data: project, error } = await supabase.from('pseo_projects').select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
   if (error || !project) return res.status(404).json({ error: 'project not found' });
   const method = await resolvePublishMethod(project);
   res.json({ contentPreferences: readContentPreferences(project), publishMethod: method, capabilities: projectCapabilities(method, project) });
@@ -325,17 +333,17 @@ router.get('/projects/:id/content-preferences', async (req, res) => {
 async function handleSaveContentPreferences(req, res) {
   const result = validateContentPreferences(req.body?.contentPreferences ?? null);
   if (!result.valid) return res.status(400).json({ error: `contentPreferences: ${result.error}` });
-  const { data: project, error } = await supabase.from('lpb_projects').select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
+  const { data: project, error } = await supabase.from('pseo_projects').select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
   if (error || !project) return res.status(404).json({ error: 'project not found' });
   const method = await resolvePublishMethod(project);
   const unsupported = checkPreferencesSupported(result.value, method, project);
   if (unsupported) return res.status(400).json({ error: unsupported });
   const saved = await saveContentPreferences(project.id, req.user.id, result.value);
-  if (saved.missingColumn) return res.status(500).json({ error: 'Content preferences need a database update (lpb_projects.content_preferences) — apply supabase/schema.sql.' });
+  if (saved.missingColumn) return res.status(500).json({ error: 'Content preferences need a database update (pseo_projects.content_preferences) — apply supabase/migrations.' });
   if (!saved.ok) return res.status(404).json({ error: 'project not found' });
   const wordCountTarget = result.value?.wordCountTarget ?? null;
   const { error: wcError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .update({ word_count_target: wordCountTarget })
     .eq('project_id', project.id)
     .eq('user_id', req.user.id)
@@ -350,7 +358,7 @@ router.patch('/projects/:id/content-preferences', handleSaveContentPreferences);
 // POST /api/pseo/plans — body { projectId }
 // Generates the next monthly PSEO plan for a project: pulls stored company
 // context + prior months' keywords, calls the planner agent, and persists
-// one lpb_pseo_plans row plus its lpb_pseo_entries rows. Phase 1 scaffold
+// one pseo_plans row plus its pseo_entries rows. Phase 1 scaffold
 // only — no scheduling/publish logic here yet, see CLAUDE.md §14.
 router.post('/plans', async (req, res) => {
   // `keywordInput`/`pagesToGenerate` (both optional) — added for the "Add
@@ -374,7 +382,7 @@ router.post('/plans', async (req, res) => {
     // 404s exactly like a nonexistent one, same convention as generate.js's
     // update-mode project lookup.
     const { data: project, error: projectError } = await supabase
-      .from('lpb_projects')
+      .from('pseo_projects')
       .select('*')
       .eq('id', projectId)
       .eq('user_id', req.user.id)
@@ -386,14 +394,14 @@ router.post('/plans', async (req, res) => {
       return res.status(404).json({ error: 'project not found' });
     }
 
-    // company_data/scraped_text live on lpb_generations, not lpb_projects —
+    // company_data/scraped_text live on pseo_generations, not pseo_projects —
     // pull them from this project's most recent generation, the same
     // plain-queries-plus-merge pattern projects.js already uses for
     // stage/thumbnail. Not scoped to mode="new" specifically — an update-mode
     // generation's company_data (raw free text) is still better context than
     // nothing if that's all that exists for this project.
     const { data: latestGeneration } = await supabase
-      .from('lpb_generations')
+      .from('pseo_generations')
       .select('company_data, scraped_text')
       .eq('project_id', projectId)
       .order('created_at', { ascending: false })
@@ -401,14 +409,14 @@ router.post('/plans', async (req, res) => {
       .maybeSingle();
 
     const { data: latestPlan, error: latestPlanError } = await supabase
-      .from('lpb_pseo_plans')
+      .from('pseo_plans')
       .select('month_index')
       .eq('project_id', projectId)
       .order('month_index', { ascending: false })
       .limit(1)
       .maybeSingle();
     if (latestPlanError) {
-      console.error('Supabase select from lpb_pseo_plans failed:', latestPlanError);
+      console.error('Supabase select from pseo_plans failed:', latestPlanError);
       return res.status(500).json({ error: latestPlanError.message });
     }
     const monthIndex = (latestPlan?.month_index || 0) + 1;
@@ -417,11 +425,11 @@ router.post('/plans', async (req, res) => {
     // fetch — reads state fresh from the DB rather than trusting anything held
     // in memory across requests.
     const { data: priorEntries, error: priorEntriesError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('pseo_entries')
       .select('keyword, topic')
       .eq('project_id', projectId);
     if (priorEntriesError) {
-      console.error('Supabase select from lpb_pseo_entries failed:', priorEntriesError);
+      console.error('Supabase select from pseo_entries failed:', priorEntriesError);
       return res.status(500).json({ error: priorEntriesError.message });
     }
     const existingKeywords = (priorEntries || []).map((e) => e.keyword).filter(Boolean);
@@ -497,20 +505,20 @@ router.post('/plans', async (req, res) => {
       return res.status(502).json({ error: `Planner agent failed: ${err.message}` });
     }
 
-    console.log(`[pseo:plans] inserting lpb_pseo_plans row — monthIndex=${monthIndex}`);
+    console.log(`[pseo:plans] inserting pseo_plans row — monthIndex=${monthIndex}`);
     const { data: plan, error: planError } = await supabase
-      .from('lpb_pseo_plans')
+      .from('pseo_plans')
       .insert({ project_id: projectId, user_id: req.user.id, month_index: monthIndex, status: 'draft' })
       .select()
       .single();
     if (planError) {
-      console.error('Supabase insert into lpb_pseo_plans failed:', planError);
+      console.error('Supabase insert into pseo_plans failed:', planError);
       return res.status(500).json({ error: planError.message });
     }
     console.log(`[pseo:plans] plan inserted — planId=${plan.id}, inserting ${entries.length} entries`);
 
     const { data: insertedEntries, error: entriesError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('pseo_entries')
       .insert(
         entries.map((entry) => ({
           plan_id: plan.id,
@@ -527,7 +535,7 @@ router.post('/plans', async (req, res) => {
       )
       .select();
     if (entriesError) {
-      console.error('Supabase insert into lpb_pseo_entries failed:', entriesError);
+      console.error('Supabase insert into pseo_entries failed:', entriesError);
       return res.status(500).json({ error: entriesError.message, plan });
     }
     console.log(`[pseo:plans] entries inserted — count=${insertedEntries.length}, responding 200`);
@@ -552,13 +560,13 @@ router.get('/plans/:projectId', async (req, res) => {
   const { projectId } = req.params;
 
   const { data: plans, error: plansError } = await supabase
-    .from('lpb_pseo_plans')
+    .from('pseo_plans')
     .select('*')
     .eq('project_id', projectId)
     .eq('user_id', req.user.id)
     .order('month_index', { ascending: true });
   if (plansError) {
-    console.error('Supabase select from lpb_pseo_plans failed:', plansError);
+    console.error('Supabase select from pseo_plans failed:', plansError);
     return res.status(500).json({ error: plansError.message });
   }
 
@@ -567,7 +575,7 @@ router.get('/plans/:projectId', async (req, res) => {
   }
 
   const { data: entries, error: entriesError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('*')
     .in(
       'plan_id',
@@ -582,7 +590,7 @@ router.get('/plans/:projectId', async (req, res) => {
     .neq('generation_status', 'deleted')
     .order('created_at', { ascending: true });
   if (entriesError) {
-    console.error('Supabase select from lpb_pseo_entries failed:', entriesError);
+    console.error('Supabase select from pseo_entries failed:', entriesError);
     return res.status(500).json({ error: entriesError.message });
   }
 
@@ -619,7 +627,7 @@ router.get('/published-pages/:projectId', async (req, res) => {
   // Same ownership check as every other route above — an id belonging to
   // another user 404s exactly like a nonexistent one.
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -629,13 +637,13 @@ router.get('/published-pages/:projectId', async (req, res) => {
   }
 
   const { data: entries, error: entriesError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('*')
     .eq('project_id', projectId)
     .eq('user_id', req.user.id)
     .in('generation_status', ['live', 'committed']);
   if (entriesError) {
-    console.error('[pseo:published-pages] Supabase select from lpb_pseo_entries failed:', entriesError);
+    console.error('[pseo:published-pages] Supabase select from pseo_entries failed:', entriesError);
     return res.status(500).json({ error: entriesError.message });
   }
 
@@ -644,16 +652,16 @@ router.get('/published-pages/:projectId', async (req, res) => {
     return res.json({ pages: [], total: 0 });
   }
 
-  // month_index lives on lpb_pseo_plans, not the entry itself — one extra
+  // month_index lives on pseo_plans, not the entry itself — one extra
   // query plus a Map lookup, same pattern as GET /plans/:projectId's own
   // entries-by-plan merge above, not a join.
   const planIds = [...new Set(entries.map((e) => e.plan_id).filter(Boolean))];
   const { data: plans, error: plansError } = await supabase
-    .from('lpb_pseo_plans')
+    .from('pseo_plans')
     .select('id, month_index')
     .in('id', planIds);
   if (plansError) {
-    console.error('[pseo:published-pages] Supabase select from lpb_pseo_plans failed:', plansError);
+    console.error('[pseo:published-pages] Supabase select from pseo_plans failed:', plansError);
     return res.status(500).json({ error: plansError.message });
   }
   const monthIndexByPlanId = new Map((plans || []).map((p) => [p.id, p.month_index]));
@@ -715,7 +723,7 @@ function serializeSchedule(row, projectId) {
 
 // POST /api/pseo/schedule — body { projectId, autoPublishEnabled,
 // pagesPerDay, publishHour?, timezone? }. Upserts this project's auto-publish
-// schedule (one row per project — see schema.sql's lpb_pseo_schedule and
+// schedule (one row per project — see supabase/migrations's pseo_schedule and
 // CLAUDE.md §14 for why per-project rather than per-plan). User+project
 // scoped like every other route above.
 router.post('/schedule', async (req, res) => {
@@ -723,7 +731,7 @@ router.post('/schedule', async (req, res) => {
   if (!projectId) return res.status(400).json({ error: 'projectId is required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -746,7 +754,7 @@ router.post('/schedule', async (req, res) => {
   }
 
   const { data, error } = await supabase
-    .from('lpb_pseo_schedule')
+    .from('pseo_schedule')
     .upsert(
       {
         project_id: projectId,
@@ -761,7 +769,7 @@ router.post('/schedule', async (req, res) => {
     .select()
     .single();
   if (error) {
-    console.error('[pseo:schedule] Supabase upsert into lpb_pseo_schedule failed:', error);
+    console.error('[pseo:schedule] Supabase upsert into pseo_schedule failed:', error);
     return res.status(500).json({ error: error.message });
   }
 
@@ -778,7 +786,7 @@ router.get('/schedule/:projectId', async (req, res) => {
   const { projectId } = req.params;
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -788,13 +796,13 @@ router.get('/schedule/:projectId', async (req, res) => {
   }
 
   const { data, error } = await supabase
-    .from('lpb_pseo_schedule')
+    .from('pseo_schedule')
     .select('*')
     .eq('project_id', projectId)
     .eq('user_id', req.user.id)
     .maybeSingle();
   if (error) {
-    console.error('[pseo:schedule] Supabase select from lpb_pseo_schedule failed:', error);
+    console.error('[pseo:schedule] Supabase select from pseo_schedule failed:', error);
     return res.status(500).json({ error: error.message });
   }
 
@@ -839,7 +847,7 @@ router.post('/read-site', async (req, res) => {
   // Same ownership check as POST /plans above — an id belonging to another
   // user 404s exactly like a nonexistent one.
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -898,7 +906,7 @@ router.post('/gap-analysis', async (req, res) => {
   if (!projectId) return res.status(400).json({ error: 'projectId is required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -908,11 +916,11 @@ router.post('/gap-analysis', async (req, res) => {
   }
 
   const { data: priorEntries, error: priorEntriesError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('keyword, topic')
     .eq('project_id', projectId);
   if (priorEntriesError) {
-    console.error('[pseo:gap-analysis] Supabase select from lpb_pseo_entries failed:', priorEntriesError);
+    console.error('[pseo:gap-analysis] Supabase select from pseo_entries failed:', priorEntriesError);
     return res.status(500).json({ error: priorEntriesError.message });
   }
 
@@ -944,7 +952,7 @@ router.post('/plan-page', async (req, res) => {
   // Scoped to the caller's own project — same convention as every other
   // route above.
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -957,7 +965,7 @@ router.post('/plan-page', async (req, res) => {
   // id that's real but belongs to a different project than projectId still
   // 404s, same don't-leak-which-part-was-wrong principle as elsewhere.
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('project_id', projectId)
@@ -967,10 +975,10 @@ router.post('/plan-page', async (req, res) => {
     return res.status(404).json({ error: 'entry not found' });
   }
 
-  // company_data lives on lpb_generations, not lpb_projects — same lookup as
+  // company_data lives on pseo_generations, not pseo_projects — same lookup as
   // POST /plans above.
   const { data: latestGeneration } = await supabase
-    .from('lpb_generations')
+    .from('pseo_generations')
     .select('company_data')
     .eq('project_id', projectId)
     .order('created_at', { ascending: false })
@@ -1016,7 +1024,7 @@ router.post('/write-content', async (req, res) => {
   if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -1026,7 +1034,7 @@ router.post('/write-content', async (req, res) => {
   }
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('project_id', projectId)
@@ -1068,7 +1076,7 @@ router.post('/render-page', async (req, res) => {
   if (!projectId || !entryId) return res.status(400).json({ error: 'projectId and entryId are required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -1078,7 +1086,7 @@ router.post('/render-page', async (req, res) => {
   }
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('project_id', projectId)
@@ -1128,14 +1136,14 @@ router.post('/render-page', async (req, res) => {
 // page that is already queued or publishing is now just "already in queue".
 async function loadOwnedProjectAndEntryIds(req, projectId, entryIds) {
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
     .single();
   if (projectError || !project) return { project: null, entryIds: [] };
   const { data: rows } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('id')
     .eq('project_id', projectId)
     .eq('user_id', req.user.id)
@@ -1216,7 +1224,7 @@ router.post('/publish-batch', async (req, res) => {
 // external-project entry crashed with "project has no github_repo — has
 // github_sync ever succeeded for it?" even though the project was never
 // supposed to have one. Same target-aware dispatch as publishEntry() now:
-// a verified external target (lpb_pseo_publish_targets) always wins over
+// a verified external target (pseo_publish_targets) always wins over
 // publishPage(), and publishViaConnectedTargets() (publishEntry.js) does the
 // commit + independent live-check + bookkeeping in exactly the same way
 // POST /publish/POST /publish-batch/the auto-runner already get it — never a
@@ -1232,7 +1240,7 @@ router.post('/rerender', async (req, res) => {
   }
   try {
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -1242,7 +1250,7 @@ router.post('/rerender', async (req, res) => {
   }
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('project_id', projectId)
@@ -1333,7 +1341,7 @@ router.post('/rerender', async (req, res) => {
 // field still produces a genuinely improved attempt rather than a blind
 // re-roll (this feature's own explicit, critical requirement).
 //
-// Same entry id throughout — never creates a second lpb_pseo_entries row
+// Same entry id throughout — never creates a second pseo_entries row
 // for the same keyword; the existing entry IS the page's identity, both
 // before and after this call. Reuses publishEntry()'s own existing
 // publish/replace mechanics (idempotent-by-slug route/posts-array
@@ -1361,7 +1369,7 @@ router.post('/regenerate', async (req, res) => {
   }
   try {
     const { data: project, error: projectError } = await supabase
-      .from('lpb_projects')
+      .from('pseo_projects')
       .select('*')
       .eq('id', projectId)
       .eq('user_id', req.user.id)
@@ -1369,7 +1377,7 @@ router.post('/regenerate', async (req, res) => {
     if (projectError || !project) return res.status(404).json({ error: 'project not found' });
 
     const { data: entry, error: entryError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('pseo_entries')
       .select('*')
       .eq('id', entryId)
       .eq('project_id', projectId)
@@ -1421,7 +1429,7 @@ router.get('/entry-content/:entryId', async (req, res) => {
   const { entryId } = req.params;
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('user_id', req.user.id)
@@ -1436,7 +1444,7 @@ router.get('/entry-content/:entryId', async (req, res) => {
   }
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', entry.project_id)
     .eq('user_id', req.user.id)
@@ -1519,7 +1527,7 @@ router.patch('/entry-content/:entryId', async (req, res) => {
   const { content } = req.body;
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('id')
     .eq('id', entryId)
     .eq('user_id', req.user.id)
@@ -1534,7 +1542,7 @@ router.patch('/entry-content/:entryId', async (req, res) => {
   }
 
   const { data, error } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .update({ generated_content: content, last_edited_at: new Date().toISOString() })
     .eq('id', entryId)
     .select('generated_content')
@@ -1590,7 +1598,7 @@ router.post('/regenerate-section', async (req, res) => {
   }
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('user_id', req.user.id)
@@ -1603,7 +1611,7 @@ router.post('/regenerate-section', async (req, res) => {
   }
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', entry.project_id)
     .eq('user_id', req.user.id)
@@ -1665,7 +1673,7 @@ router.post('/regenerate-section', async (req, res) => {
     }
 
     const { error: updateError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('pseo_entries')
       .update({ generated_content: updatedContent, last_edited_at: new Date().toISOString() })
       .eq('id', entryId);
     if (updateError) {
@@ -1705,7 +1713,7 @@ router.post('/redeploy', async (req, res) => {
   // Same ownership check as every other route above — an id belonging to
   // another user 404s exactly like a nonexistent one.
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id, github_repo, subdomain, app_dir')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -1817,7 +1825,7 @@ function extractCandidateEntries(rows, warnings) {
       }
       const topic = topicIdx !== -1 ? String(row[topicIdx] ?? '').trim() : '';
       const pageType = pageTypeIdx !== -1 ? String(row[pageTypeIdx] ?? '').trim() : '';
-      // industry/city have no dedicated lpb_pseo_entries columns — folded
+      // industry/city have no dedicated pseo_entries columns — folded
       // into `topic` (the closest existing free-text descriptive field)
       // rather than inventing new schema for two optional columns.
       const industry = industryIdx !== -1 ? String(row[industryIdx] ?? '').trim() : '';
@@ -1840,21 +1848,21 @@ function extractCandidateEntries(rows, warnings) {
 // shell to attach entries to, not AI-generated ones.
 async function getOrCreateLatestPlan(projectId, userId) {
   const { data: latestPlan, error } = await supabase
-    .from('lpb_pseo_plans')
+    .from('pseo_plans')
     .select('*')
     .eq('project_id', projectId)
     .order('month_index', { ascending: false })
     .limit(1)
     .maybeSingle();
-  if (error) throw new Error(`Supabase select from lpb_pseo_plans failed: ${error.message}`);
+  if (error) throw new Error(`Supabase select from pseo_plans failed: ${error.message}`);
   if (latestPlan) return latestPlan;
 
   const { data: newPlan, error: insertError } = await supabase
-    .from('lpb_pseo_plans')
+    .from('pseo_plans')
     .insert({ project_id: projectId, user_id: userId, month_index: 1, status: 'draft' })
     .select()
     .single();
-  if (insertError) throw new Error(`Supabase insert into lpb_pseo_plans failed: ${insertError.message}`);
+  if (insertError) throw new Error(`Supabase insert into pseo_plans failed: ${insertError.message}`);
   return newPlan;
 }
 
@@ -1877,7 +1885,7 @@ router.post('/entries/upload', upload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'file is required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -1910,11 +1918,11 @@ router.post('/entries/upload', upload.single('file'), async (req, res) => {
   );
 
   const { data: existingEntries, error: existingError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('keyword')
     .eq('project_id', projectId);
   if (existingError) {
-    console.error('[pseo:upload] Supabase select from lpb_pseo_entries failed:', existingError);
+    console.error('[pseo:upload] Supabase select from pseo_entries failed:', existingError);
     return res.status(500).json({ error: existingError.message });
   }
   const existingKeywords = new Set((existingEntries || []).map((e) => (e.keyword || '').trim().toLowerCase()));
@@ -1947,7 +1955,7 @@ router.post('/entries/upload', upload.single('file'), async (req, res) => {
   console.log(`[pseo:upload] attaching to plan — planId=${plan.id} monthIndex=${plan.month_index}`);
 
   const { data: inserted, error: insertError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .insert(
       toInsert.map((c) => ({
         plan_id: plan.id,
@@ -1961,7 +1969,7 @@ router.post('/entries/upload', upload.single('file'), async (req, res) => {
     )
     .select();
   if (insertError) {
-    console.error('[pseo:upload] Supabase insert into lpb_pseo_entries failed:', insertError);
+    console.error('[pseo:upload] Supabase insert into pseo_entries failed:', insertError);
     return res.status(500).json({ error: insertError.message });
   }
 
@@ -2126,7 +2134,7 @@ router.post('/build-insights-hub', async (req, res) => {
 
   // Same ownership check as every other route above.
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -2146,13 +2154,13 @@ router.post('/build-insights-hub', async (req, res) => {
     }
 
     const { data: publishedEntries, error: entriesError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('pseo_entries')
       .select('keyword, page_path, live_url')
       .eq('project_id', projectId)
       .eq('user_id', req.user.id)
       .eq('status', 'published');
     if (entriesError) {
-      console.error('[pseo:insights-hub] Supabase select from lpb_pseo_entries failed:', entriesError);
+      console.error('[pseo:insights-hub] Supabase select from pseo_entries failed:', entriesError);
       return res.status(500).json({ error: entriesError.message });
     }
     const entries = publishedEntries || [];
@@ -2255,13 +2263,13 @@ router.patch('/entries/bulk', async (req, res) => {
   // erroring, same "matching rows only" semantics as every other user-scoped
   // update in this codebase.
   const { data, error } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .update({ status })
     .in('id', ids)
     .eq('user_id', req.user.id)
     .select();
   if (error) {
-    console.error('Supabase bulk update to lpb_pseo_entries failed:', error);
+    console.error('Supabase bulk update to pseo_entries failed:', error);
     return res.status(500).json({ error: error.message });
   }
 
@@ -2304,7 +2312,7 @@ router.patch('/entries/:id', async (req, res) => {
   // exactly like a nonexistent one, same convention used everywhere else in
   // this codebase (generate.js's project lookup, POST /plans above).
   const { data, error } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .update(updates)
     .eq('id', id)
     .eq('user_id', req.user.id)
@@ -2369,9 +2377,9 @@ function startUrlCheck(target, project) {
 }
 
 router.post('/publish-targets/:id/check-url', async (req, res) => {
-  const { data: target } = await supabase.from('lpb_pseo_publish_targets').select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
+  const { data: target } = await supabase.from('pseo_publish_targets').select('*').eq('id', req.params.id).eq('user_id', req.user.id).maybeSingle();
   if (!target) return res.status(404).json({ error: 'connection not found' });
-  const { data: project } = await supabase.from('lpb_projects').select('id, source_url').eq('id', target.project_id).eq('user_id', req.user.id).maybeSingle();
+  const { data: project } = await supabase.from('pseo_projects').select('id, source_url').eq('id', target.project_id).eq('user_id', req.user.id).maybeSingle();
   if (!startUrlCheck(target, project)) return res.status(400).json({ error: 'Only GitHub connections of a website project have a page URL to check.' });
   res.status(202).json({ checking: true });
 });
@@ -2384,7 +2392,7 @@ router.post('/publish-targets', async (req, res) => {
   }
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id, source_url')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -2432,7 +2440,7 @@ router.post('/publish-targets/verify', async (req, res) => {
 router.get('/publish-targets/:projectId', async (req, res) => {
   const { projectId } = req.params;
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -2463,7 +2471,7 @@ router.get('/auto-run-status/:projectId', async (req, res) => {
   const { projectId } = req.params;
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -2471,7 +2479,7 @@ router.get('/auto-run-status/:projectId', async (req, res) => {
   if (projectError || !project) return res.status(404).json({ error: 'project not found' });
 
   const { data: latestPlan } = await supabase
-    .from('lpb_pseo_plans')
+    .from('pseo_plans')
     .select('*')
     .eq('project_id', projectId)
     .order('month_index', { ascending: false })
@@ -2481,7 +2489,7 @@ router.get('/auto-run-status/:projectId', async (req, res) => {
   let entries = [];
   if (latestPlan) {
     const { data: entryRows, error: entriesError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('pseo_entries')
       .select('*')
       .eq('plan_id', latestPlan.id)
       // Same soft-delete exclusion as GET /plans/:projectId above — a
@@ -2490,7 +2498,7 @@ router.get('/auto-run-status/:projectId', async (req, res) => {
       .neq('generation_status', 'deleted')
       .order('created_at', { ascending: true });
     if (entriesError) {
-      console.error('[pseo:auto-run-status] Supabase select from lpb_pseo_entries failed:', entriesError);
+      console.error('[pseo:auto-run-status] Supabase select from pseo_entries failed:', entriesError);
       return res.status(500).json({ error: entriesError.message });
     }
     entries = entryRows || [];
@@ -2528,7 +2536,7 @@ router.get('/preview/:entryId', async (req, res) => {
   const { entryId } = req.params;
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('*')
     .eq('id', entryId)
     .eq('user_id', req.user.id)
@@ -2538,7 +2546,7 @@ router.get('/preview/:entryId', async (req, res) => {
     return res.status(400).json({ error: 'This page has not been generated yet — nothing to preview.' });
   }
 
-  const { data: project } = await supabase.from('lpb_projects').select('company_name').eq('id', entry.project_id).single();
+  const { data: project } = await supabase.from('pseo_projects').select('company_name').eq('id', entry.project_id).single();
 
   const { html } = renderStaticHtmlPage({ content: entry.generated_content, entry, companyName: project?.company_name });
   res.json({ html });
@@ -2562,7 +2570,7 @@ router.get('/preview/:entryId', async (req, res) => {
 // (inputAnalyzer.js) and planning is driven directly from it
 // (plannerAgent.js's user-input-driven prompts) instead of the automatic
 // site+gap-analysis flow. Both paths converge at the same outcome: a set of
-// candidate `lpb_pseo_entries` rows, inserted PENDING/IDLE.
+// candidate `pseo_entries` rows, inserted PENDING/IDLE.
 //
 // IMPORTANT — this does NOT start generation or publishing anymore. Doing
 // so unconditionally used to skip straight to autoRunner.js's startAutoRun()
@@ -2596,7 +2604,7 @@ router.get('/preview/:entryId', async (req, res) => {
 //      fixed later from Manage Connections.
 //   4. Plan the candidate keywords (Input Analyzer + user-input-driven
 //      planning, or the existing automatic site+gap-analysis flow) and
-//      insert them as PENDING/IDLE `lpb_pseo_entries` — nothing generates
+//      insert them as PENDING/IDLE `pseo_entries` — nothing generates
 //      or publishes yet. Returns them for review.
 router.post('/analyze-and-run', async (req, res) => {
   const {
@@ -2743,7 +2751,7 @@ router.post('/analyze-and-run', async (req, res) => {
   }
 
   const { data: project, error: projectInsertError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .insert({
       id,
       company_name: derivedName,
@@ -2757,7 +2765,7 @@ router.post('/analyze-and-run', async (req, res) => {
     .select()
     .single();
   if (projectInsertError) {
-    console.error('[pseo:analyze-and-run] Supabase insert into lpb_projects failed:', projectInsertError);
+    console.error('[pseo:analyze-and-run] Supabase insert into pseo_projects failed:', projectInsertError);
     return res.status(500).json({ error: projectInsertError.message, stage: 'create-project' });
   }
   console.log(`[pseo:analyze-and-run] project created — projectId=${project.id}`);
@@ -2904,7 +2912,7 @@ router.post('/analyze-and-run', async (req, res) => {
   }
 
   const { data: plan, error: planError } = await supabase
-    .from('lpb_pseo_plans')
+    .from('pseo_plans')
     .insert({ project_id: project.id, user_id: req.user.id, month_index: 1, status: 'draft' })
     .select()
     .single();
@@ -2917,7 +2925,7 @@ router.post('/analyze-and-run', async (req, res) => {
   // gate. Nothing generates or publishes until POST /finalize-keywords is
   // explicitly called with the user's finalized selection.
   const { data: insertedEntries, error: entriesError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .insert(
       planEntries.map((entry) => ({
         plan_id: plan.id,
@@ -2975,7 +2983,7 @@ router.post('/entries', async (req, res) => {
   if (!keyword || !String(keyword).trim()) return res.status(400).json({ error: 'keyword is required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -2983,7 +2991,7 @@ router.post('/entries', async (req, res) => {
   if (projectError || !project) return res.status(404).json({ error: 'project not found' });
 
   const { data: plan, error: planLookupError } = await supabase
-    .from('lpb_pseo_plans')
+    .from('pseo_plans')
     .select('id')
     .eq('id', planId)
     .eq('project_id', projectId)
@@ -2992,7 +3000,7 @@ router.post('/entries', async (req, res) => {
   if (planLookupError || !plan) return res.status(404).json({ error: 'plan not found' });
 
   const { data: inserted, error: insertError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .insert({
       plan_id: planId,
       project_id: projectId,
@@ -3024,7 +3032,7 @@ router.delete('/entries/:id', async (req, res) => {
   const { id } = req.params;
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('id, generation_status')
     .eq('id', id)
     .eq('user_id', req.user.id)
@@ -3034,7 +3042,7 @@ router.delete('/entries/:id', async (req, res) => {
     return res.status(400).json({ error: `Cannot remove an entry that has already started (generation_status="${entry.generation_status}")` });
   }
 
-  const { error: deleteError } = await supabase.from('lpb_pseo_entries').delete().eq('id', id).eq('user_id', req.user.id);
+  const { error: deleteError } = await supabase.from('pseo_entries').delete().eq('id', id).eq('user_id', req.user.id);
   if (deleteError) {
     console.error('[pseo:entries] Supabase delete failed:', deleteError);
     return res.status(500).json({ error: deleteError.message });
@@ -3096,7 +3104,7 @@ router.delete('/entries/:id/permanent', async (req, res) => {
   const { id } = req.params;
 
   const { data: entry, error: entryError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('*')
     .eq('id', id)
     .eq('user_id', req.user.id)
@@ -3104,7 +3112,7 @@ router.delete('/entries/:id/permanent', async (req, res) => {
   if (entryError || !entry) return res.status(404).json({ error: 'entry not found' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', entry.project_id)
     .eq('user_id', req.user.id)
@@ -3128,7 +3136,7 @@ router.delete('/entries/:id/permanent', async (req, res) => {
   // the database record marked deleted — never before, per this feature's
   // own explicit safety-order requirement.
   const { data: updated, error: updateError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .update({ generation_status: 'deleted', generation_error: null })
     .eq('id', id)
     .eq('user_id', req.user.id)
@@ -3176,7 +3184,7 @@ router.post('/finalize-keywords', async (req, res) => {
   }
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -3184,7 +3192,7 @@ router.post('/finalize-keywords', async (req, res) => {
   if (projectError || !project) return res.status(404).json({ error: 'project not found' });
 
   const { data: allEntries, error: entriesError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('id, generation_status')
     .eq('plan_id', planId)
     .eq('project_id', projectId)
@@ -3225,7 +3233,7 @@ router.post('/finalize-keywords', async (req, res) => {
 
   if (toDiscard.length) {
     const { error: deleteError } = await supabase
-      .from('lpb_pseo_entries')
+      .from('pseo_entries')
       .delete()
       .in('id', toDiscard.map((e) => e.id));
     if (deleteError) {
@@ -3235,7 +3243,7 @@ router.post('/finalize-keywords', async (req, res) => {
   }
 
   const { error: updateError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .update({ status: 'approved', generation_status: 'queued' })
     .in('id', toKeep.map((e) => e.id));
   if (updateError) {
@@ -3277,7 +3285,7 @@ router.post('/resume-run', async (req, res) => {
   if (!projectId) return res.status(400).json({ error: 'projectId is required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('*')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -3315,7 +3323,7 @@ router.post('/stop-run', async (req, res) => {
   if (!projectId) return res.status(400).json({ error: 'projectId is required' });
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -3333,7 +3341,7 @@ router.post('/recheck-live', async (req, res) => {
   const { entryId } = req.body || {};
   if (!entryId) return res.status(400).json({ error: 'entryId is required' });
   const { data: entry, error } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select(RECHECK_COLUMNS)
     .eq('id', entryId)
     .eq('user_id', req.user.id)
@@ -3346,7 +3354,7 @@ router.post('/recheck-live', async (req, res) => {
 // footer and CSS, captured once and used to wrap every static/VPS page. ----
 
 async function loadOwnedProject(projectId, userId) {
-  const { data } = await supabase.from('lpb_projects').select('*').eq('id', projectId).eq('user_id', userId).single();
+  const { data } = await supabase.from('pseo_projects').select('*').eq('id', projectId).eq('user_id', userId).single();
   return data || null;
 }
 
@@ -3378,7 +3386,7 @@ router.get('/site-shell/:projectId/preview', async (req, res) => {
   const siteShell = await loadSiteShell(project);
   if (!siteShell) return res.status(404).json({ error: 'No header & footer captured yet for this project.' });
   const { data: saved } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('keyword, generated_content')
     .eq('project_id', project.id)
     .not('generated_content', 'is', null)
@@ -3415,7 +3423,7 @@ router.post('/site-shell/refresh', async (req, res) => {
   const [deploymentTarget, sourceTarget, entriesResult] = await Promise.all([
     getVerifiedDeploymentTarget(project.id),
     getVerifiedSourceTarget(project.id),
-    supabase.from('lpb_pseo_entries').select('*').eq('project_id', project.id).eq('user_id', req.user.id),
+    supabase.from('pseo_entries').select('*').eq('project_id', project.id).eq('user_id', req.user.id),
   ]);
   const pages = staticPagesToRerender({ entries: entriesResult.data || [], deploymentTarget, sourceTarget });
   if (pages.length) {
@@ -3488,7 +3496,7 @@ router.post('/admin/site-shells/capture-all', async (req, res) => {
       isRunActive: isAutoRunActive,
       capture: captureSiteShell,
       save: saveSiteShell,
-      loadEntries: async (project) => (await supabase.from('lpb_pseo_entries').select('*').eq('project_id', project.id)).data || [],
+      loadEntries: async (project) => (await supabase.from('pseo_entries').select('*').eq('project_id', project.id)).data || [],
       rerender: rerenderWithShell,
     },
   })
@@ -3502,8 +3510,8 @@ router.post('/admin/site-shells/capture-all', async (req, res) => {
 // Static/VPS projects with their verified targets (admin site-shell actions).
 async function loadShellProjects() {
   const [{ data: projects, error }, { data: targets, error: targetsError }] = await Promise.all([
-    supabase.from('lpb_projects').select('*').not('source_url', 'is', null),
-    supabase.from('lpb_pseo_publish_targets').select('*').eq('status', 'verified'),
+    supabase.from('pseo_projects').select('*').not('source_url', 'is', null),
+    supabase.from('pseo_publish_targets').select('*').eq('status', 'verified'),
   ]);
   if (error || targetsError) throw new Error((error || targetsError).message);
   return (projects || [])
@@ -3536,7 +3544,7 @@ router.post('/admin/site-shells/retry-failed', async (req, res) => {
     },
     deps: {
       isRunActive: isAutoRunActive,
-      loadEntries: async (project) => (await supabase.from('lpb_pseo_entries').select('*').eq('project_id', project.id)).data || [],
+      loadEntries: async (project) => (await supabase.from('pseo_entries').select('*').eq('project_id', project.id)).data || [],
       rerender: rerenderWithShell,
     },
   })
@@ -3555,8 +3563,8 @@ router.post('/admin/site-shells/check-urls', async (req, res) => {
   if (!isCreditAdmin(req.user)) return res.status(403).json({ error: 'Admins only.' });
   if (captureAllJob.running) return res.status(409).json({ error: 'Already running.', ...captureAllJob });
   const [{ data: projects, error }, { data: targets, error: targetsError }] = await Promise.all([
-    supabase.from('lpb_projects').select('id, source_url').not('source_url', 'is', null),
-    supabase.from('lpb_pseo_publish_targets').select('*').eq('status', 'verified').eq('method', 'github'),
+    supabase.from('pseo_projects').select('id, source_url').not('source_url', 'is', null),
+    supabase.from('pseo_publish_targets').select('*').eq('status', 'verified').eq('method', 'github'),
   ]);
   if (error || targetsError) return res.status(500).json({ error: (error || targetsError).message });
   const byId = new Map((projects || []).map((p) => [p.id, p]));
@@ -3587,7 +3595,7 @@ router.post('/site-shell/approve', async (req, res) => {
   if (!project) return res.status(404).json({ error: 'project not found' });
   if (!project.site_shell || project.site_shell.hash !== hash) return res.status(409).json({ error: 'The header & footer changed since you looked at it. Check the preview again.' });
   const site_shell = { ...project.site_shell, approvedAt: new Date().toISOString() };
-  const { error } = await supabase.from('lpb_projects').update({ site_shell }).eq('id', project.id);
+  const { error } = await supabase.from('pseo_projects').update({ site_shell }).eq('id', project.id);
   if (error) return res.status(500).json({ error: error.message });
   res.json({ shell: shellSummary(site_shell) });
 });

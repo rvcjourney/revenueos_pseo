@@ -9,14 +9,14 @@ import { slugifyForFile } from './staticPageRenderer.js';
 //   planImages()        — one LLM call: which sections, why, prompt, alt
 //                         (structured placement only, never HTML)
 //   generatePageImages()— Gemini (lib/geminiImage.js, same model/key as the
-//                         website builder) → WebP → Supabase 'lpb-images'
+//                         website builder) → WebP → Supabase 'pseo-images'
 // Returns content.images[] + content.imageGeneration (status/errors) for the
 // caller to save with generated_content; renderers place the images
 // (imagePlacement.js), so re-render/re-publish never call Gemini again.
 // Never throws: any failure leaves the article intact with fewer/no images.
 
 const LOG = '[pseo:images]';
-const BUCKET = 'lpb-images';
+const BUCKET = 'pseo-images';
 const WIDTH = 1600;
 const HEIGHT = 900;
 const RETRY_DELAY_MS = 3000;

@@ -22,8 +22,8 @@ import { acquireEntryPublish, endEntryPublish } from './entryLocks.js';
 // see that function's own comment for exactly how resume avoids ever
 // restarting from page 1 or regenerating an already-saved page.
 // Deliberately NOT a new stage-tracked table like the main pipeline's STAGES
-// (CLAUDE.md §7) — this reuses lpb_pseo_entries.generation_status
-// (schema.sql) as the single source of per-page progress, and an in-memory
+// (CLAUDE.md §7) — this reuses pseo_entries.generation_status
+// (supabase/migrations) as the single source of per-page progress, and an in-memory
 // `activeRuns` Set (same "in-memory Map of in-flight work" pattern as
 // buildPoller.js's activePolls) as the single source of "is a run currently
 // in progress for this project" — good enough for a fire-and-forget,
@@ -43,7 +43,7 @@ export function isAutoRunActive(projectId) {
 // second, parallel direct-Supabase-update path. Every existing 2-arg/3-arg
 // call site is unaffected (extraFields defaults to {}).
 async function setEntryStatus(entryId, generation_status, generation_error = null, extraFields = {}) {
-  const { error } = await supabase.from('lpb_pseo_entries').update({ generation_status, generation_error, ...extraFields }).eq('id', entryId);
+  const { error } = await supabase.from('pseo_entries').update({ generation_status, generation_error, ...extraFields }).eq('id', entryId);
   if (error) console.error(`[pseo:auto-run] failed to update entry ${entryId} status to "${generation_status}":`, error);
 }
 
@@ -74,7 +74,7 @@ export async function resumeInterruptedAutoRuns() {
   // flight in a way that needs recovering from.
   const STUCK_STATUSES = ['queued', 'generating', 'publishing', 'verifying'];
   const { data: stuckEntries, error } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .select('id, project_id, keyword, generation_status')
     .in('generation_status', STUCK_STATUSES);
   if (error) {
@@ -113,7 +113,7 @@ export async function resumeInterruptedAutoRuns() {
 const SUCCESS_STATUSES = new Set(['live', 'committed', 'verification_failed']);
 
 async function defaultFetchEntry(id) {
-  const { data, error } = await supabase.from('lpb_pseo_entries').select('*').eq('id', id).single();
+  const { data, error } = await supabase.from('pseo_entries').select('*').eq('id', id).single();
   if (error) {
     console.error(`[pseo:auto-run] failed to fetch entry ${id}:`, error);
     return null;
@@ -123,7 +123,7 @@ async function defaultFetchEntry(id) {
 
 async function defaultFetchLatestPlan(projectId) {
   const { data, error } = await supabase
-    .from('lpb_pseo_plans')
+    .from('pseo_plans')
     .select('*')
     .eq('project_id', projectId)
     .order('month_index', { ascending: false })
@@ -137,7 +137,7 @@ async function defaultFetchLatestPlan(projectId) {
 }
 
 async function defaultFetchPlanEntries(planId) {
-  const { data, error } = await supabase.from('lpb_pseo_entries').select('*').eq('plan_id', planId).order('created_at', { ascending: true });
+  const { data, error } = await supabase.from('pseo_entries').select('*').eq('plan_id', planId).order('created_at', { ascending: true });
   if (error) {
     console.error(`[pseo:auto-run] failed to fetch entries for plan ${planId}:`, error);
     return [];
@@ -463,7 +463,7 @@ async function runFreshAutoRun({ project, userId, pagesToGenerate, wordCountTarg
   // (readSiteProfile -> Content Gap Analysis -> generatePlan) that
   // POST /api/pseo/plans already uses (CLAUDE.md §14) — no duplicated logic.
   const { data: latestPlan } = await supabase
-    .from('lpb_pseo_plans')
+    .from('pseo_plans')
     .select('month_index')
     .eq('project_id', project.id)
     .order('month_index', { ascending: false })
@@ -471,7 +471,7 @@ async function runFreshAutoRun({ project, userId, pagesToGenerate, wordCountTarg
     .maybeSingle();
   const monthIndex = (latestPlan?.month_index || 0) + 1;
 
-  const { data: priorEntries } = await supabase.from('lpb_pseo_entries').select('keyword, topic').eq('project_id', project.id);
+  const { data: priorEntries } = await supabase.from('pseo_entries').select('keyword, topic').eq('project_id', project.id);
   const existingKeywords = (priorEntries || []).map((e) => e.keyword).filter(Boolean);
 
   let siteProfile = null;
@@ -516,7 +516,7 @@ async function runFreshAutoRun({ project, userId, pagesToGenerate, wordCountTarg
   }
 
   const { data: plan, error: planError } = await supabase
-    .from('lpb_pseo_plans')
+    .from('pseo_plans')
     .insert({ project_id: project.id, user_id: userId, month_index: monthIndex, status: 'active' })
     .select()
     .single();
@@ -526,7 +526,7 @@ async function runFreshAutoRun({ project, userId, pagesToGenerate, wordCountTarg
   }
 
   const { data: insertedEntries, error: entriesError } = await supabase
-    .from('lpb_pseo_entries')
+    .from('pseo_entries')
     .insert(
       planEntries.map((entry) => ({
         plan_id: plan.id,

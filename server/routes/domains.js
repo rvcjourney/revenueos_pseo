@@ -46,7 +46,7 @@ export async function askHandler(req, res) {
 
   try {
     const { data, error } = await withTimeout(
-      supabase.from('lpb_custom_domains').select('id, status, project_id').eq('domain', domain).maybeSingle(),
+      supabase.from('pseo_custom_domains').select('id, status, project_id').eq('domain', domain).maybeSingle(),
       ASK_TIMEOUT_MS
     );
 
@@ -75,7 +75,7 @@ export async function askHandler(req, res) {
     // the mapping afterward).
     if (data.status === 'dns_verified') {
       const { error: updateError } = await supabase
-        .from('lpb_custom_domains')
+        .from('pseo_custom_domains')
         .update({ status: 'active' })
         .eq('id', data.id);
       if (updateError) {
@@ -110,7 +110,7 @@ router.post('/', async (req, res) => {
   // Scoped to the caller's own project — same convention as every other
   // project-scoped route in this codebase.
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -125,7 +125,7 @@ router.post('/', async (req, res) => {
   }
 
   const { data, error } = await supabase
-    .from('lpb_custom_domains')
+    .from('pseo_custom_domains')
     .insert({
       project_id: projectId,
       user_id: req.user.id,
@@ -143,7 +143,7 @@ router.post('/', async (req, res) => {
     if (error.code === '23505') {
       return res.status(409).json({ error: 'This domain is already connected to a project' });
     }
-    console.error('Supabase insert into lpb_custom_domains failed:', error);
+    console.error('Supabase insert into pseo_custom_domains failed:', error);
     return res.status(500).json({ error: error.message });
   }
 
@@ -166,7 +166,7 @@ router.get('/:projectId', async (req, res) => {
   const { projectId } = req.params;
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id')
     .eq('id', projectId)
     .eq('user_id', req.user.id)
@@ -176,13 +176,13 @@ router.get('/:projectId', async (req, res) => {
   }
 
   const { data, error } = await supabase
-    .from('lpb_custom_domains')
+    .from('pseo_custom_domains')
     .select('*')
     .eq('project_id', projectId)
     .eq('user_id', req.user.id)
     .order('created_at', { ascending: false });
   if (error) {
-    console.error('Supabase select from lpb_custom_domains failed:', error);
+    console.error('Supabase select from pseo_custom_domains failed:', error);
     return res.status(500).json({ error: error.message });
   }
 
@@ -195,14 +195,14 @@ router.delete('/:id', async (req, res) => {
   const { id } = req.params;
 
   const { data, error } = await supabase
-    .from('lpb_custom_domains')
+    .from('pseo_custom_domains')
     .delete()
     .eq('id', id)
     .eq('user_id', req.user.id)
     .select()
     .maybeSingle();
   if (error) {
-    console.error('Supabase delete from lpb_custom_domains failed:', error);
+    console.error('Supabase delete from pseo_custom_domains failed:', error);
     return res.status(500).json({ error: error.message });
   }
   if (!data) return res.status(404).json({ error: 'domain not found' });
@@ -227,7 +227,7 @@ router.post('/:id/verify', async (req, res) => {
   const { id } = req.params;
 
   const { data: record, error } = await supabase
-    .from('lpb_custom_domains')
+    .from('pseo_custom_domains')
     .select('*')
     .eq('id', id)
     .eq('user_id', req.user.id)
@@ -254,13 +254,13 @@ router.post('/:id/verify', async (req, res) => {
   // it automatically yet.
 
   const { data: updated, error: updateError } = await supabase
-    .from('lpb_custom_domains')
+    .from('pseo_custom_domains')
     .update(updates)
     .eq('id', id)
     .select()
     .single();
   if (updateError) {
-    console.error('Supabase update to lpb_custom_domains failed:', updateError);
+    console.error('Supabase update to pseo_custom_domains failed:', updateError);
     return res.status(500).json({ error: updateError.message });
   }
 
@@ -268,7 +268,7 @@ router.post('/:id/verify', async (req, res) => {
 });
 
 // POST /api/domains/reconcile-mappings — admin-only. Rebuilds the ENTIRE
-// on-disk Host->folder symlink mapping from lpb_custom_domains (every
+// on-disk Host->folder symlink mapping from pseo_custom_domains (every
 // dns_verified/active row gets its symlink recreated; anything stale under
 // CUSTOM_DOMAINS_ROOT that no longer corresponds to one is removed). No
 // project scoping makes sense here — this is a system-wide filesystem

@@ -14,7 +14,7 @@ import { researchCompetitors as defaultResearchCompetitors } from './competitorR
 // Deliberately ZERO new Claude calls: candidate topics to research come only
 // from data already on hand — the site's own real pages
 // (siteProfile.existingPages, from readSite.js, no Claude) and previously
-// planned keywords/topics (lpb_pseo_entries, already fetched by the caller
+// planned keywords/topics (pseo_entries, already fetched by the caller
 // today) — never invented, never guessed by an LLM. Matching, priority,
 // search-intent, and page-type are all deterministic heuristics (word-overlap
 // similarity, same style as contentMergeDedupe.js's Jaccard comparison; a

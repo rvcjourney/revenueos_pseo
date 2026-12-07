@@ -99,7 +99,7 @@ export async function removeDomainMapping(domain) {
 // have drifted from the DB.
 export async function reconcileAllMappings(supabase) {
   const { data: domains, error } = await supabase
-    .from('lpb_custom_domains')
+    .from('pseo_custom_domains')
     .select('domain, project_id, status')
     .in('status', ['dns_verified', 'active']);
   if (error) {

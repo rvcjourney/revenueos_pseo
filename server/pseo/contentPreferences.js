@@ -1,6 +1,6 @@
 import { validateWordCountTarget } from './wordCountTarget.js';
 
-// Per-project content presentation preferences (lpb_projects.content_preferences,
+// Per-project content presentation preferences (pseo_projects.content_preferences,
 // jsonb, nullable). Same contract as wordCountTarget.js: absent/null/"default"
 // means "keep the existing production behavior" for that setting; an explicit
 // value is validated strictly and rejected (never clamped) when malformed.

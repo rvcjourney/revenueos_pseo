@@ -731,7 +731,7 @@ function throwIfStopped(shouldStop) {
   }
 }
 
-// `resourceMap` (optional array, Phase 1's lpb_projects.resource_map) —
+// `resourceMap` (optional array, Phase 1's pseo_projects.resource_map) —
 // threaded straight through from the project row; used ONLY to
 // hard-validate blueprint.resourceCta's url below (validateResourceCta()),
 // never to re-derive or re-crawl anything. Omitted/empty means every

@@ -25,11 +25,11 @@ const LOG = '[pseo:deploy-path]';
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,60}$/;
 export const SELF_DEPLOY_PROVIDERS = { vercel: 'Vercel', netlify: 'Netlify', 'github-pages': 'GitHub Pages' };
 
-// The builder project (lpb_projects row) whose repo this is: its id IS the
+// The builder project (pseo_projects row) whose repo this is: its id IS the
 // deploy service's slug. Newest first if a repo was ever reused.
 async function lookupBuilderProject(repoFullName) {
   const { data, error } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('id, app_dir, github_repo, created_at')
     .in('github_repo', [...new Set([repoFullName, repoFullName.toLowerCase()])])
     .order('created_at', { ascending: false })
@@ -46,7 +46,7 @@ export async function findVpsDeploy({ owner, repo, config = {}, deps = {} }) {
   if (org && owner.toLowerCase() !== org.toLowerCase()) return { slug: null, reason: `${owner}/${repo} is outside ${org}, the only organisation the VPS deploy service builds` };
 
   const row = await (deps.lookupBuilderProject || lookupBuilderProject)(`${owner}/${repo}`);
-  if (row && SLUG_RE.test(row.id)) return { slug: row.id, appDir: row.app_dir || undefined, source: 'lpb_projects' };
+  if (row && SLUG_RE.test(row.id)) return { slug: row.id, appDir: row.app_dir || undefined, source: 'pseo_projects' };
 
   const saved = typeof config.deploySlug === 'string' ? config.deploySlug.trim() : '';
   if (saved && SLUG_RE.test(saved)) return { slug: saved, appDir: config.deployAppDir || undefined, source: 'connection' };

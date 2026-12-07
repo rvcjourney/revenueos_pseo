@@ -50,7 +50,7 @@ import { siteDeployState, siteDeployText } from '../lib/siteDeployNote.js';
 
 const POLL_MS = 4000;
 
-// generation_status -> { label, tone, Icon } — lpb_pseo_entries.
+// generation_status -> { label, tone, Icon } — pseo_entries.
 // generation_status enum: idle/queued/generating/generated/publishing/
 // committed/live/failed.
 //
@@ -166,8 +166,8 @@ function describeTarget(target) {
 // A publish-target connection (github source, or a vercel/vps/wordpress
 // deployment) maps to exactly one Workflow Progress stage state:
 //   - no row at all yet -> 'pending' (never attempted)
-//   - lpb_pseo_publish_targets.status === 'verified' -> 'done'
-//   - lpb_pseo_publish_targets.status === 'failed' -> 'failed'
+//   - pseo_publish_targets.status === 'verified' -> 'done'
+//   - pseo_publish_targets.status === 'failed' -> 'failed'
 //   - anything else (a row exists but isn't resolved yet) -> 'active'
 function targetStageState(target) {
   if (!target) return 'pending';
@@ -788,7 +788,7 @@ export default function PseoAgentRun() {
   // Polls while the run is active (or hasn't reported in yet at all), stops
   // once the server confirms it's no longer running AND every page has
   // reached a terminal state. Handles a page refresh/reload gracefully:
-  // state is entirely server-side (lpb_pseo_entries.generation_status), so
+  // state is entirely server-side (pseo_entries.generation_status), so
   // re-mounting this component just resumes polling from whatever the DB
   // currently shows.
   useEffect(() => {

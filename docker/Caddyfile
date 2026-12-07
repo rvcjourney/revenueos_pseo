@@ -1,0 +1,28 @@
+# Caddy inside the "web" container. Plain HTTP on :80, published on the host
+# as 127.0.0.1:3006 (docker-compose.yml). HTTPS and the domain are handled by
+# the Caddy already running on the VPS, which forwards to 127.0.0.1:3006.
+{
+	# Keep the visitor's real IP from the host Caddy's X-Forwarded-For header
+	# (it reaches this container from a private Docker address). The API's
+	# rate limiters rely on it.
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+:80 {
+	encode gzip
+
+	# Backend API (the "api" service in docker-compose.yml).
+	handle /api/* {
+		reverse_proxy api:3001
+	}
+
+	# The React app. Unknown paths fall back to index.html so that reloading
+	# a page like /projects/abc/review works.
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -19,7 +19,7 @@ const LEADS_FROM_ADDRESS = 'leads@b2botix.ai';
 // main app's CORS policy is never loosened.
 async function isKnownActiveCustomDomain(hostname) {
   const { data, error } = await supabase
-    .from('lpb_custom_domains')
+    .from('pseo_custom_domains')
     .select('id')
     .eq('domain', hostname)
     .eq('status', 'active')
@@ -79,7 +79,7 @@ function formatFields(fields) {
 // Public — no requireAuth, mounted ahead of that gate in index.js, same
 // convention as routes/domains.js's askHandler. Payload comes straight from
 // a generated site's own contact form/CTA, keyed by project slug (its
-// lpb_projects.id) rather than any auth this codebase can't ask a site
+// pseo_projects.id) rather than any auth this codebase can't ask a site
 // visitor to carry.
 export async function handleLeadSubmission(req, res) {
   const { projectId, name, email, phone, company, message } = req.body || {};
@@ -88,7 +88,7 @@ export async function handleLeadSubmission(req, res) {
   }
 
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('company_name, lead_email')
     .eq('id', projectId)
     .maybeSingle();

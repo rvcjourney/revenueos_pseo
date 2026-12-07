@@ -1,6 +1,7 @@
 import { Link, useLocation } from 'react-router-dom';
 import { LayoutDashboard, Activity, Rocket, Globe, ChevronsLeft, ChevronsRight, Sparkles, FilePlus2, Coins } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth.js';
+import { useCreditsEnabled } from '../../hooks/useCreditsEnabled.js';
 
 // The persistent left navigation. Two sections:
 // - Global (always shown): Dashboard — the project list.
@@ -54,6 +55,7 @@ function SidebarLink({ to, icon: Icon, label, active, collapsed, onClick }) {
 const IS_LPB_EMBED = import.meta.env.VITE_EMBED_MODE === 'lpb';
 
 export default function Sidebar({ project, activeTab, collapsed, onToggleCollapse, mobileOpen, onCloseMobile }) {
+  const creditsEnabled = useCreditsEnabled();
   const location = useLocation();
   const { user } = useAuth();
   const dashboardActive = location.pathname === '/';
@@ -138,7 +140,7 @@ export default function Sidebar({ project, activeTab, collapsed, onToggleCollaps
           {/* Credit system — right after Publishing (account-level, so it is
               also shown when no project is open). Hidden in the LPB embed —
               see IS_LPB_EMBED's own comment above. */}
-          {!IS_LPB_EMBED && (
+          {!IS_LPB_EMBED && creditsEnabled && (
             <SidebarLink to="/credits" icon={Coins} label="Credits" active={location.pathname === '/credits'} collapsed={collapsed} onClick={onCloseMobile} />
           )}
         </nav>

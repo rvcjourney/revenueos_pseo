@@ -1,4 +1,10 @@
+// The Replit MCP bridge belongs to the old Landing Page Builder flow; PSEO
+// does not use it, so MCP_BRIDGE_URL/TOKEN are optional. Without them, any
+// legacy call fails with a clear message instead of a confusing fetch error.
 export async function callBridgeTool(name, args) {
+  if (!process.env.MCP_BRIDGE_URL || !process.env.MCP_BRIDGE_TOKEN) {
+    return { ok: false, data: { error: 'Replit MCP bridge is not configured (MCP_BRIDGE_URL / MCP_BRIDGE_TOKEN are not set)' } };
+  }
   try {
     const res = await fetch(`${process.env.MCP_BRIDGE_URL}/api/tools/call`, {
       method: 'POST',

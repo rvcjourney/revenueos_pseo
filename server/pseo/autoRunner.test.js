@@ -12,7 +12,7 @@ import { deployFailedOutcome } from './publishEntry.js';
 // convention already used throughout this codebase's publisher adapters
 // (fetchImpl/pollImpl/sshClientFactory).
 
-// An in-memory fake `lpb_pseo_entries` table + a call log, so a test can
+// An in-memory fake `pseo_entries` table + a call log, so a test can
 // assert both the FINAL state of every entry and the exact ORDER operations
 // happened in (the thing that actually proves "sequential, not batched").
 function makeStore(initialEntries) {

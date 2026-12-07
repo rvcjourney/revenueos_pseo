@@ -13,7 +13,7 @@ import { createGeminiClient, generateOneImage, extractErrorMessage, toWebp } fro
 // Gemini call, aspect snapping, error unwrapping and WebP conversion live in
 // geminiImage.js (shared with PSEO page images).
 const IMAGE_DELAY_MS = 3000; // small delay between Gemini calls (generation + retry) to respect rate limits
-const BUCKET = 'lpb-images';
+const BUCKET = 'pseo-images';
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -75,7 +75,7 @@ async function generateImages(generationId, manifest, tempDir) {
       await fs.writeFile(path.join(tempDir, `${entry.id}.webp`), optimized);
       results.push({ id: entry.id, section: entry.section, path: webpPath, storage_url: null, status: 'generated' });
     }
-    await supabase.from('lpb_generations').update({ generated_images: results }).eq('id', generationId);
+    await supabase.from('pseo_generations').update({ generated_images: results }).eq('id', generationId);
     await delay(IMAGE_DELAY_MS);
   }
   // stage_status stays 'done' even with partial failures (one bad image
@@ -108,7 +108,7 @@ async function generateImages(generationId, manifest, tempDir) {
 //
 // `logoUrl` (optional) is a completely separate asset from the Gemini
 // manifest images above — it's the company's own uploaded brand logo
-// (server/routes/generate.js, lpb_projects.logo_url), already sitting in
+// (server/routes/generate.js, pseo_projects.logo_url), already sitting in
 // Storage with a known public URL by the time this runs, never generated or
 // uploaded by this pipeline. Builds its own dedicated section, independent
 // of whether any manifest images exist at all — see buildLogoSection below
@@ -215,7 +215,7 @@ async function injectImages(generationId, replId, results, tempDir, logoUrl) {
       entry.status = 'upload_failed';
     }
   }
-  await supabase.from('lpb_generations').update({ generated_images: updated }).eq('id', generationId);
+  await supabase.from('pseo_generations').update({ generated_images: updated }).eq('id', generationId);
 
   const uploaded = updated.filter((r) => r.status === 'uploaded');
   if (!uploaded.length && !logoUrl) {
@@ -246,13 +246,13 @@ async function injectImages(generationId, replId, results, tempDir, logoUrl) {
 // injected this run, same as if none was ever uploaded.
 async function fetchProjectLogoUrl(generationId) {
   const { data: gen, error: genError } = await supabase
-    .from('lpb_generations')
+    .from('pseo_generations')
     .select('project_id')
     .eq('id', generationId)
     .single();
   if (genError || !gen?.project_id) return null;
   const { data: project, error: projectError } = await supabase
-    .from('lpb_projects')
+    .from('pseo_projects')
     .select('logo_url')
     .eq('id', gen.project_id)
     .single();
@@ -264,7 +264,7 @@ async function fetchProjectLogoUrl(generationId) {
 // after image_manifest is stored. Owns the per-generation temp working dir
 // end to end (created here, always cleaned up here).
 export async function generateAndInjectImages(generationId, replId, manifest) {
-  const tempDir = path.join(os.tmpdir(), 'lpb-images', generationId);
+  const tempDir = path.join(os.tmpdir(), 'pseo-images', generationId);
   await fs.mkdir(tempDir, { recursive: true });
   const logoUrl = await fetchProjectLogoUrl(generationId);
   try {

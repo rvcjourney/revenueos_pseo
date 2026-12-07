@@ -2,7 +2,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 // Standalone PSEO Agent frontend — builds and runs independently of the old
-// Landing Page Builder client (client/). Dev-time /api proxy points at the
+// Landing Page Builder client (formerly client/, now removed). Dev-time /api proxy points at the
 // same existing Express backend (server/), unchanged and running on its
 // existing port — this app never spins up its own backend. In production,
 // where this frontend may be deployed to a different origin than the API

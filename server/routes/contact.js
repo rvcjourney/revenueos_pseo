@@ -10,8 +10,8 @@ import { logger } from '../lib/logger.js';
 // as GET /api/domains/ask. Unlike routes/leads.js (a DIFFERENT, existing
 // mechanism: a generated site's own contact form, emailed via Resend to
 // that project's lead_email), this has no project to key off — it's a lead
-// about QuickSEO itself, stored in its own table (lpb_pseo_contact_requests,
-// supabase/schema.sql) for the team to review directly, not emailed.
+// about QuickSEO itself, stored in its own table (pseo_contact_requests,
+// supabase/migrations) for the team to review directly, not emailed.
 export const contactRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
@@ -30,7 +30,7 @@ export async function handleContactRequest(req, res) {
     return res.status(400).json({ error: 'A valid email is required' });
   }
 
-  const { error } = await supabase.from('lpb_pseo_contact_requests').insert({
+  const { error } = await supabase.from('pseo_contact_requests').insert({
     name: name.trim().slice(0, 200),
     email: email.trim().slice(0, 200),
     company: typeof company === 'string' && company.trim() ? company.trim().slice(0, 200) : null,

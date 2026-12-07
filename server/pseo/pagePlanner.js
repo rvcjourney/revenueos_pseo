@@ -24,7 +24,7 @@ function formatExistingPages(existingPages) {
 }
 
 // Resource-Based CTA feature, Phase 2. `resourceMap` is the project's
-// ALREADY-crawled, ALREADY-stored resource list (lpb_projects.resource_map,
+// ALREADY-crawled, ALREADY-stored resource list (pseo_projects.resource_map,
 // Phase 1) — this function only formats it for the prompt, it never crawls
 // or invents anything. Empty/missing degrades to a plain "none available"
 // line, same convention as formatExistingPages()/formatCompetitorInsights()
@@ -229,7 +229,7 @@ function parseBlueprintJson(text) {
 // getContentForEntry() (publishEntry.js) or a direct route call
 // (pseoRoutes.js's POST /plan-page). Omitting it falls back to
 // aiProvider.js's own env-based default.
-// `resourceMap` (optional array, Phase 1's lpb_projects.resource_map) —
+// `resourceMap` (optional array, Phase 1's pseo_projects.resource_map) —
 // threaded straight through from the project row already in scope wherever
 // this is called (getContentForEntry(), publishEntry.js); this function
 // never crawls or re-derives it. Omitted/empty behaves exactly as before
