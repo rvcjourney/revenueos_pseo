@@ -15,6 +15,7 @@ import { handleLeadSubmission, leadsCors, leadsRateLimit } from './routes/leads.
 import { handleContactRequest, contactRateLimit } from './routes/contact.js';
 import { resumeInterruptedPolls } from './lib/buildPoller.js';
 import { requireAuth } from './lib/auth.js';
+import revenueosRouter from './routes/revenueos.js';
 import { resumeInterruptedAutoRuns } from './pseo/autoRunner.js';
 import { resumePublishQueue } from './pseo/publishQueue.js';
 import { runScheduledPublishes } from './pseo/scheduler.js';
@@ -172,6 +173,13 @@ app.get('/api/domains/ask', askHandler);
 // already in effect by this point covers it — no separate CORS policy
 // needed.
 app.post('/api/contact-requests', contactRateLimit, wrapHandler(handleContactRequest));
+
+// RevenueOS platform integration — authenticated by the X-RevenueOS-Key header,
+// not a Supabase session, so it MUST be mounted here, BEFORE the requireAuth gate
+// below (same reasoning as /api/domains/ask and /api/contact-requests above:
+// registration order is what keeps it outside requireAuth). It has its own key
+// check and resolves accounts from pseo_accounts. See routes/revenueos.js.
+app.use('/api/v1/integrations/revenueos', revenueosRouter);
 
 // Every /api/* route requires a valid Supabase session — mounted once, here,
 // ahead of every route below, rather than per-route.
