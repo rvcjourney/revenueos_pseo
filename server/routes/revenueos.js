@@ -176,13 +176,18 @@ router.get('/account', wrap(async (req, res) => {
 }));
 
 // POST /project — create a pSEO project from an existing website URL. Ensures the account on
-// first use. Body: client_reference, email, password, websiteUrl, optional companyName.
+// first use. Body: client_reference, email, password, websiteUrl, optional companyName,
+// optional aiProvider ('openai' | 'claude') + aiModel. The provider decides which API key the
+// generation pipeline needs; omitted = the tool's own env default (currently Claude), so the
+// platform sends one explicitly to match which key this server actually has set.
 router.post('/project', wrap(async (req, res) => {
   const ref = reqRef(req.body?.client_reference);
   const email = text(req.body?.email, 254, 'email').toLowerCase();
   const password = String(req.body?.password || '');
   const websiteUrl = text(req.body?.websiteUrl, 500, 'websiteUrl');
   const companyName = text(req.body?.companyName, 200, 'companyName');
+  const aiProvider = text(req.body?.aiProvider, 32, 'aiProvider');
+  const aiModel = text(req.body?.aiModel, 100, 'aiModel');
   if (!websiteUrl) throw new ApiError(400, 'websiteUrl is required');
   await ensureAccount(ref, email, password); // first project also provisions the account
   const signed = await signIn(email, password);
@@ -191,7 +196,12 @@ router.post('/project', wrap(async (req, res) => {
   const r = await fetch(`${SELF_URL}/api/pseo/external-projects`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${signed.accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ websiteUrl, companyName: companyName || undefined }),
+    body: JSON.stringify({
+      websiteUrl,
+      companyName: companyName || undefined,
+      aiProvider: aiProvider || undefined,
+      aiModel: aiModel || undefined,
+    }),
   });
   const payload = await r.json().catch(() => ({ error: 'external-projects did not return JSON' }));
   res.status(r.status).json(payload);
