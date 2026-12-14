@@ -197,6 +197,46 @@ function stripCodeFence(text) {
     .trim();
 }
 
+// Narrow the text to just the JSON object, in case a model adds a line of
+// prose before/after it. Fallback-only (after a strict parse fails), so it
+// never changes well-formed output. Same defensive pattern as plannerAgent.js.
+function extractJsonObject(text) {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  return start !== -1 && end > start ? text.slice(start, end + 1) : text;
+}
+
+// Drop trailing commas (comma followed only by whitespace then } or ]) that
+// some models leave despite the strict-JSON instruction. String-aware: a comma
+// inside a quoted value is never touched. Fallback-only, same as above.
+function stripTrailingCommas(text) {
+  let out = '';
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inStr) {
+      out += c;
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') {
+      inStr = true;
+      out += c;
+      continue;
+    }
+    if (c === ',') {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] === '}' || text[j] === ']') continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
 // Unlike readSite.js/competitorResearch.js, this deliberately does NOT
 // degrade to a partial/empty result on failure — a malformed blueprint isn't
 // something the next step (content writing) can safely work around, so this
@@ -206,8 +246,13 @@ function parseBlueprintJson(text) {
   let parsed;
   try {
     parsed = JSON.parse(cleaned);
-  } catch (err) {
-    throw new Error(`Page planner returned invalid JSON: ${err.message}`);
+  } catch {
+    // Recover from surrounding prose and trailing commas before giving up.
+    try {
+      parsed = JSON.parse(stripTrailingCommas(extractJsonObject(cleaned)));
+    } catch (err) {
+      throw new Error(`Page planner returned invalid JSON: ${err.message}`);
+    }
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Page planner did not return a JSON object');

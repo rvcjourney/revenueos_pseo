@@ -252,13 +252,61 @@ function stripCodeFence(text) {
     .trim();
 }
 
+// Narrow the text to just the JSON array — some models (notably gpt-4.1-mini)
+// add a line of prose before or after the array despite being told not to.
+// Only used as a fallback after a strict parse fails, so it never changes
+// well-formed output.
+function extractJsonArray(text) {
+  const start = text.indexOf('[');
+  const end = text.lastIndexOf(']');
+  return start !== -1 && end > start ? text.slice(start, end + 1) : text;
+}
+
+// Drop trailing commas (a comma followed only by whitespace then } or ]) that
+// some models leave despite the "strict JSON" instruction. String-aware: a
+// comma inside a quoted value (e.g. in seo_notes) is never touched, so this
+// can't corrupt the notes text. Fallback-only, same as extractJsonArray.
+function stripTrailingCommas(text) {
+  let out = '';
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inStr) {
+      out += c;
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') {
+      inStr = true;
+      out += c;
+      continue;
+    }
+    if (c === ',') {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] === '}' || text[j] === ']') continue; // skip this trailing comma
+    }
+    out += c;
+  }
+  return out;
+}
+
 function parsePlanJson(text) {
   const cleaned = stripCodeFence(text);
   let parsed;
   try {
     parsed = JSON.parse(cleaned);
-  } catch (err) {
-    throw new Error(`Planner agent returned invalid JSON: ${err.message}`);
+  } catch {
+    // Recover from the two JSON mistakes models make most often despite the
+    // strict-JSON instruction: surrounding prose and trailing commas.
+    try {
+      parsed = JSON.parse(stripTrailingCommas(extractJsonArray(cleaned)));
+    } catch (err) {
+      throw new Error(`Planner agent returned invalid JSON: ${err.message}`);
+    }
   }
   if (!Array.isArray(parsed)) {
     throw new Error('Planner agent did not return a JSON array');
