@@ -573,7 +573,14 @@ export async function publishToVerifiedTarget({ target, project, entry, content,
   // The connection's URL check (urlProbe.js) found the site doesn't serve its
   // folder: keep the commit, but say so now instead of rebuilding and waiting
   // 8 minutes for a URL that can't answer.
-  if (target.method === 'github' && isUnservedStaticFile(target.config?.urlCheck, publishResult.filePath)) {
+  //
+  // BUT only when there is NO deploy path we can run (`!afterCommit`). When we
+  // DO have one (our VPS deploy service, via the connection's deploy slug), the
+  // folder is "not served" only because the site hasn't been rebuilt since
+  // these files landed in the repo — rebuilding is exactly what makes it answer.
+  // Trusting the (often connect-time, pre-first-deploy) cache here would skip
+  // the very deploy that fixes it, so let it fall through to afterCommit below.
+  if (target.method === 'github' && !afterCommit && isUnservedStaticFile(target.config?.urlCheck, publishResult.filePath)) {
     const expectedUrl = resolveExpectedLiveUrl({ publishResult, targetMethod: target.method, sourceUrl: project?.source_url || null });
     const fields = notServingFields(target, expectedUrl);
     const { error: updateError } = await updateEntryFields(entry.id, fields, { logTag });
@@ -870,7 +877,15 @@ export async function republishStaticPagesToGithub({ project, sourceTarget, page
   const results = await (deps.publishStaticBatchToGithub || publishStaticBatchToGithub)({ target: sourceTarget, project, items, siteProfile });
   const committed = results.filter((r) => r.ok);
   if (!committed.length) return results;
-  if (committed.every((r) => isUnservedStaticFile(sourceTarget.config?.urlCheck, r.filePath))) {
+
+  // The connection's URL check found the folder isn't served. Only treat that
+  // as final when there's no VPS rebuild we can run: a saved deploy slug means
+  // our deploy service rebuilds this site, so "not served" here is just "not
+  // rebuilt since these files landed" — fall through and deploy. Without a slug,
+  // say so at once (don't resolve a deploy path or wait 8 minutes for a URL that
+  // can't answer), as before.
+  const canRebuild = Boolean(sourceTarget.config?.deploySlug);
+  if (!canRebuild && committed.every((r) => isUnservedStaticFile(sourceTarget.config?.urlCheck, r.filePath))) {
     for (const result of committed) {
       const expectedUrl = resolveExpectedLiveUrl({ publishResult: { url: result.url, filePath: result.filePath }, targetMethod: 'github', sourceUrl: project.source_url });
       const fields = { ...notServingFields(sourceTarget, expectedUrl), ...(sourceTarget.id ? { publish_target_id: sourceTarget.id } : {}) };

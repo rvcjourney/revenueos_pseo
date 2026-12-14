@@ -239,6 +239,33 @@ test('a not-serving connection: committed pages say so at once (no rebuild, no 8
   assert.equal(updates[0].publish_target_id, 't1');
 });
 
+test('a not-serving connection WITH a deploy slug: deploys instead of short-circuiting (the folder just is not rebuilt yet)', async () => {
+  // A landing page we host (deploySlug set): the cached "not-serving" verdict is
+  // premature — the site hasn't been rebuilt since these files were committed —
+  // so publishing must run the rebuild, not skip it on the stale cache.
+  const target = { id: 't1', method: 'github', config: { owner: 'o', repo: 'r', deploySlug: 'acme', urlCheck: { status: 'not-serving', folder: 'pseo-pages' } } };
+  let rebuilds = 0;
+  let checks = 0;
+  const updates = [];
+  const results = await republishStaticPagesToGithub({
+    project: PROJECT,
+    sourceTarget: target,
+    pages: [{ id: 'e1', keyword: 'a', generated_content: { sections: [] } }],
+    siteProfile: null,
+    deps: {
+      resolveContactDestination: async () => ({ verified: false }),
+      publishStaticBatchToGithub: async () => [{ entryId: 'e1', ok: true, filePath: 'pseo-pages/a.html', url: `${SITE}/pseo-pages/a.html` }],
+      resolveSourceDeployPath: async () => ({ kind: 'vps-service', slug: 'acme' }),
+      publishPlan: () => ({ afterCommit: async () => (rebuilds++, { ok: true }) }),
+      verifyPageLive: async () => (checks++, { live: true }),
+      updateEntryFields: async (id, f) => (updates.push(f), { error: null }),
+    },
+  });
+  assert.equal(rebuilds, 1); // deployed despite the cached not-serving verdict
+  assert.equal(checks, 1); // and live-checked after the rebuild
+  assert.equal(results[0].status, 'live');
+});
+
 test('probe page: if deleting it fails, the check still succeeds and reports the file left in the repo', async () => {
   const { listFolder, readFile } = repo({});
   let probe;
