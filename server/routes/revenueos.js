@@ -248,6 +248,51 @@ router.post('/publish', wrap(async (req, res) => {
   res.status(r.status).json(payload);
 }));
 
+// POST /publish-target/verify — read-only credential check for a publishing
+// target, WITHOUT creating or saving anything (proxies /api/pseo/publish-
+// targets/verify). Body: client_reference, email, password, method, config,
+// token. Lets the platform's "Test connection" button validate before saving.
+router.post('/publish-target/verify', wrap(async (req, res) => {
+  const ref = reqRef(req.body?.client_reference);
+  const email = text(req.body?.email, 254, 'email').toLowerCase();
+  const password = String(req.body?.password || '');
+  const method = text(req.body?.method, 32, 'method');
+  if (!method) throw new ApiError(400, 'method is required');
+  const { signed } = await authForWrite(ref, email, password);
+
+  const r = await fetch(`${SELF_URL}/api/pseo/publish-targets/verify`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${signed.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method, config: req.body?.config || {}, token: req.body?.token }),
+  });
+  const payload = await r.json().catch(() => ({ error: 'verify did not return JSON' }));
+  res.status(r.status).json(payload);
+}));
+
+// POST /publish-target — connect (verify + save) a publishing target to an
+// existing pSEO project (proxies /api/pseo/publish-targets). Body:
+// client_reference, email, password, projectId, method, config, token. Once a
+// target verifies, /publish deploys through it instead of returning the
+// generated source only.
+router.post('/publish-target', wrap(async (req, res) => {
+  const ref = reqRef(req.body?.client_reference);
+  const email = text(req.body?.email, 254, 'email').toLowerCase();
+  const password = String(req.body?.password || '');
+  const projectId = text(req.body?.projectId, 200, 'projectId');
+  const method = text(req.body?.method, 32, 'method');
+  if (!projectId) throw new ApiError(400, 'projectId is required');
+  if (!method) throw new ApiError(400, 'method is required');
+  const { signed } = await authForWrite(ref, email, password);
+
+  const r = await fetch(`${SELF_URL}/api/pseo/publish-targets`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${signed.accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectId, method, config: req.body?.config || {}, token: req.body?.token }),
+  });
+  const payload = await r.json().catch(() => ({ error: 'connect did not return JSON' }));
+  res.status(r.status).json(payload);
+}));
+
 router.use((req, res) => res.status(404).json({ error: 'Not found' }));
 
 export default router;
