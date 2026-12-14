@@ -47,7 +47,7 @@ import {
 import { startResumeRun, isAutoRunActive } from './autoRunner.js';
 import { beginEntryPublish, endEntryPublish } from './entryLocks.js';
 import { enqueuePublish, publishQueuePositions } from './publishQueue.js';
-import { requestStop } from './runCancellation.js';
+import { requestStop, clearStopRequest } from './runCancellation.js';
 import { recheckEntryLive, RECHECK_COLUMNS } from './liveRecheck.js';
 import { runUrlCheck, checkAllConnections } from './urlProbe.js';
 import { planRerender } from './targetChoice.js';
@@ -1170,6 +1170,11 @@ router.post('/publish', async (req, res) => {
   if (!owned.project) return res.status(404).json({ error: 'project not found' });
   if (!owned.entryIds.includes(entryId)) return res.status(404).json({ error: 'entry not found' });
 
+  // A Stop is project-wide and stays set until something clears it; only an
+  // auto-run start/resume did. Without this, one Stop click made every later
+  // single Publish / Re-publish of the project halt at its first checkpoint
+  // (usually 'verifying'), so the page could never be confirmed live.
+  clearStopRequest(projectId);
   try {
     const outcome = await enqueuePublish({ projectId, entryId, userId: req.user.id, regenerate });
     res.status(202).json(queueAnswer(entryId, outcome));
@@ -1193,6 +1198,7 @@ router.post('/publish-batch', async (req, res) => {
   const owned = await loadOwnedProjectAndEntryIds(req, projectId, entryIds);
   if (!owned.project) return res.status(404).json({ error: 'project not found' });
 
+  clearStopRequest(projectId); // same reason as POST /publish
   const results = [];
   for (const entryId of entryIds) {
     if (!owned.entryIds.includes(entryId)) {

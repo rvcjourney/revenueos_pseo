@@ -24,7 +24,7 @@ function fakeFetch({ hasPackageJson, deployReplies }) {
 
 test('repo without package.json is deployed with static:true', async () => {
   const { fetchImpl, deployBodies } = fakeFetch({ hasPackageJson: false, deployReplies: [{ ok: true, liveUrl: 'https://a' }] });
-  const r = await deployViaVpsService({ repoFullName: 'o/client-a', slug: 'a', appDir: '' }, { fetchImpl });
+  const r = await deployViaVpsService({ repoFullName: 'o/client-a', slug: 'a', appDir: '' }, { fetchImpl, landingPageSiteOptions: async () => ({}) });
   assert.equal(r.ok, true);
   assert.equal(deployBodies.length, 1);
   assert.equal(deployBodies[0].static, true);
@@ -32,7 +32,7 @@ test('repo without package.json is deployed with static:true', async () => {
 
 test('repo with package.json is built as before (no static flag)', async () => {
   const { fetchImpl, deployBodies } = fakeFetch({ hasPackageJson: true, deployReplies: [{ ok: true, liveUrl: 'https://a' }] });
-  await deployViaVpsService({ repoFullName: 'o/app', slug: 'a', appDir: 'artifacts/site' }, { fetchImpl });
+  await deployViaVpsService({ repoFullName: 'o/app', slug: 'a', appDir: 'artifacts/site' }, { fetchImpl, landingPageSiteOptions: async () => ({}) });
   assert.equal(deployBodies[0].static, undefined);
 });
 
@@ -44,7 +44,7 @@ test('GitHub check fails + npm ENOENT package.json -> retried once as static', a
       { ok: true, liveUrl: 'https://a' },
     ],
   });
-  const r = await deployViaVpsService({ repoFullName: 'o/client-a', slug: 'a' }, { fetchImpl });
+  const r = await deployViaVpsService({ repoFullName: 'o/client-a', slug: 'a' }, { fetchImpl, landingPageSiteOptions: async () => ({}) });
   assert.equal(r.ok, true);
   assert.equal(deployBodies.length, 2);
   assert.equal(deployBodies[1].static, true);
@@ -52,7 +52,7 @@ test('GitHub check fails + npm ENOENT package.json -> retried once as static', a
 
 test('other deploy errors are not retried', async () => {
   const { fetchImpl, deployBodies } = fakeFetch({ hasPackageJson: true, deployReplies: [{ ok: false, error: 'build failed: vite error' }] });
-  const r = await deployViaVpsService({ repoFullName: 'o/app', slug: 'a' }, { fetchImpl });
+  const r = await deployViaVpsService({ repoFullName: 'o/app', slug: 'a' }, { fetchImpl, landingPageSiteOptions: async () => ({}) });
   assert.equal(r.ok, false);
   assert.equal(deployBodies.length, 1);
 });

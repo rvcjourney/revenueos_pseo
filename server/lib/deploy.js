@@ -1,3 +1,4 @@
+import dns from 'node:dns/promises';
 import { supabase } from './supabase.js';
 import { setStage } from './stages.js';
 
@@ -36,22 +37,82 @@ function delay(ms) {
 // shape/error handling.
 export async function deployViaVpsService({ repoFullName, slug, subdomain, appDir, static: isStatic }, deps = {}) {
   const fetchImpl = deps.fetchImpl || fetch;
+  // A RevenueOS Landing Page site: send the same custom-domain settings its own
+  // tool sends, or this rebuild rewrites the site's Caddy config without them
+  // and takes the client's domain offline.
+  let siteOptions;
+  try {
+    siteOptions = await (deps.landingPageSiteOptions || landingPageSiteOptions)(slug);
+  } catch (err) {
+    return { ok: false, detail: `Not rebuilt: could not read the site's custom domains, and rebuilding without them would take the domain offline (${err.message})` };
+  }
   // Client sites (motm-websites/client-*) are plain HTML with no
   // package.json. The deploy service only skips `npm install` when told
   // `static: true` (it does not guess from the repo), so without this every
   // publish to such a site failed with "npm error code ENOENT ... package.json".
   if (isStatic === undefined) isStatic = (await repoHasPackageJson(repoFullName, appDir, fetchImpl)) === false;
 
-  let result = await postDeploy({ repo: repoFullName, slug, subdomain, appDir, ...(isStatic ? { static: true } : {}) }, fetchImpl);
+  let result = await postDeploy({ repo: repoFullName, slug, subdomain, appDir, ...(isStatic ? { static: true } : {}), ...siteOptions }, fetchImpl);
 
   // Safety net: if the GitHub check above couldn't tell (network/auth) and
   // the service still tried npm on a repo with no package.json, retry once
   // as a static site instead of failing the page.
   if (!result.ok && !isStatic && isMissingPackageJsonError(result.detail)) {
     console.warn(`[deploy] ${repoFullName} has no package.json — retrying as a static site`);
-    result = await postDeploy({ repo: repoFullName, slug, subdomain, appDir, static: true }, fetchImpl);
+    result = await postDeploy({ repo: repoFullName, slug, subdomain, appDir, static: true, ...siteOptions }, fetchImpl);
   }
   return result;
+}
+
+// RevenueOS Landing Page sites live in the same database (landingpage_*
+// tables) and are built by the same VPS deploy service. Its tool sends, on
+// every deploy (revenueos_landingpage server/lib/deploy.js):
+//   customDomains  the client domains served as explicit Caddy site blocks
+//   redirectTo     the active domain the .sites subdomain redirects to
+//   noindex        when there is no such domain
+// and the deploy service rewrites the site's whole Caddy config from them. A
+// deploy without them drops the custom domain. Returns {} for a slug that is
+// not a Landing Page site, so this tool's own sites deploy exactly as before.
+const PLATFORM_DOMAINS = ['forgegrowth.agency', 'b2botix.ai'];
+const NOINDEX_EXEMPT_PREFIXES = ['motsb2b', 'company-motsb2b', 'motm-technologies'];
+const isPlatformHostname = (h) => PLATFORM_DOMAINS.some((d) => h === d || h.endsWith(`.${d}`));
+
+async function pointsAtVps(host) {
+  const addresses = await dns.resolve4(host).catch(() => []);
+  return addresses.includes(process.env.VPS_PUBLIC_IP || '72.60.99.90');
+}
+
+export async function landingPageSiteOptions(slug, deps = {}) {
+  const db = deps.supabase || supabase;
+  const resolves = deps.pointsAtVps || pointsAtVps;
+  const { data: site, error: siteError } = await db.from('landingpage_projects').select('id').eq('id', slug).maybeSingle();
+  // No such table means no Landing Page tool shares this database.
+  if (siteError && !/does not exist|schema cache/i.test(siteError.message || '')) throw new Error(siteError.message);
+  if (!site) return {};
+
+  const { data: rows, error } = await db
+    .from('landingpage_custom_domains')
+    .select('domain, is_apex, status')
+    .eq('project_id', slug)
+    .in('status', ['active', 'dns_verified']);
+  if (error) throw new Error(error.message);
+  const list = (rows || []).filter((r) => !isPlatformHostname(r.domain));
+
+  const active = list.filter((r) => r.status === 'active').sort((a, b) => Number(b.is_apex) - Number(a.is_apex));
+  const redirectTo = active[0]?.domain || null;
+
+  const customDomains = list.map((r) => r.domain);
+  for (const r of list) {
+    const www = `www.${r.domain}`;
+    if (r.is_apex && !customDomains.includes(www) && (await resolves(www))) customDomains.push(www);
+  }
+
+  const noindex = !redirectTo && !NOINDEX_EXEMPT_PREFIXES.some((p) => slug.startsWith(p));
+  return {
+    ...(redirectTo ? { redirectTo } : {}),
+    ...(noindex ? { noindex: true } : {}),
+    ...(customDomains.length ? { customDomains } : {}),
+  };
 }
 
 // A whole-site build can legitimately take minutes, but never this long. Without
