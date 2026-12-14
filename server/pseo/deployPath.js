@@ -43,13 +43,26 @@ async function lookupBuilderProject(repoFullName) {
 export async function findVpsDeploy({ owner, repo, config = {}, deps = {} }) {
   if (!owner || !repo) return { slug: null, reason: 'the GitHub connection has no owner/repo' };
   const org = process.env.GITHUB_ORG;
-  if (org && owner.toLowerCase() !== org.toLowerCase()) return { slug: null, reason: `${owner}/${repo} is outside ${org}, the only organisation the VPS deploy service builds` };
+  const inOrg = !org || owner.toLowerCase() === org.toLowerCase();
 
-  const row = await (deps.lookupBuilderProject || lookupBuilderProject)(`${owner}/${repo}`);
-  if (row && SLUG_RE.test(row.id)) return { slug: row.id, appDir: row.app_dir || undefined, source: 'pseo_projects' };
+  // Automatic repo -> builder-project mapping: only ever for repos in our own
+  // org (where the slug is inferred, not given). A pseo_projects row still wins
+  // over any connection-saved slug, exactly as before.
+  if (inOrg) {
+    const row = await (deps.lookupBuilderProject || lookupBuilderProject)(`${owner}/${repo}`);
+    if (row && SLUG_RE.test(row.id)) return { slug: row.id, appDir: row.app_dir || undefined, source: 'pseo_projects' };
+  }
 
+  // An explicit deploy slug saved on the connection is a trusted operator
+  // declaration that our shared VPS deploy service builds this repo under that
+  // slug — honored even for a repo OUTSIDE GITHUB_ORG. That is exactly the
+  // RevenueOS landing-page case: the landing sites live in a different GitHub
+  // org (revenueos-sites) but are built by the same deploy service, so the
+  // integration saves the landing page's own slug (+ appDir) on the connection.
   const saved = typeof config.deploySlug === 'string' ? config.deploySlug.trim() : '';
   if (saved && SLUG_RE.test(saved)) return { slug: saved, appDir: config.deployAppDir || undefined, source: 'connection' };
+
+  if (!inOrg) return { slug: null, reason: `${owner}/${repo} is outside ${org}, the only organisation the VPS deploy service builds, and no deploy slug is saved on the connection` };
   return { slug: null, reason: `no builder project has github_repo = ${owner}/${repo}${saved ? `, and the deploy slug "${saved}" saved on the connection is not valid` : ', and no deploy slug is saved on the connection'}` };
 }
 
