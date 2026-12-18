@@ -30,7 +30,7 @@ const {
 
 // Overridable without touching code — defaults to a lightweight model
 // appropriate for a simple classification/JSON task, not the flagship tier.
-const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-5.6-terra';
+const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-6.1-terra';
 
 // Same default max_tokens analyzeUserInput() already uses for Claude, so
 // the comparison is apples-to-apples, not accidentally biased by a bigger

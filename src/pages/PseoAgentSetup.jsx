@@ -115,7 +115,7 @@ export default function PseoAgentSetup() {
   // provider that is configured, and warns if the user picks one that isn't.
   const [aiProviders, setAiProviders] = useState([]);
   const [aiProvider, setAiProvider] = useState('openai');
-  const [aiModel, setAiModel] = useState('gpt-5.6-terra');
+  const [aiModel, setAiModel] = useState('gpt-6.1-terra');
   useEffect(() => {
     fetchAiConfig()
       .then(({ providers }) => {
