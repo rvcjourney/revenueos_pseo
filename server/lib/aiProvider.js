@@ -37,6 +37,7 @@ const LOG = '[pseo-ai]';
 export const AI_MODELS = {
   claude: [{ id: 'claude-sonnet-4-6', label: 'Claude Sonnet', description: 'Existing Claude pipeline model' }],
   openai: [
+    { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', description: 'Balanced quality + cost (current default)' },
     { id: 'gpt-5.6-sol', label: 'GPT-5.6 Sol', description: 'Highest quality / complex reasoning' },
     { id: 'gpt-5.6-terra', label: 'GPT-5.6 Terra', description: 'Balanced quality + cost' },
     { id: 'gpt-5.6-luna', label: 'GPT-5.6 Luna', description: 'Cost-sensitive / high-volume' },
